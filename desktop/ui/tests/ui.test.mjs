@@ -2911,6 +2911,36 @@ test('the fleet and the projects of Octo come from the agents on the overview, a
   assert.equal(projectRows(agents, orchestratorView(null)).every((row) => row.says.kind === 'none' && row.needs === 0 && row.mode === 'moderate'), true);
 });
 
+test('the projects of Octo can be narrowed to one session, with what needs you in that session only', async () => {
+  const { orchestratorView, projectRows, projectSession } = await import('../js/orchestrator.js');
+  const agents = fleet().map((item) => ({ ...item, session: item.id === 1 || item.project === OCTO_PROJECTS[1] ? 'work' : 'default' }));
+  const view = orchestratorView(octoMessage());
+  const all = projectRows(agents, view);
+  assert.deepEqual(projectRows(agents, view, null), all, 'no session is every session');
+  const work = projectRows(agents, view, 'work');
+  assert.deepEqual(work.map((row) => row.project), [OCTO_PROJECTS[1], OCTO_PROJECTS[0]], 'only the projects with an agent in that session, in the same order as before');
+  const byName = new Map(work.map((row) => [row.project, row]));
+  assert.equal(byName.get(OCTO_PROJECTS[0]).counts.total, 1, 'and only its agents');
+  assert.deepEqual(byName.get(OCTO_PROJECTS[0]).names, [agents[0].name]);
+  assert.equal(byName.get(OCTO_PROJECTS[0]).needs, 1, 'a question from an agent of another session is not counted');
+  assert.equal(byName.get(OCTO_PROJECTS[1]).needs, 1);
+  assert.equal(byName.get(OCTO_PROJECTS[0]).handled, all.find((row) => row.project === OCTO_PROJECTS[0]).handled, 'the handled count is the project');
+  const rest = projectRows(agents, view, 'default');
+  assert.ok(!rest.some((row) => row.project === OCTO_PROJECTS[1]));
+  assert.equal(rest.find((row) => row.project === OCTO_PROJECTS[0]).counts.total, 11);
+  assert.deepEqual(projectRows(agents, view, 'gone'), []);
+  assert.equal(projectSession(['default', 'work'], 'work'), 'work');
+  assert.equal(projectSession(['default'], 'work'), null, 'a deleted or renamed session shows every session again');
+  assert.equal(projectSession(['default'], null), null);
+
+  const octo = readFileSync(join(REPO, 'desktop/ui/js/octo.js'), 'utf8');
+  assert.match(octo, /const session = projectSession\(sessionNames\(\), table\.session\);\n\s*place\(body\.querySelector\('\.octo-session-filter'\), \[keep\(nodes, 'projects:session', String\(session\), \(\) => sessionFilter\(session\)\)\]\);\n\s*const rows = projectRows\(agents\(\), current, session\);/);
+  assert.match(octo, /menuItem\(t\('All sessions'\), chosen === null, pick\(null\)\), \.\.\.sessionNames\(\)\.map\(\(name\) => menuItem\(name, chosen === name, pick\(name\)\)\)/);
+  assert.match(octo, /h\('div', \{ class: 'octo-chips' \}\), h\('div', \{ class: 'octo-session-filter' \}\),/, 'right after the filters');
+  const { PT } = await import('../js/i18n.js');
+  for (const text of ['All sessions', 'Session', 'Show the projects of one session']) assert.ok(Object.hasOwn(PT, text), text);
+});
+
 test('the queue of decisions shows what each filter promises and keeps the selection while it is still there', async () => {
   const { RECENT_MS, byWord, decisionMeta, decisionProjects, orchestratorView, outcomeMark, pickDecision, shortAge, shownDecisions, suggestionText } = await import('../js/orchestrator.js');
   const view = orchestratorView(octoMessage());
