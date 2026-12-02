@@ -814,7 +814,10 @@ function paintLog(body, current) {
   const rows = keyed(lists.activity, entries, (entry) => entry.seq, activitySignature, (entry) => handledLine(entry, true));
   const empty = entries.length ? null : keep(nodes, 'log:empty', '', () => h('div', { class: 'octo-empty' }, h('span', { class: 'octo-empty-title' }, t('Nothing handled yet.')), h('span', null, t('Every question Octo answers, denies or leaves for you is listed here.'))));
   const more = log.next === null ? null : keep(nodes, 'log:more', String(log.loading), () => h('button', { class: 'button octo-older', type: 'button', disabled: log.loading, onclick: loadOlder }, t('Load older')));
-  place(body.querySelector('.octo-log'), [empty, ...rows, more].filter(Boolean));
+  const list = body.querySelector('.octo-log');
+  const scrolled = list.scrollTop;
+  place(list, [empty, ...rows, more].filter(Boolean));
+  list.scrollTop = scrolled;
 }
 
 function loadOlder() {

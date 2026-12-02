@@ -3139,6 +3139,7 @@ test('Octo repaints only what changed and never under a field someone is typing 
   assert.match(octo, /let shownView = octoView\(storage\.get\(VIEW_KEY\)\);/);
   assert.match(octo, /if \(shownView === 'activity'\) \{\n\s*log\.older = \[\];\n\s*log\.next = null;\n\s*log\.loading = true;\n\s*send\(activityRequest\(null\)\);/, 'the activity log is asked for when its view opens, and starts over each time');
   assert.equal(octo.match(/send\(activityRequest\(/g).length, 2, 'the first page and Load older, nothing polls');
+  assert.match(octo, /const list = body\.querySelector\('\.octo-log'\);\n\s*const scrolled = list\.scrollTop;\n\s*place\(list, \[empty, \.\.\.rows, more\]\.filter\(Boolean\)\);\n\s*list\.scrollTop = scrolled;/, 'Load older keeps the log where it was instead of jumping back to the top');
   assert.equal(octo.match(/send\(instructionsRequest\(/g).length, 1, 'a file is read once per tab each time the settings open');
   assert.match(octo, /if \(!message\) return;\n\s*send\(message\);\n\s*input\.value = '';/, 'the text stays in the box when nothing was sent');
   assert.match(octo, /if \(event\.key !== 'Enter' \|\| event\.shiftKey\) return;/);
