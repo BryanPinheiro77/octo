@@ -609,6 +609,7 @@ impl Orchestrator {
     pub fn shut_down(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.engine.stop_all();
+        let _disk = lock(&self.disk);
         let (journal, unsaved, chat, said) = {
             let mut state = lock(&self.state);
             let unsaved = state.activity.take_unsaved();
@@ -696,6 +697,7 @@ impl Orchestrator {
 
     fn do_chores(&self) {
         loop {
+            let disk = lock(&self.disk);
             let (stops, unsaved, said, view, journal, chat) = {
                 let mut state = lock(&self.state);
                 let stops = std::mem::take(&mut state.stops);
@@ -709,11 +711,12 @@ impl Orchestrator {
                 }
                 (stops, unsaved, said, view, state.activity.journal().clone(), state.talk.journal().clone())
             };
+            logs::save(&journal, &unsaved);
+            logs::save_talk(&chat, &said);
+            drop(disk);
             for ticket in stops {
                 self.engine.stop(ticket);
             }
-            logs::save(&journal, &unsaved);
-            logs::save_talk(&chat, &said);
             if let Some(view) = view {
                 let _ = relay::write_view(&self.home, &view);
             }

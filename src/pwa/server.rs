@@ -36,6 +36,7 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const TICK: Duration = Duration::from_millis(25);
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
 const PING_EVERY: Duration = Duration::from_secs(20);
 const SILENCE_LIMIT: Duration = Duration::from_secs(70);
 const SCREEN_EVERY: Duration = Duration::from_millis(40);
@@ -161,6 +162,14 @@ fn close(ws: &mut WebSocket<TcpStream>, code: u16, reason: &str) {
     let frame = CloseFrame { code: CloseCode::from(code), reason: reason.to_string().into() };
     let _ = ws.close(Some(frame));
     let _ = ws.flush();
+    let deadline = Instant::now() + CLOSE_GRACE;
+    while Instant::now() < deadline {
+        match ws.read() {
+            Ok(_) => {}
+            Err(err) if is_tick(&err) => {}
+            Err(_) => return,
+        }
+    }
 }
 
 fn clamp(rows: u16, cols: u16) -> TermSize {
