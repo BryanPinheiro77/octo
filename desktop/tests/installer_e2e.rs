@@ -34,6 +34,7 @@ const FIXED_SIGNATURE: u32 = 0xFEEF_04BD;
 const TIMEOUT: Duration = Duration::from_secs(120);
 const STARTUP: Duration = Duration::from_secs(2);
 static INSTALLS: Mutex<()> = Mutex::new(());
+static CERTIFICATES: Mutex<()> = Mutex::new(());
 static SETUP: OnceLock<PathBuf> = OnceLock::new();
 
 #[link(name = "advapi32")]
@@ -210,15 +211,17 @@ fn signature(file: &Path) -> Option<Signature> {
 
 struct Certificate {
     thumbprint: String,
+    _serial: MutexGuard<'static, ()>,
 }
 
 impl Certificate {
     fn new() -> Self {
+        let serial = CERTIFICATES.lock().unwrap_or_else(PoisonError::into_inner);
         let thumbprint = powershell(
             r"(New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Octo signing test' -CertStoreLocation Cert:\CurrentUser\My).Thumbprint",
         );
         assert_eq!(thumbprint.len(), 40, "unexpected thumbprint {thumbprint:?}");
-        Self { thumbprint }
+        Self { thumbprint, _serial: serial }
     }
 
     fn signature(&self) -> Option<Signature> {
@@ -399,6 +402,10 @@ fn signs_the_app_and_the_installer_with_the_certificate_and_a_timestamp() {
 
     let setup = compile_setup(&app, &dir.0, Some(&certificate.thumbprint)).unwrap_or_else(|log| panic!("{log}"));
     assert_eq!(signature(&setup), certificate.signature());
+
+    let thumbprint = certificate.thumbprint.clone();
+    drop(certificate);
+    assert_eq!(powershell(&format!(r"Test-Path -LiteralPath Cert:\CurrentUser\My\{thumbprint}")), "False");
 }
 
 #[test]
