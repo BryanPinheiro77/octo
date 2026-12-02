@@ -1,4 +1,4 @@
-import { $ } from './dom.js';
+import { $, floating } from './dom.js';
 
 const TIP_DELAY_MS = 450;
 const TIP_WARM_MS = 500;
@@ -76,12 +76,12 @@ function placeTip(tip, target) {
   const layer = target.closest('dialog[open]') || document.body;
   if (tip.parentElement !== layer) layer.append(tip);
   const box = target.getBoundingClientRect();
-  const below = box.bottom + TIP_GAP + tip.offsetHeight <= window.innerHeight - TIP_MARGIN;
-  const centered = box.left + box.width / 2 - tip.offsetWidth / 2;
-  const left = Math.min(Math.max(TIP_MARGIN, centered), window.innerWidth - tip.offsetWidth - TIP_MARGIN);
+  const spot = floating(tip);
+  const below = box.bottom + TIP_GAP + spot.height <= spot.view.height - TIP_MARGIN;
+  const centered = box.left + box.width / 2 - spot.width / 2;
+  const left = Math.min(Math.max(TIP_MARGIN, centered), spot.view.width - spot.width - TIP_MARGIN);
   tip.dataset.side = below ? 'below' : 'above';
-  tip.style.left = `${left}px`;
-  tip.style.top = `${below ? box.bottom + TIP_GAP : box.top - TIP_GAP - tip.offsetHeight}px`;
+  spot.moveTo(left, below ? box.bottom + TIP_GAP : box.top - TIP_GAP - spot.height);
 }
 
 function showTip() {

@@ -7,6 +7,26 @@ const SEEN_KEY = 'octo.notesSeen';
 
 export const NOTES = [
   {
+    version: '0.2.55',
+    date: '2026-12-02',
+    en: [
+      'Pick the reasoning effort a new agent starts with, right after its model in the task box. The levels come from the model chosen, Low to Max in Claude Code and Low to Ultra in Codex, and each agent remembers its own.',
+      'Tooltips, menus, the commit preview and the flyouts of the collapsed sidebar open right next to what they belong to at any zoom of the interface.',
+      'The weekly plan usage also shows the day and time it resets, under the countdown.',
+      'The engine chip on the Octo screen shows the icons of the engines, as in engine (Claude) then (Codex).',
+      'Load older keeps the activity of Octo where it was instead of jumping back to the top.',
+      'The Projects screen of Octo filters by session.',
+    ],
+    'pt-BR': [
+      'Escolha o esforço de raciocínio com que um agente novo começa, logo depois do modelo na caixa de tarefa. Os níveis vêm do modelo escolhido, de Low a Max no Claude Code e de Low a Ultra no Codex, e cada agente lembra o seu.',
+      'Dicas, menus, a prévia do commit e os painéis da barra lateral recolhida abrem bem junto do que descrevem em qualquer zoom da interface.',
+      'O uso semanal do plano também mostra o dia e a hora em que renova, abaixo da contagem.',
+      'O chip do motor na tela do Octo mostra os ícones dos motores, como em motor (Claude) depois (Codex).',
+      'Carregar anteriores mantém a atividade do Octo onde estava, sem voltar para o topo.',
+      'A tela de Projetos do Octo filtra por sessão.',
+    ],
+  },
+  {
     version: '0.2.54',
     date: '2026-11-27',
     en: [

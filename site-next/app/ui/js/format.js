@@ -62,6 +62,21 @@ export function chosenModel(models, id) {
   return (Array.isArray(models) && id && models.find((model) => model.id === id)) || null;
 }
 
+function effortsIn(model) {
+  return model && Array.isArray(model.efforts) ? model.efforts : [];
+}
+
+export function effortChoices(models, model) {
+  if (model) return effortsIn(model);
+  const listed = Array.isArray(models) ? models : [];
+  if (!listed.length) return [];
+  return effortsIn(listed[0]).filter((effort) => listed.every((other) => effortsIn(other).some((known) => known.id === effort.id)));
+}
+
+export function chosenEffort(efforts, id) {
+  return (Array.isArray(efforts) && id && efforts.find((effort) => effort.id === id)) || null;
+}
+
 export const MAX_ATTACHMENTS = 20;
 
 export function withAttachments(current, added) {
@@ -187,6 +202,14 @@ export function duration(ms) {
   if (secs < 3_600) return `${Math.floor(secs / 60)}m${pad2(secs % 60)}s`;
   if (secs < 100 * 3_600) return `${Math.floor(secs / 3_600)}h${pad2(Math.floor((secs % 3_600) / 60))}m`;
   return `${Math.floor(secs / 86_400)}d${pad2(Math.floor((secs % 86_400) / 3_600))}h`;
+}
+
+export const WEEKLY_USAGE = 'week';
+const RESET_MOMENT = { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' };
+
+export function resetMoment(window, at, clock, locale) {
+  if (!window || window.label !== WEEKLY_USAGE || !window.resetsAt) return '';
+  return new Intl.DateTimeFormat(locale, RESET_MOMENT).format(new Date(clock + window.resetsAt - at));
 }
 
 export function alive(agent) {

@@ -1,4 +1,4 @@
-import { $, h } from './dom.js';
+import { $, floating, h } from './dom.js';
 import { t } from './i18n.js';
 import { motionMs } from './motion.js';
 import { sgrRuns } from './palette.js';
@@ -57,9 +57,9 @@ export function openMenu(anchor, items, above, onClose = null) {
   menu.replaceChildren(...items);
   menu.hidden = false;
   const box = anchor.getBoundingClientRect();
-  const left = Math.min(box.left, window.innerWidth - menu.offsetWidth - MENU_MARGIN);
-  menu.style.left = `${Math.max(MENU_MARGIN, left)}px`;
-  menu.style.top = above ? `${Math.max(MENU_MARGIN, box.top - menu.offsetHeight - MENU_GAP)}px` : `${box.bottom + MENU_GAP}px`;
+  const spot = floating(menu);
+  const left = Math.min(box.left, spot.view.width - spot.width - MENU_MARGIN);
+  spot.moveTo(Math.max(MENU_MARGIN, left), above ? Math.max(MENU_MARGIN, box.top - spot.height - MENU_GAP) : box.bottom + MENU_GAP);
 }
 
 export function confirm({ title, text, code, action, danger }) {

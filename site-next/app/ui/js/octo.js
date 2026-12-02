@@ -1,9 +1,9 @@
 import { $, h, keep, place, storage, svg } from './dom.js';
 import { askModelsOf } from './composer.js';
 import { ask, closeMenu, confirm, menuShown, openMenu } from './dialogs.js';
-import { OCTO_TAB, SPINNER, duration, kindColor, label, plural } from './format.js';
+import { OCTO_TAB, SPINNER, duration, kindColor, kindMark, label, plural } from './format.js';
 import { hubText, t } from './i18n.js';
-import { ICON_ACTIVITY, ICON_CHAT, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_DECISIONS, ICON_OCTO, ICON_PROJECTS, ICON_SEARCH } from './icons.js';
+import { ICON_ACTIVITY, ICON_CHAT, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_DECISIONS, ICON_OCTO, ICON_PROJECTS, ICON_SEARCH, providerIcon } from './icons.js';
 import { slideThumb } from './motion.js';
 import {
   CHAT_CARDS,
@@ -57,6 +57,7 @@ import {
   projectFilterCounts,
   projectModeMessage,
   projectRows,
+  projectSession,
   reportOf,
   saveInstructionsMessage,
   secondaryChoices,
@@ -93,7 +94,7 @@ const details = new Map();
 const lists = { chat: new Map(), cards: new Map(), needs: new Map(), deciding: new Map(), handled: new Map(), projects: new Map(), activity: new Map() };
 const choice = { primary: null, mode: null };
 const queue = { filter: 'needs', project: null, selected: null };
-const table = { query: '', filter: 'all' };
+const table = { query: '', filter: 'all', session: null };
 const files = { tab: null, saved: new Map(), drafts: new Map(), asked: new Set() };
 const log = { older: [], next: null, loading: false };
 
@@ -251,13 +252,21 @@ function subtitle(current, counts) {
   return [t('Which agent thinks for Octo, how far it can go, and what it must follow')];
 }
 
+function engineIcon(kind) {
+  const icon = providerIcon(kind);
+  return h('span', { class: 'octo-engine-icon', style: `color:${kindColor(kind)}` }, icon ? svg(icon) : kindMark(kind));
+}
+
 function engineChip(current) {
+  const primary = current.primary ? label(current.primary) : t('none');
+  const name = current.secondary ? `${primary} ${t('then {engine}', { engine: label(current.secondary) })}` : primary;
   return h(
     'button',
-    { class: 'octo-engine', type: 'button', title: t('Orchestrator settings'), onclick: () => openOcto('settings') },
+    { class: 'octo-engine', type: 'button', title: t('Orchestrator settings'), 'aria-label': `${t('engine')} ${name} · ${t('Orchestrator settings')}`, onclick: () => openOcto('settings') },
     h('span', { class: 'octo-engine-word' }, t('engine')),
-    current.primary ? h('span', { class: 'octo-engine-kind', style: `color:${kindColor(current.primary)}` }, label(current.primary)) : h('span', { class: 'octo-engine-kind t-red' }, t('none')),
-    current.secondary ? h('span', { class: 'octo-engine-word' }, t('then {engine}', { engine: label(current.secondary) })) : null,
+    current.primary ? engineIcon(current.primary) : h('span', { class: 'octo-engine-kind t-red' }, t('none')),
+    current.secondary ? h('span', { class: 'octo-engine-word' }, t('then')) : null,
+    current.secondary ? engineIcon(current.secondary) : null,
     svg(ICON_CHEVRON_DOWN),
   );
 }
@@ -806,7 +815,10 @@ function paintLog(body, current) {
   const rows = keyed(lists.activity, entries, (entry) => entry.seq, activitySignature, (entry) => handledLine(entry, true));
   const empty = entries.length ? null : keep(nodes, 'log:empty', '', () => h('div', { class: 'octo-empty' }, h('span', { class: 'octo-empty-title' }, t('Nothing handled yet.')), h('span', null, t('Every question Octo answers, denies or leaves for you is listed here.'))));
   const more = log.next === null ? null : keep(nodes, 'log:more', String(log.loading), () => h('button', { class: 'button octo-older', type: 'button', disabled: log.loading, onclick: loadOlder }, t('Load older')));
-  place(body.querySelector('.octo-log'), [empty, ...rows, more].filter(Boolean));
+  const list = body.querySelector('.octo-log');
+  const scrolled = list.scrollTop;
+  place(list, [empty, ...rows, more].filter(Boolean));
+  list.scrollTop = scrolled;
 }
 
 function loadOlder() {
@@ -865,6 +877,29 @@ function pickTableFilter(filter) {
   renderOcto();
 }
 
+function sessionNames() {
+  return state.overview ? state.overview.sessions.map((session) => session.name) : [];
+}
+
+function projectSessionMenu() {
+  const chosen = projectSession(sessionNames(), table.session);
+  const pick = (session) => () => {
+    table.session = session;
+    renderOcto();
+  };
+  return [menuItem(t('All sessions'), chosen === null, pick(null)), ...sessionNames().map((name) => menuItem(name, chosen === name, pick(name)))];
+}
+
+function sessionFilter(chosen) {
+  const name = chosen || t('All sessions');
+  return h(
+    'button',
+    { class: `filter${chosen ? ' active' : ''}`, type: 'button', 'aria-haspopup': 'menu', 'aria-label': `${t('Session')}: ${name}`, title: t('Show the projects of one session'), onclick: (event) => toggleMenu(event, projectSessionMenu) },
+    h('span', null, name),
+    svg(ICON_CHEVRON_DOWN),
+  );
+}
+
 function projectChips(counts) {
   return [
     chip(t('All'), counts.all, table.filter === 'all', '', () => pickTableFilter('all')),
@@ -889,7 +924,7 @@ function projectsFrame() {
   return h(
     'div',
     { class: 'octo-body octo-projects' },
-    h('div', { class: 'octo-toolbar' }, h('label', { class: 'octo-search' }, svg(ICON_SEARCH), search), h('div', { class: 'octo-chips' }), h('span', { class: 'grow' }), h('span', { class: 'octo-sorted' }, t('sorted by needs you'))),
+    h('div', { class: 'octo-toolbar' }, h('label', { class: 'octo-search' }, svg(ICON_SEARCH), search), h('div', { class: 'octo-chips' }), h('div', { class: 'octo-session-filter' }), h('span', { class: 'grow' }), h('span', { class: 'octo-sorted' }, t('sorted by needs you'))),
     h('div', { class: 'octo-table-head' }, caps(t('Project'), 'octo-project-name'), caps(t('Agents'), 'octo-project-agents'), caps(t('Octo says'), 'octo-project-says'), caps(t('Handled'), 'octo-project-handled'), caps(t('Mode'), 'octo-project-mode')),
     h('div', { class: 'octo-table' }),
     h('div', { class: 'octo-table-foot' }),
@@ -898,7 +933,9 @@ function projectsFrame() {
 
 function projectsBody(current) {
   const body = block('body:projects', '', projectsFrame);
-  const rows = projectRows(agents(), current);
+  const session = projectSession(sessionNames(), table.session);
+  place(body.querySelector('.octo-session-filter'), [keep(nodes, 'projects:session', String(session), () => sessionFilter(session))]);
+  const rows = projectRows(agents(), current, session);
   const shown = filterProjects(rows, table.query, table.filter);
   const counts = projectFilterCounts(rows);
   const chips = body.querySelector('.octo-chips');

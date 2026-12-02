@@ -1,5 +1,5 @@
 import { activeDevice } from './device.js';
-import { $, h, svg } from './dom.js';
+import { $, floating, h, svg } from './dom.js';
 import { ask, confirm } from './dialogs.js';
 import { SPINNER, alive, duration, glyph, kindColor, label, plural, shortModel } from './format.js';
 import { hubText, t } from './i18n.js';
@@ -256,8 +256,11 @@ function placeCommitTip(tip, hash) {
   const row = document.querySelector(`#details [data-commit="${hash}"]`);
   if (!row) return hideCommitTip();
   const box = row.getBoundingClientRect();
-  tip.style.left = `${Math.max(COMMIT_TIP_MARGIN, box.left - tip.offsetWidth - COMMIT_TIP_GAP)}px`;
-  tip.style.top = `${Math.max(COMMIT_TIP_MARGIN, Math.min(box.top, window.innerHeight - tip.offsetHeight - COMMIT_TIP_MARGIN))}px`;
+  const spot = floating(tip);
+  spot.moveTo(
+    Math.max(COMMIT_TIP_MARGIN, box.left - spot.width - COMMIT_TIP_GAP),
+    Math.max(COMMIT_TIP_MARGIN, Math.min(box.top, spot.view.height - spot.height - COMMIT_TIP_MARGIN)),
+  );
 }
 
 function showCommitTip(agent, commit) {

@@ -1,5 +1,5 @@
 import { deviceStorage as storage } from './device.js';
-import { DEFAULT_GRID_SIZE, GRID_SIZES, OCTO_TAB, OVERVIEW_TAB, arrangeTabs, chosenModel, inOrder } from './format.js';
+import { DEFAULT_GRID_SIZE, GRID_SIZES, OCTO_TAB, OVERVIEW_TAB, arrangeTabs, chosenEffort, chosenModel, effortChoices, inOrder } from './format.js';
 
 const SESSION_KEY = 'orkai.session';
 const EXPANDED_KEY = 'orkai.expanded';
@@ -10,6 +10,7 @@ const WORKTREE_KEY = 'orkai.worktree';
 const BYPASS_KEY = 'orkai.bypass';
 const REMOTE_KEY = 'orkai.remote';
 const MODEL_KEY = 'octo.model';
+const EFFORT_KEY = 'octo.effort';
 const TABS_KEY = 'orkai.tabs';
 const PINNED_TABS_KEY = 'octo.pinnedTabs';
 const OCTO_TAB_KEY = 'octo.octoTab';
@@ -22,6 +23,7 @@ export const VIEWS = ['board', 'list', 'grid'];
 
 const savedPins = storage.json(PINNED_TABS_KEY, null);
 const savedModels = storage.json(MODEL_KEY, {});
+const savedEfforts = storage.json(EFFORT_KEY, {});
 const savedOrder = storage.json(ORDER_KEY, {});
 const savedTabs = storage.json(TABS_KEY, []);
 const pinnedTabs = new Set(Array.isArray(savedPins) ? savedPins : [OVERVIEW_TAB]);
@@ -49,6 +51,7 @@ export const state = {
   bypass: storage.get(BYPASS_KEY) === 'on',
   remote: storage.get(REMOTE_KEY) === 'on',
   model: savedModels && typeof savedModels === 'object' && !Array.isArray(savedModels) ? savedModels : {},
+  effort: savedEfforts && typeof savedEfforts === 'object' && !Array.isArray(savedEfforts) ? savedEfforts : {},
   models: {},
   attachments: [],
   history: [],
@@ -216,6 +219,21 @@ export function setModel(kind, id) {
   if (id) state.model[kind] = id;
   else delete state.model[kind];
   storage.set(MODEL_KEY, JSON.stringify(state.model));
+}
+
+export function effortsOf(kind) {
+  return effortChoices(modelsOf(kind), chosenModel(modelsOf(kind), state.model[kind]));
+}
+
+export function currentEffort() {
+  const kind = currentWho();
+  return chosenEffort(effortsOf(kind), state.effort[kind]);
+}
+
+export function setEffort(kind, id) {
+  if (id) state.effort[kind] = id;
+  else delete state.effort[kind];
+  storage.set(EFFORT_KEY, JSON.stringify(state.effort));
 }
 
 export function setRemote(on) {

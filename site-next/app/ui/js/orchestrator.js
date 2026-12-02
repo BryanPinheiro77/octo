@@ -198,11 +198,14 @@ export function projectSays(view, project) {
   return saysFrom(saysIndex(view), project);
 }
 
-export function projectRows(agents, view) {
-  const index = saysIndex(view);
+export function projectRows(agents, view, session = null) {
+  const shown = session ? agents.filter((agent) => agent.session === session) : agents;
+  const ids = new Set(shown.map((agent) => agent.id));
+  const ours = (item) => !session || ids.has(item.agent);
+  const index = saysIndex({ decisions: view.decisions.filter(ours), handled: view.handled.filter(ours) });
   const handled = new Map(view.handledByProject.map((entry) => [entry.path, entry.count]));
   const overrides = new Map(view.projects.map((entry) => [entry.path, entry.mode]));
-  const rows = groupByProject(agents).map((group) => ({
+  const rows = groupByProject(shown).map((group) => ({
     project: group.project,
     color: group.color,
     names: group.agents.map((agent) => agent.name),
@@ -214,6 +217,10 @@ export function projectRows(agents, view) {
     override: overrides.get(group.project) || null,
   }));
   return rows.sort((a, b) => Number(b.needs > 0) - Number(a.needs > 0) || b.counts.total - a.counts.total);
+}
+
+export function projectSession(sessions, chosen) {
+  return chosen && sessions.includes(chosen) ? chosen : null;
 }
 
 export function filterProjects(rows, query, filter) {

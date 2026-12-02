@@ -1,5 +1,5 @@
 export const HOST = 'lucas@studio';
-export const FALLBACK_VERSION = '0.2.54';
+export const FALLBACK_VERSION = '0.2.55';
 export const MAIN_SESSION = 'launch-week';
 export const SIDE_SESSION = 'api-v2';
 export const THEME = 'gray';
@@ -48,15 +48,29 @@ const GRAY = 8;
 const SNAPSHOT_FRAME = 1;
 const BYTE = 256;
 
+const CLAUDE_EFFORTS = [
+  { id: 'low', name: 'Low', description: '' },
+  { id: 'medium', name: 'Medium', description: '' },
+  { id: 'high', name: 'High', description: '' },
+  { id: 'xhigh', name: 'Extra', description: '' },
+  { id: 'max', name: 'Max', description: '' },
+];
+const CODEX_EFFORTS = [
+  { id: 'low', name: 'Low', description: 'Fast responses with lighter reasoning' },
+  { id: 'medium', name: 'Medium', description: 'Balances speed and reasoning depth for everyday tasks' },
+  { id: 'high', name: 'High', description: 'Greater reasoning depth for complex problems' },
+  { id: 'xhigh', name: 'Extra high', description: 'Extra high reasoning depth for complex problems' },
+];
+
 const MODELS = {
   claude: [
-    { id: 'claude-opus-4-5', name: 'Opus', description: 'Most capable for complex work' },
-    { id: 'claude-sonnet-4-5', name: 'Sonnet', description: 'Best for everyday tasks' },
-    { id: 'claude-haiku-4-5', name: 'Haiku', description: 'Fastest for quick answers' },
+    { id: 'claude-opus-4-5', name: 'Opus', description: 'Most capable for complex work', efforts: CLAUDE_EFFORTS, defaultEffort: 'medium' },
+    { id: 'claude-sonnet-4-5', name: 'Sonnet', description: 'Best for everyday tasks', efforts: CLAUDE_EFFORTS, defaultEffort: 'medium' },
+    { id: 'claude-haiku-4-5', name: 'Haiku', description: 'Fastest for quick answers', efforts: CLAUDE_EFFORTS, defaultEffort: 'medium' },
   ],
   codex: [
-    { id: 'gpt-5-codex', name: 'gpt-5-codex', description: 'Optimized for coding' },
-    { id: 'gpt-5', name: 'gpt-5', description: 'Broad reasoning' },
+    { id: 'gpt-5-codex', name: 'gpt-5-codex', description: 'Optimized for coding', efforts: CODEX_EFFORTS, defaultEffort: 'medium' },
+    { id: 'gpt-5', name: 'gpt-5', description: 'Broad reasoning', efforts: CODEX_EFFORTS, defaultEffort: 'medium' },
   ],
 };
 
@@ -513,7 +527,7 @@ const STEP_REDUCERS = {
 };
 
 export function launchMessage(step) {
-  return { type: 'start', kind: 'claude', session: MAIN_SESSION, cwd: SESSION_DIRS[MAIN_SESSION], task: step.task, worktree: true, bypass: false, remoteControl: false, model: null, attachments: [] };
+  return { type: 'start', kind: 'claude', session: MAIN_SESSION, cwd: SESSION_DIRS[MAIN_SESSION], task: step.task, worktree: true, bypass: false, remoteControl: false, model: null, effort: null, attachments: [] };
 }
 
 export function applyStep(state, step, now) {

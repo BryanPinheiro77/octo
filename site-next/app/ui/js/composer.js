@@ -8,12 +8,15 @@ import { t } from './i18n.js';
 import { ICON_ATTACH, ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_OPTIONS, ICON_REMOTE, ICON_SHIELD } from './icons.js';
 import { flash } from './motion.js';
 import {
+  currentEffort,
   currentModel,
   currentWhere,
   currentWho,
+  effortsOf,
   installedKinds,
   modelsOf,
   setBypass,
+  setEffort,
   setModel,
   setRemote,
   setWhere,
@@ -191,6 +194,45 @@ function openModelMenu() {
   const current = currentModel();
   const items = [modelItem(kind, null, current), ...modelsOf(kind).map((model) => modelItem(kind, model, current))];
   openMenu($('model'), items, true);
+}
+
+function effortItem(kind, effort, current) {
+  const active = (effort ? effort.id : null) === (current ? current.id : null);
+  return h(
+    'button',
+    {
+      class: `menu-item${active ? ' active' : ''}`,
+      type: 'button',
+      role: 'menuitem',
+      title: effort ? effort.description || effort.name : t('Whatever the agent is set to use'),
+      onclick: () => {
+        setEffort(kind, effort ? effort.id : null);
+        closeMenu();
+        renderComposer();
+        $('task').focus();
+      },
+    },
+    h('span', null, effort ? effort.name : t('Default effort')),
+    active ? h('span', { class: 'check' }, '✓') : null,
+  );
+}
+
+function openEffortMenu() {
+  const kind = currentWho();
+  const current = currentEffort();
+  const items = [effortItem(kind, null, current), ...effortsOf(kind).map((effort) => effortItem(kind, effort, current))];
+  openMenu($('effort'), items, true);
+}
+
+function renderEffort() {
+  const kind = currentWho();
+  const button = $('effort');
+  button.hidden = kind === 'terminal' || effortsOf(kind).length === 0;
+  const current = currentEffort();
+  const name = current ? current.name : t('Default effort');
+  button.replaceChildren(h('span', { class: 'value' }, name), svg(ICON_CHEVRON_DOWN));
+  button.setAttribute('aria-label', `${t('Effort the agent starts with')}: ${name}`);
+  button.title = t('Effort the agent starts with');
 }
 
 function renderModel() {
@@ -387,6 +429,7 @@ function submit(event) {
     bypass: state.bypass && ai,
     remoteControl: state.remote && kind === 'claude',
     model: ai ? currentModel()?.id || null : null,
+    effort: ai ? currentEffort()?.id || null : null,
     attachments: ai ? state.attachments : [],
   });
   if (ai) state.attachments = [];
@@ -434,6 +477,7 @@ export function renderComposer() {
   $('who').setAttribute('aria-label', `${t('Who runs the task')}: ${label(who)}`);
   $('who').title = t('Who runs the task');
   renderModel();
+  renderEffort();
   $('where').replaceChildren(h('span', { class: 'value path' }, currentWhere()));
   $('where').setAttribute('aria-label', `${t('Where the task runs')}: ${currentWhere()}`);
   $('where').title = currentWhere();
@@ -457,6 +501,11 @@ export function initComposer() {
   $('model').addEventListener('click', (event) => {
     event.stopPropagation();
     if (!menuShown()) openModelMenu();
+    else closeMenu();
+  });
+  $('effort').addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (!menuShown()) openEffortMenu();
     else closeMenu();
   });
   $('where').addEventListener('click', () =>
