@@ -212,6 +212,8 @@ export const PT = {
   'Where the task runs': 'Onde a tarefa roda',
   'Model the agent starts with': 'Modelo com que o agente começa',
   'Default model': 'Modelo padrão',
+  'Effort the agent starts with': 'Esforço com que o agente começa',
+  'Default effort': 'Esforço padrão',
   'Whatever the agent is set to use': 'O que o agente estiver configurado para usar',
   'Each new AI agent runs in its own git worktree and octo/<name> branch': 'Cada agente de IA novo roda no próprio worktree git e na branch octo/<nome>',
   'Task options': 'Opções da tarefa',

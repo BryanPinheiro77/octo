@@ -1018,6 +1018,7 @@ mod tests {
             parent: None,
             race: None,
             model: None,
+            effort: None,
         };
         let status = StatusReport {
             state: AgentState::Working,

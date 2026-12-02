@@ -13,7 +13,9 @@ use serde::Deserialize;
 use crate::config::Config;
 use crate::fsutil;
 use crate::hooks;
-use crate::model::{AgentId, AgentKind, AgentRecord, LaunchSpec, NewAgent, RuntimeInfo, SavedNested, TestTarget};
+use crate::model::{
+    AgentId, AgentKind, AgentRecord, LaunchSpec, ModelChoice, NewAgent, RuntimeInfo, SavedNested, TestTarget,
+};
 use crate::models;
 use crate::nested_resume;
 use crate::paths::{HOME_ENV, Home, normalize_for_compare, user_home};
@@ -48,6 +50,9 @@ const NO_DAEMON_ON: &str = "1";
 const PROMPT_OPTION: &str = "--prompt";
 const MODEL_OPTION: &str = "--model";
 const MODEL_SHORT_OPTION: &str = "-m";
+const CLAUDE_EFFORT_OPTION: &str = "--effort";
+const CODEX_CONFIG_OPTIONS: &[&str] = &["-c", "--config"];
+const CODEX_EFFORT_KEY: &str = "model_reasoning_effort=";
 const AGY_STATUS_ENV: &str = "AGY_CLI_OSC7501";
 const AGY_STATUS_ON: &str = "on";
 const AGY_CONVERSATIONS: [&str; 2] = ["cache", "last_conversations.json"];
@@ -638,6 +643,39 @@ pub fn without_model(args: Vec<String>, kind: AgentKind) -> Vec<String> {
     kept
 }
 
+fn with_effort(args: Vec<String>, kind: AgentKind, effort: &str) -> Vec<String> {
+    let mut kept = Vec::with_capacity(args.len() + 2);
+    let mut args = args.into_iter().peekable();
+    match kind {
+        AgentKind::Claude => {
+            while let Some(arg) = args.next() {
+                if arg.split_once('=').is_some_and(|(option, _)| option == CLAUDE_EFFORT_OPTION) {
+                    continue;
+                }
+                if arg == CLAUDE_EFFORT_OPTION {
+                    args.next_if(|value| !value.starts_with('-'));
+                    continue;
+                }
+                kept.push(arg);
+            }
+            kept.extend([CLAUDE_EFFORT_OPTION.to_string(), effort.to_string()]);
+        }
+        AgentKind::Codex => {
+            while let Some(arg) = args.next() {
+                if CODEX_CONFIG_OPTIONS.contains(&arg.as_str())
+                    && args.next_if(|value| value.starts_with(CODEX_EFFORT_KEY)).is_some()
+                {
+                    continue;
+                }
+                kept.push(arg);
+            }
+            kept.extend([CODEX_CONFIG_OPTIONS[0].to_string(), format!("{CODEX_EFFORT_KEY}{effort}")]);
+        }
+        _ => kept.extend(args),
+    }
+    kept
+}
+
 pub fn launch_model(spec: &LaunchSpec) -> Option<String> {
     let options = model_options(spec.kind);
     let mut chosen = None;
@@ -866,6 +904,9 @@ pub fn build_spec(
     {
         args = without_model(args, record.kind);
         args.extend([MODEL_OPTION.to_string(), model.to_string()]);
+    }
+    if let Some(effort) = record.effort.as_deref().filter(|effort| models::is_valid_effort(effort)) {
+        args = with_effort(args, record.kind, effort);
     }
     if !record.cwd.is_dir() {
         return Err(io::Error::new(
@@ -1260,12 +1301,13 @@ impl Launcher {
         isolate: bool,
         bypass: bool,
         remote_control: bool,
-        model: Option<String>,
+        choice: ModelChoice,
     ) -> io::Result<AgentRecord> {
         let mut record = self.store.create_agent(draft)?;
         record.bypass = bypass;
         record.remote_control = remote_control;
-        record.model = model;
+        record.model = choice.model;
+        record.effort = choice.effort;
         self.launch_new(record, size, isolate)
     }
 
@@ -1456,6 +1498,7 @@ mod tests {
             parent: None,
             race: None,
             model: None,
+            effort: None,
         }
     }
 
@@ -2468,6 +2511,49 @@ mod tests {
         let spec = spec_for(&config, &mut forged, LaunchMode::Fresh, &Homes::default());
         assert!(!spec.args.contains(&"--dangerously-skip-permissions".to_string()), "{:?}", spec.args);
         assert_eq!(launch_model(&spec).as_deref(), Some("haiku"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_effort_chosen_at_launch_replaces_the_configured_one_and_stays_when_resumed() {
+        let dir = temp_dir("chosen-effort");
+        let program = fake_program(&dir);
+        let config = Config {
+            claude_args: vec!["--effort".into(), "low".into(), "--verbose".into(), "--effort=medium".into()],
+            codex_args: vec!["-c".into(), "model_reasoning_effort=low".into(), "-c".into(), "model=x".into()],
+            ..every_agent(&program)
+        };
+        let id = "123e4567-e89b-42d3-a456-426614174000";
+        let mut claude = record(AgentKind::Claude, dir.clone(), "task");
+        let configured = spec_for(&config, &mut claude, LaunchMode::Fresh, &Homes::default());
+        assert!(configured.args.contains(&"low".to_string()), "without a choice the config decides");
+        claude.model = Some("claude-opus-5-5".into());
+        claude.effort = Some("xhigh".into());
+        let fresh = spec_for(&config, &mut claude, LaunchMode::Fresh, &Homes::default());
+        assert_eq!(fresh.args.iter().filter(|arg| arg.starts_with("--effort")).count(), 1, "{:?}", fresh.args);
+        assert!(fresh.args.ends_with(&["--effort".to_string(), "xhigh".to_string()]), "{:?}", fresh.args);
+        assert!(fresh.args.contains(&"--verbose".to_string()));
+        claude.conversation_id = Some(id.into());
+        let resumed = spec_for(&config, &mut claude, LaunchMode::Resume, &Homes::default());
+        assert!(resumed.args.ends_with(&["--effort".to_string(), "xhigh".to_string()]), "{:?}", resumed.args);
+
+        let mut codex = record(AgentKind::Codex, dir.clone(), "task");
+        codex.effort = Some("ultra".into());
+        let fresh = spec_for(&config, &mut codex, LaunchMode::Fresh, &Homes::default());
+        assert_eq!(fresh.args, vec!["-c", "model=x", "-c", "model_reasoning_effort=ultra"]);
+        codex.conversation_id = Some(id.into());
+        let resumed = spec_for(&config, &mut codex, LaunchMode::Resume, &Homes::default());
+        assert_eq!(resumed.args, vec!["resume", id, "-c", "model=x", "-c", "model_reasoning_effort=ultra"]);
+
+        let mut opencode = record(AgentKind::Opencode, dir.clone(), "task");
+        opencode.effort = Some("high".into());
+        let fresh = spec_for(&config, &mut opencode, LaunchMode::Fresh, &Homes::default());
+        assert!(!fresh.args.iter().any(|arg| arg.contains("high")), "an agent without effort levels: {:?}", fresh.args);
+
+        let mut forged = record(AgentKind::Claude, dir.clone(), "task");
+        forged.effort = Some("--dangerously-skip-permissions".into());
+        let spec = spec_for(&config, &mut forged, LaunchMode::Fresh, &Homes::default());
+        assert!(!spec.args.contains(&"--dangerously-skip-permissions".to_string()), "{:?}", spec.args);
         fs::remove_dir_all(dir).unwrap();
     }
 

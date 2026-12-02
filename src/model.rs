@@ -159,6 +159,14 @@ pub struct AgentRecord {
     pub race: Option<u64>,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelChoice {
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 fn started_before_remote_control_was_a_choice() -> bool {

@@ -1324,6 +1324,7 @@ impl Orchestrator {
                     bypass: false,
                     remote_control: false,
                     model,
+                    effort: None,
                     attachments: Vec::new(),
                 };
                 let launch = match actions::prepare(hub, request) {

@@ -558,6 +558,7 @@ fn the_phone_starts_stops_and_removes_agents() {
         bypass: false,
         remote_control: false,
         model: None,
+        effort: None,
         attachments: Vec::new(),
     }));
     let started = phone.overview_where(|overview| overview.agents.iter().any(running));
@@ -585,6 +586,7 @@ fn a_bad_request_from_the_phone_gets_a_notice_and_changes_nothing() {
         bypass: false,
         remote_control: false,
         model: None,
+        effort: None,
         attachments: Vec::new(),
     }));
     let text = phone.until(|message| match message {
@@ -704,6 +706,7 @@ fn a_window_without_a_socket_drives_the_hub_through_its_inbox() {
         bypass: false,
         remote_control: false,
         model: None,
+        effort: None,
         attachments: Vec::new(),
     });
     peer.inbox().send(Event::Inbound(start)).unwrap();
@@ -982,6 +985,7 @@ fn the_overview_counts_the_changes_of_each_worktree() {
         bypass: false,
         remote_control: false,
         model: None,
+        effort: None,
         attachments: Vec::new(),
     });
     peer.inbox().send(Event::Inbound(start)).unwrap();
@@ -1188,6 +1192,7 @@ fn launch(fx: &Fixture, phone: &mut Phone, kind: AgentKind, dir: &str, task: &st
         bypass: false,
         remote_control: false,
         model: None,
+        effort: None,
         attachments: Vec::new(),
     }));
     cwd
@@ -1307,6 +1312,7 @@ fn files_attached_to_a_task_reach_the_agent_and_a_missing_one_starts_nothing() {
             bypass: false,
             remote_control: false,
             model: None,
+            effort: None,
             attachments: vec![file.to_string_lossy().into_owned()],
         })
     };
@@ -1379,6 +1385,7 @@ fn a_file_sent_by_the_phone_is_stored_on_the_computer_and_can_be_attached_to_a_t
         bypass: false,
         remote_control: false,
         model: None,
+        effort: None,
         attachments: vec![brief.to_string_lossy().into_owned()],
     }));
     let mut trace = Trace::new();

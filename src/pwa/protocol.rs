@@ -161,6 +161,8 @@ pub enum PhoneMsg {
         remote_control: bool,
         #[serde(default)]
         model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
     },
     Race {
         session: String,
@@ -244,6 +246,8 @@ pub struct StartRequest {
     pub remote_control: bool,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     #[serde(default)]
     pub attachments: Vec<String>,
 }
@@ -359,6 +363,18 @@ pub struct SkillView {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub efforts: Vec<EffortView>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EffortView {
     pub id: String,
     pub name: String,
     pub description: String,
@@ -657,6 +673,7 @@ mod tests {
                     bypass: false,
                     remote_control: false,
                     model: None,
+                    effort: None,
                     attachments: Vec::new(),
                 }),
             ),
@@ -671,6 +688,7 @@ mod tests {
                     bypass: true,
                     remote_control: false,
                     model: None,
+                    effort: None,
                     attachments: Vec::new(),
                 }),
             ),
@@ -685,6 +703,7 @@ mod tests {
                     bypass: false,
                     remote_control: true,
                     model: None,
+                    effort: None,
                     attachments: Vec::new(),
                 }),
             ),
@@ -700,10 +719,11 @@ mod tests {
                     bypass: false,
                     remote_control: true,
                     model: None,
+                    effort: None,
                 },
             ),
             (
-                r#"{"type":"start","kind":"codex","session":"s","cwd":"~","task":"t","worktree":false,"model":"gpt-6-luna"}"#,
+                r#"{"type":"start","kind":"codex","session":"s","cwd":"~","task":"t","worktree":false,"model":"gpt-6-luna","effort":"xhigh"}"#,
                 PhoneMsg::Start(StartRequest {
                     kind: AgentKind::Codex,
                     session: "s".into(),
@@ -713,6 +733,7 @@ mod tests {
                     bypass: false,
                     remote_control: false,
                     model: Some("gpt-6-luna".into()),
+                    effort: Some("xhigh".into()),
                     attachments: Vec::new(),
                 }),
             ),
@@ -727,11 +748,12 @@ mod tests {
                     bypass: false,
                     remote_control: false,
                     model: None,
+                    effort: None,
                     attachments: vec!["/w/a.png".into(), "/w/b.pdf".into()],
                 }),
             ),
             (
-                r#"{"type":"skill","kind":"claude","session":"s","cwd":"~","name":"review","model":"claude-opus-5-5"}"#,
+                r#"{"type":"skill","kind":"claude","session":"s","cwd":"~","name":"review","model":"claude-opus-5-5","effort":"max"}"#,
                 PhoneMsg::Skill {
                     kind: AgentKind::Claude,
                     session: "s".into(),
@@ -742,6 +764,7 @@ mod tests {
                     bypass: false,
                     remote_control: false,
                     model: Some("claude-opus-5-5".into()),
+                    effort: Some("max".into()),
                 },
             ),
             (r#"{"type":"models","kind":"claude"}"#, PhoneMsg::Models { kind: AgentKind::Claude }),
@@ -947,11 +970,13 @@ mod tests {
                 id: "gpt-6-luna".into(),
                 name: "GPT-6-Luna".into(),
                 description: "Newest".into(),
+                efforts: vec![EffortView { id: "high".into(), name: "High".into(), description: "Deeper".into() }],
+                default_effort: Some("high".into()),
             }],
         };
         assert_eq!(
             serde_json::to_string(&models).unwrap(),
-            r#"{"type":"models","kind":"codex","models":[{"id":"gpt-6-luna","name":"GPT-6-Luna","description":"Newest"}]}"#
+            r#"{"type":"models","kind":"codex","models":[{"id":"gpt-6-luna","name":"GPT-6-Luna","description":"Newest","efforts":[{"id":"high","name":"High","description":"Deeper"}],"defaultEffort":"high"}]}"#
         );
     }
 

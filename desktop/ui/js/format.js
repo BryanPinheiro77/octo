@@ -62,6 +62,21 @@ export function chosenModel(models, id) {
   return (Array.isArray(models) && id && models.find((model) => model.id === id)) || null;
 }
 
+function effortsIn(model) {
+  return model && Array.isArray(model.efforts) ? model.efforts : [];
+}
+
+export function effortChoices(models, model) {
+  if (model) return effortsIn(model);
+  const listed = Array.isArray(models) ? models : [];
+  if (!listed.length) return [];
+  return effortsIn(listed[0]).filter((effort) => listed.every((other) => effortsIn(other).some((known) => known.id === effort.id)));
+}
+
+export function chosenEffort(efforts, id) {
+  return (Array.isArray(efforts) && id && efforts.find((effort) => effort.id === id)) || null;
+}
+
 export const MAX_ATTACHMENTS = 20;
 
 export function withAttachments(current, added) {

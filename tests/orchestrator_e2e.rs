@@ -190,6 +190,7 @@ fn in_moderate_mode_octo_answers_a_paused_agent_through_the_engine_cli_and_logs_
         bypass: false,
         remote_control: false,
         model: None,
+        effort: None,
         attachments: Vec::new(),
     });
     peer.handle(start, &mut window).unwrap();

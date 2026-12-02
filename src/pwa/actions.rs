@@ -8,7 +8,7 @@ use crate::cli::DEFAULT_SIZE;
 use crate::client;
 use crate::launch;
 use crate::launch::LaunchMode;
-use crate::model::{AgentId, AgentKind, AgentRecord, AgentState, NewAgent, validate_agent_name};
+use crate::model::{AgentId, AgentKind, AgentRecord, AgentState, ModelChoice, NewAgent, validate_agent_name};
 use crate::models;
 use crate::orchestrator::{relay, runner};
 use crate::paths::{expand_tilde, user_home};
@@ -16,8 +16,8 @@ use crate::project;
 use crate::protocol::ClientMsg;
 use crate::pwa::hub::{Event, Hub};
 use crate::pwa::protocol::{
-    BridgeMsg, CommitView, Details, Dir, FileView, FolderHit, ModelView, OverlapView, PhoneMsg, PlaceView, Preview,
-    Run, SkillView, StartRequest, SubagentView, TestView, Tone,
+    BridgeMsg, CommitView, Details, Dir, EffortView, FileView, FolderHit, ModelView, OverlapView, PhoneMsg, PlaceView,
+    Preview, Run, SkillView, StartRequest, SubagentView, TestView, Tone,
 };
 use crate::pwa::screen;
 use crate::skills;
@@ -76,8 +76,9 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         PhoneMsg::Tests { agent } => tests(hub, agent, reply),
         PhoneMsg::Skills { kind, cwd } => list_skills(kind, &cwd, reply),
         PhoneMsg::Models { kind } => list_models(kind, reply),
-        PhoneMsg::Skill { kind, session, cwd, name, args, worktree, bypass, remote_control, model } => {
-            run_skill(hub, SkillRun { kind, session, cwd, name, args, worktree, bypass, remote_control, model }, reply);
+        PhoneMsg::Skill { kind, session, cwd, name, args, worktree, bypass, remote_control, model, effort } => {
+            let run = SkillRun { kind, session, cwd, name, args, worktree, bypass, remote_control, model, effort };
+            run_skill(hub, run, reply);
         }
         PhoneMsg::Race { session, cwd, race: line, bypass, remote_control } => {
             race(hub, session, &cwd, &line, bypass, remote_control, reply);
@@ -259,7 +260,7 @@ pub(crate) struct Launch {
     isolate: bool,
     bypass: bool,
     remote_control: bool,
-    model: Option<String>,
+    choice: ModelChoice,
 }
 
 impl Launch {
@@ -270,15 +271,16 @@ impl Launch {
     }
 
     pub(crate) fn run(self, hub: &Hub) -> std::io::Result<AgentRecord> {
-        let Launch { draft, isolate, bypass, remote_control, model } = self;
-        let launched = hub.launcher().create(draft, DEFAULT_SIZE, isolate, bypass, remote_control, model);
+        let Launch { draft, isolate, bypass, remote_control, choice } = self;
+        let launched = hub.launcher().create(draft, DEFAULT_SIZE, isolate, bypass, remote_control, choice);
         hub.nudge();
         launched
     }
 }
 
 pub(crate) fn prepare(hub: &Hub, request: StartRequest) -> Result<Launch, String> {
-    let StartRequest { kind, session, cwd, task, worktree, bypass, remote_control, model, attachments } = request;
+    let StartRequest { kind, session, cwd, task, worktree, bypass, remote_control, model, effort, attachments } =
+        request;
     if !hub.kinds().contains(&kind) {
         return Err(format!("{} is not installed on {}", kind.label(), hub.host()));
     }
@@ -294,6 +296,10 @@ pub(crate) fn prepare(hub: &Hub, request: StartRequest) -> Result<Launch, String
     if model.as_deref().is_some_and(|model| !models::is_valid_id(model)) {
         return Err("that model name is not valid".to_string());
     }
+    let effort = effort.map(|effort| effort.trim().to_string()).filter(|effort| !effort.is_empty() && kind.is_ai());
+    if effort.as_deref().is_some_and(|effort| !models::is_valid_effort(effort)) {
+        return Err("that effort level is not valid".to_string());
+    }
     let name = default_agent_name(kind, &task, |name| hub.name_taken(&session, name));
     let task = task_with_attachments(&task, &files);
     Ok(Launch {
@@ -301,7 +307,7 @@ pub(crate) fn prepare(hub: &Hub, request: StartRequest) -> Result<Launch, String
         isolate: worktree && kind.is_ai(),
         bypass: bypass && kind.is_ai(),
         remote_control: remote_control && kind == AgentKind::Claude,
-        model,
+        choice: ModelChoice { model, effort },
     })
 }
 
@@ -461,6 +467,7 @@ fn cross_review(hub: &Arc<Hub>, agent: AgentId, reviewer: &str, reply: &Sender<E
             bypass: false,
             remote_control: false,
             model: None,
+            effort: None,
             attachments: Vec::new(),
         },
         reply,
@@ -477,6 +484,7 @@ struct SkillRun {
     bypass: bool,
     remote_control: bool,
     model: Option<String>,
+    effort: Option<String>,
 }
 
 fn list_skills(kind: AgentKind, cwd: &str, reply: &Sender<Event>) {
@@ -495,7 +503,17 @@ fn list_models(kind: AgentKind, reply: &Sender<Event>) {
     spawn("orkai-pwa-models", move || {
         let models = models::available(kind)
             .into_iter()
-            .map(|model| ModelView { id: model.id, name: model.name, description: model.description })
+            .map(|model| ModelView {
+                id: model.id,
+                name: model.name,
+                description: model.description,
+                efforts: model
+                    .efforts
+                    .into_iter()
+                    .map(|effort| EffortView { id: effort.id, name: effort.name, description: effort.description })
+                    .collect(),
+                default_effort: model.default_effort,
+            })
             .collect();
         let _ = reply.send(Event::Reply(BridgeMsg::Models { kind, models }));
     });
@@ -518,6 +536,7 @@ fn run_skill(hub: &Arc<Hub>, run: SkillRun, reply: &Sender<Event>) {
         bypass: run.bypass,
         remote_control: run.remote_control,
         model: run.model,
+        effort: run.effort,
         attachments: Vec::new(),
     };
     start(hub, request, reply);

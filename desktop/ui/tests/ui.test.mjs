@@ -1394,7 +1394,7 @@ test('the three options left the row of the task box for a small button right af
   assert.doesNotMatch(html, /id="(worktree|remote|bypass)"/);
   const row = html.split('<div class="composer-options">')[1].split('</form>')[0];
   const ids = [...row.matchAll(/<button id="(\w+)"/g)].map((match) => match[1]);
-  assert.deepEqual(ids, ['who', 'model', 'where', 'options', 'attach', 'launch']);
+  assert.deepEqual(ids, ['who', 'model', 'effort', 'where', 'options', 'attach', 'launch']);
   assert.match(html, /<button id="options" class="toggle options-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-pressed="false"><\/button>/);
   const { ICON_OPTIONS } = await import('../js/icons.js');
   assert.match(ICON_OPTIONS, /d="M2 3h8M2 6h8M2 9h8"/, 'three horizontal bars');
@@ -1555,6 +1555,59 @@ test('each agent keeps its own model, and a model its agent no longer lists fall
   assert.match(main, /case 'models':\n\s*state\.models\[message\.kind\] = \{ list: message\.models, at: Date\.now\(\) \};\n\s*renderComposer\(\);/);
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
   assert.match(html, /<button id="who"[^>]*><\/button>\n\s*<button id="model" class="chip"[^>]*hidden><\/button>/, 'the model sits right of the agent');
+});
+
+test('the effort choices come from the chosen model, and each agent keeps its own effort', async () => {
+  const { chosenEffort, effortChoices } = await import('../js/format.js');
+  const low = { id: 'low', name: 'Low', description: '' };
+  const max = { id: 'max', name: 'Max', description: '' };
+  const ultra = { id: 'ultra', name: 'Ultra', description: 'Maximum reasoning with delegation' };
+  const sol = { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', efforts: [low, max, ultra], defaultEffort: 'low' };
+  const luna = { id: 'gpt-6-luna', name: 'GPT-6-Luna', efforts: [low, max], defaultEffort: 'low' };
+  const old = { id: 'gpt-old', name: 'Old' };
+  assert.deepEqual(effortChoices([sol, luna], sol), [low, max, ultra], 'a chosen model offers its own levels');
+  assert.deepEqual(effortChoices([sol, luna], null), [low, max], 'the default model offers only the levels every model has');
+  assert.deepEqual(effortChoices([sol, old], null), []);
+  assert.deepEqual(effortChoices([sol, luna], old), [], 'a model sent without levels has none');
+  assert.deepEqual(effortChoices(undefined, null), []);
+  assert.equal(chosenEffort([low, max], 'max'), max);
+  assert.equal(chosenEffort([low, max], 'ultra'), null, 'a level the model does not offer falls back to the default');
+  assert.equal(chosenEffort([low], null), null);
+
+  const { state, currentEffort, effortsOf, setEffort, setModel, setWho } = await import('../js/state.js');
+  const before = { overview: state.overview, who: state.who, model: { ...state.model }, effort: { ...state.effort }, models: state.models };
+  try {
+    state.overview = { kinds: ['claude', 'codex', 'terminal'] };
+    state.models = { codex: { list: [sol, luna], at: 1 }, claude: { list: [{ id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: [low, max] }], at: 1 } };
+    setWho('codex');
+    setModel('codex', null);
+    assert.equal(currentEffort(), null, 'nothing chosen means the default of the agent');
+    assert.deepEqual(effortsOf('codex'), [low, max]);
+    setModel('codex', 'gpt-6.2-sol');
+    setEffort('codex', 'ultra');
+    assert.equal(currentEffort(), ultra);
+    setModel('codex', 'gpt-6-luna');
+    assert.equal(currentEffort(), null, 'a model without that level starts with its default');
+    setWho('claude');
+    assert.equal(currentEffort(), null, 'the effort of Codex never goes to Claude');
+    setEffort('claude', 'max');
+    assert.equal(currentEffort(), max);
+    assert.deepEqual(effortsOf('terminal'), []);
+  } finally {
+    for (const kind of ['claude', 'codex']) {
+      setModel(kind, before.model[kind] || null);
+      setEffort(kind, before.effort[kind] || null);
+    }
+    Object.assign(state, { overview: before.overview, who: before.who, models: before.models });
+  }
+
+  const composer = readFileSync(join(REPO, 'desktop/ui/js/composer.js'), 'utf8');
+  assert.match(composer, /effort: ai \? currentEffort\(\)\?\.id \|\| null : null/, 'a terminal or a !command never gets an effort');
+  assert.match(composer, /button\.hidden = kind === 'terminal' \|\| effortsOf\(kind\)\.length === 0;/, 'no selector when the model lists no levels');
+  const commands = readFileSync(join(REPO, 'desktop/ui/js/commands.js'), 'utf8');
+  assert.match(commands, /type: 'skill'[^}]*effort: currentEffort\(\)\?\.id \|\| null/);
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  assert.match(html, /<button id="model" class="chip"[^>]*hidden><\/button>\n\s*<button id="effort" class="chip"[^>]*hidden><\/button>/, 'the effort sits right of the model');
 });
 
 test('remote control is off until chosen and only for Claude', async () => {

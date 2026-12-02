@@ -14,8 +14,8 @@ use crate::client::{self, Connection};
 use crate::holder::oplog;
 use crate::launch::{self, LaunchMode, Launcher};
 use crate::model::{
-    AgentId, AgentKind, AgentRecord, AgentState, DEFAULT_SESSION, ExitInfo, NestedAgent, NewAgent, Session,
-    StatusReport, TestReport, TestState, UiState, Worktree, validate_agent_name,
+    AgentId, AgentKind, AgentRecord, AgentState, DEFAULT_SESSION, ExitInfo, ModelChoice, NestedAgent, NewAgent,
+    Session, StatusReport, TestReport, TestState, UiState, Worktree, validate_agent_name,
 };
 use crate::notify::Alert;
 use crate::paths::{Home, expand_tilde, normalize_for_compare, separator_for, user_home};
@@ -1469,7 +1469,7 @@ impl App {
         let _ = thread::Builder::new().name("orkai-launch".into()).spawn(move || {
             let created = match race {
                 Some(race) => launcher.create_in_race(draft, size, bypass, false, race),
-                None => launcher.create(draft, size, isolate, bypass, false, None),
+                None => launcher.create(draft, size, isolate, bypass, false, ModelChoice::default()),
             };
             let result = created.map_err(|e| e.to_string());
             let _ = tx.send(AppEvent::Launched { result });

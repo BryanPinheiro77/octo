@@ -9,15 +9,28 @@ use crate::model::AgentKind;
 
 pub const MAX_MODELS: usize = 32;
 pub const MAX_MODEL_ID_CHARS: usize = 128;
+pub const MAX_EFFORTS: usize = 12;
+pub const MAX_EFFORT_ID_CHARS: usize = 32;
 const CLAUDE_CATALOG_DIR: &str = "cache/model-catalog";
 const CLAUDE_CATALOG_SUFFIX: &str = "-cc.json";
 const CLAUDE_MAIN_SECTION: &str = "main";
 const CODEX_MODELS_CACHE: &str = "models_cache.json";
 const CODEX_LISTED: &str = "list";
+const CODEX_EXTRA_HIGH: &str = "xhigh";
+const CODEX_EXTRA_HIGH_NAME: &str = "Extra high";
 const MODEL_ID_PUNCTUATION: &[char] = &['-', '.', '_', ':', '/', '@', '[', ']'];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub efforts: Vec<Effort>,
+    pub default_effort: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Effort {
     pub id: String,
     pub name: String,
     pub description: String,
@@ -49,6 +62,27 @@ struct ClaudeModel {
     name: String,
     description: Option<String>,
     section: Option<String>,
+    thinking: Option<ClaudeThinking>,
+    runtime: Option<ClaudeRuntime>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ClaudeThinking {
+    effort_options: Vec<ClaudeEffort>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ClaudeEffort {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ClaudeRuntime {
+    default_effort: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -65,6 +99,15 @@ struct CodexModel {
     description: Option<String>,
     visibility: String,
     priority: i64,
+    default_reasoning_level: Option<String>,
+    supported_reasoning_levels: Vec<CodexEffort>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct CodexEffort {
+    effort: String,
+    description: Option<String>,
 }
 
 pub fn available(kind: AgentKind) -> Vec<Model> {
@@ -81,6 +124,13 @@ pub fn available(kind: AgentKind) -> Vec<Model> {
         | AgentKind::Cursor
         | AgentKind::Terminal => Vec::new(),
     }
+}
+
+pub fn is_valid_effort(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_EFFORT_ID_CHARS
+        && !id.starts_with('-')
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 pub fn is_valid_id(id: &str) -> bool {
@@ -107,10 +157,18 @@ fn claude_models(claude_home: &Path) -> Vec<Model> {
         .models
         .into_iter()
         .filter(|model| model.section.as_deref() == Some(CLAUDE_MAIN_SECTION))
-        .map(|model| Model {
-            name: named(model.name, &model.id),
-            description: model.description.unwrap_or_default(),
-            id: model.id,
+        .map(|model| {
+            let efforts =
+                model.thinking.map(|thinking| thinking.effort_options).unwrap_or_default().into_iter().map(|effort| {
+                    Effort { name: named(effort.name, &effort.id), description: String::new(), id: effort.id }
+                });
+            Model {
+                name: named(model.name, &model.id),
+                description: model.description.unwrap_or_default(),
+                efforts: efforts_listed(efforts),
+                default_effort: model.runtime.and_then(|runtime| runtime.default_effort),
+                id: model.id,
+            }
         });
     listed(models)
 }
@@ -123,11 +181,41 @@ fn codex_models(codex_home: &Path) -> Vec<Model> {
     let mut models: Vec<CodexModel> =
         cache.models.into_iter().filter(|model| model.visibility == CODEX_LISTED).collect();
     models.sort_by_key(|model| model.priority);
-    listed(models.into_iter().map(|model| Model {
-        name: named(model.display_name.unwrap_or_default(), &model.slug),
-        description: model.description.unwrap_or_default(),
-        id: model.slug,
+    listed(models.into_iter().map(|model| {
+        let efforts = model.supported_reasoning_levels.into_iter().map(|level| Effort {
+            name: effort_name(&level.effort),
+            description: level.description.unwrap_or_default(),
+            id: level.effort,
+        });
+        Model {
+            name: named(model.display_name.unwrap_or_default(), &model.slug),
+            description: model.description.unwrap_or_default(),
+            efforts: efforts_listed(efforts),
+            default_effort: model.default_reasoning_level,
+            id: model.slug,
+        }
     }))
+}
+
+fn effort_name(id: &str) -> String {
+    if id == CODEX_EXTRA_HIGH {
+        return CODEX_EXTRA_HIGH_NAME.to_string();
+    }
+    let mut chars = id.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+fn efforts_listed(efforts: impl Iterator<Item = Effort>) -> Vec<Effort> {
+    let mut found: Vec<Effort> = Vec::new();
+    for effort in efforts.filter(|effort| is_valid_effort(&effort.id)) {
+        if found.len() >= MAX_EFFORTS {
+            break;
+        }
+        if !found.iter().any(|known| known.id == effort.id) {
+            found.push(effort);
+        }
+    }
+    found
 }
 
 fn named(name: String, id: &str) -> String {
@@ -136,7 +224,9 @@ fn named(name: String, id: &str) -> String {
 
 fn listed(models: impl Iterator<Item = Model>) -> Vec<Model> {
     let mut found: Vec<Model> = Vec::new();
-    for model in models.filter(|model| is_valid_id(&model.id)) {
+    for mut model in models.filter(|model| is_valid_id(&model.id)) {
+        model.default_effort =
+            model.default_effort.filter(|effort| model.efforts.iter().any(|known| &known.id == effort));
         if found.len() >= MAX_MODELS {
             break;
         }
@@ -270,6 +360,95 @@ mod tests {
         for id in ["", "-m", "--dangerously-skip-permissions", "opus sonnet", "opus;rm", "modelo-é", too_long.as_str()]
         {
             assert!(!is_valid_id(id), "{id}");
+        }
+    }
+
+    fn effort_ids(model: &Model) -> Vec<&str> {
+        model.efforts.iter().map(|effort| effort.id.as_str()).collect()
+    }
+
+    #[test]
+    fn claude_models_carry_the_effort_levels_of_their_catalog() {
+        let home = tree("claude-effort");
+        write(
+            &home.0.join(CLAUDE_CATALOG_DIR).join("org-account-cc.json"),
+            claude_catalog(
+                1_000,
+                json!([
+                    {
+                        "id": "claude-opus-5-5", "name": "Opus 5.5", "section": "main",
+                        "thinking": { "type": "effort", "effort_options": [
+                            { "id": "low", "name": "Low" },
+                            { "id": "medium", "name": "Medium" },
+                            { "id": "xhigh", "name": "Extra" },
+                            { "id": "max", "name": "" },
+                            { "id": "--settings", "name": "Forged" },
+                            { "id": "low", "name": "Again" }
+                        ] },
+                        "runtime": { "effort_levels": ["low", "medium", "xhigh", "max"], "default_effort": "medium" }
+                    },
+                    { "id": "claude-haiku-5-5", "name": "Haiku 5.5", "section": "main", "runtime": { "default_effort": "high" } }
+                ]),
+            ),
+        );
+        let models = claude_models(&home.0);
+        assert_eq!(effort_ids(&models[0]), ["low", "medium", "xhigh", "max"]);
+        assert_eq!(models[0].efforts[2].name, "Extra");
+        assert_eq!(models[0].efforts[3].name, "max", "an effort without a name shows its id");
+        assert_eq!(models[0].default_effort.as_deref(), Some("medium"));
+        assert!(models[1].efforts.is_empty());
+        assert_eq!(models[1].default_effort, None, "a default the model does not offer is dropped");
+    }
+
+    #[test]
+    fn codex_models_carry_their_reasoning_levels() {
+        let home = tree("codex-effort");
+        write(
+            &home.0.join(CODEX_MODELS_CACHE),
+            json!({ "models": [
+                {
+                    "slug": "gpt-6.2-sol", "display_name": "GPT-6.2-Sol", "visibility": "list", "priority": 1,
+                    "default_reasoning_level": "low",
+                    "supported_reasoning_levels": [
+                        { "effort": "low", "description": "Fast responses" },
+                        { "effort": "xhigh" },
+                        { "effort": "ultra", "description": "Maximum reasoning with delegation" },
+                        { "effort": "a b" }
+                    ]
+                },
+                { "slug": "gpt-6-luna", "visibility": "list", "priority": 2, "default_reasoning_level": "medium" }
+            ] }),
+        );
+        let models = codex_models(&home.0);
+        assert_eq!(effort_ids(&models[0]), ["low", "xhigh", "ultra"]);
+        assert_eq!(models[0].efforts[0].name, "Low");
+        assert_eq!(models[0].efforts[1].name, "Extra high");
+        assert_eq!(models[0].efforts[2].description, "Maximum reasoning with delegation");
+        assert_eq!(models[0].default_effort.as_deref(), Some("low"));
+        assert!(models[1].efforts.is_empty());
+        assert_eq!(models[1].default_effort, None);
+    }
+
+    #[test]
+    fn a_long_effort_list_is_cut() {
+        let home = tree("many-efforts");
+        let levels: Vec<serde_json::Value> =
+            (0..MAX_EFFORTS + 5).map(|n| json!({ "effort": format!("e{n}") })).collect();
+        write(
+            &home.0.join(CODEX_MODELS_CACHE),
+            json!({ "models": [{ "slug": "m", "visibility": "list", "supported_reasoning_levels": levels }] }),
+        );
+        assert_eq!(codex_models(&home.0)[0].efforts.len(), MAX_EFFORTS);
+    }
+
+    #[test]
+    fn only_plain_effort_ids_reach_the_command_line() {
+        for id in ["low", "xhigh", "max", "ultra", "extra_high", "x-1"] {
+            assert!(is_valid_effort(id), "{id}");
+        }
+        let too_long = "a".repeat(MAX_EFFORT_ID_CHARS + 1);
+        for id in ["", "high low", "high;rm", "a=b", "--effort", "-x", too_long.as_str()] {
+            assert!(!is_valid_effort(id), "{id}");
         }
     }
 }

@@ -193,6 +193,7 @@ impl Store {
             parent: None,
             race: None,
             model: None,
+            effort: None,
         };
         self.save_agent(&record)?;
         Ok(record)
