@@ -5,6 +5,30 @@ export function elementAt(position) {
   return document.elementFromPoint(position.x / window.devicePixelRatio, position.y / window.devicePixelRatio);
 }
 
+const PROBE_PX = 100;
+
+function fixedFrame(layer) {
+  const probe = document.createElement('div');
+  probe.style.cssText = `position: fixed; left: 0; top: 0; width: ${PROBE_PX}px; height: ${PROBE_PX}px; visibility: hidden; pointer-events: none;`;
+  layer.append(probe);
+  const box = probe.getBoundingClientRect();
+  probe.remove();
+  return { x: box.left, y: box.top, scale: box.width / PROBE_PX || 1 };
+}
+
+export function floating(node) {
+  const frame = fixedFrame(node.parentElement || document.body);
+  return {
+    width: node.offsetWidth * frame.scale,
+    height: node.offsetHeight * frame.scale,
+    view: { width: window.innerWidth, height: window.innerHeight },
+    moveTo(left, top) {
+      node.style.left = `${(left - frame.x) / frame.scale}px`;
+      node.style.top = `${(top - frame.y) / frame.scale}px`;
+    },
+  };
+}
+
 export function h(tag, props, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props || {})) {

@@ -1,7 +1,7 @@
 import { rename } from './agent.js';
 import { stopOrRemove } from './board.js';
 import { deleteSession, renameSession } from './commands.js';
-import { $, h, keep, place, storage, svg } from './dom.js';
+import { $, floating, h, keep, place, storage, svg } from './dom.js';
 import { ask, closeMenu, openMenu } from './dialogs.js';
 import { DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN, OCTO_RAIL_DEFAULT, OCTO_RAIL_MAX, OCTO_RAIL_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, SPINNER, USAGE_FOLDED, USAGE_WARN, agentTip, alive, detailsWidth, duration, flyoutPlace, glyph, kindColor, kindMark, label, octoRailWidth, plural, sessionMark, shortModel, sidebarWidth, subagentLine, usageColor, usageOrder, usageShown } from './format.js';
 import { t } from './i18n.js';
@@ -60,9 +60,9 @@ function paintFlyout() {
   host.hidden = false;
   tickResets(host);
   const edge = { right: anchor.closest('.sidebar').getBoundingClientRect().right, top: anchor.getBoundingClientRect().top };
-  const spot = flyoutPlace(edge, { width: host.offsetWidth, height: host.offsetHeight }, { width: window.innerWidth, height: window.innerHeight });
-  host.style.left = `${spot.left}px`;
-  host.style.top = `${spot.top}px`;
+  const frame = floating(host);
+  const spot = flyoutPlace(edge, frame, frame.view);
+  frame.moveTo(spot.left, spot.top);
 }
 
 function openFlyout(anchor, read) {

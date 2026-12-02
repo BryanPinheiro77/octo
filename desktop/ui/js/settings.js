@@ -1,5 +1,5 @@
 import { ACCENT_DEFAULT, ACCENT_PRESETS, HUE_MAX, hexToRgb, hueOf, normalizeHex, rgbToHex, withHue } from './accent.js';
-import { $, h, storage, svg } from './dom.js';
+import { $, floating, h, storage, svg } from './dom.js';
 import { confirm } from './dialogs.js';
 import { alive, installKind, joinArgs, kindColor, label, soundFlip, soundOn, splitArgs, volumeChanges } from './format.js';
 import { LANGUAGES, language, setLanguage, t } from './i18n.js';
@@ -327,10 +327,13 @@ function placePopover() {
   const box = $('sound').getBoundingClientRect();
   const popover = $('sound-popover');
   const beside = document.documentElement.dataset.sidebar === 'collapsed';
-  const left = beside ? box.right + POPOVER_GAP : box.left + box.width / 2 - popover.offsetWidth / 2;
-  const top = beside ? box.top + box.height / 2 - popover.offsetHeight / 2 : box.top - popover.offsetHeight - POPOVER_GAP;
-  popover.style.left = `${Math.max(POPOVER_MARGIN, Math.min(left, window.innerWidth - popover.offsetWidth - POPOVER_MARGIN))}px`;
-  popover.style.top = `${Math.max(POPOVER_MARGIN, Math.min(top, window.innerHeight - popover.offsetHeight - POPOVER_MARGIN))}px`;
+  const spot = floating(popover);
+  const left = beside ? box.right + POPOVER_GAP : box.left + box.width / 2 - spot.width / 2;
+  const top = beside ? box.top + box.height / 2 - spot.height / 2 : box.top - spot.height - POPOVER_GAP;
+  spot.moveTo(
+    Math.max(POPOVER_MARGIN, Math.min(left, spot.view.width - spot.width - POPOVER_MARGIN)),
+    Math.max(POPOVER_MARGIN, Math.min(top, spot.view.height - spot.height - POPOVER_MARGIN)),
+  );
 }
 
 function openPopover() {

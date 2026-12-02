@@ -1557,6 +1557,54 @@ test('each agent keeps its own model, and a model its agent no longer lists fall
   assert.match(html, /<button id="who"[^>]*><\/button>\n\s*<button id="model" class="chip"[^>]*hidden><\/button>/, 'the model sits right of the agent');
 });
 
+function zoomedLayer(scale, origin = { x: 0, y: 0 }) {
+  const probes = [];
+  const layer = {
+    append(probe) {
+      probes.push(probe);
+      probe.getBoundingClientRect = () => ({ left: origin.x, top: origin.y, width: 100 * scale, height: 100 * scale });
+      probe.remove = () => probes.splice(probes.indexOf(probe), 1);
+    },
+  };
+  return { layer, probes };
+}
+
+test('a floating element lands where the screen shows its anchor at any zoom, inside a dialog too', async () => {
+  const { floating } = await import('../js/dom.js');
+  const created = [];
+  globalThis.document = { createElement: () => created[created.push({ style: {} }) - 1], body: null };
+  globalThis.window = { innerWidth: 1200, innerHeight: 800 };
+  try {
+    for (const [scale, origin] of [[1, { x: 0, y: 0 }], [1.25, { x: 0, y: 0 }], [0.8, { x: 0, y: 0 }], [0.96, { x: 300, y: 120 }]]) {
+      const { layer, probes } = zoomedLayer(scale, origin);
+      const node = { parentElement: layer, offsetWidth: 200, offsetHeight: 40, style: {} };
+      const spot = floating(node);
+      assert.equal(spot.width, 200 * scale, 'the size it takes on screen');
+      assert.equal(spot.height, 40 * scale);
+      assert.deepEqual(spot.view, { width: 1200, height: 800 });
+      spot.moveTo(origin.x + 500, origin.y + 250);
+      assert.equal(parseFloat(node.style.left) * scale + origin.x, origin.x + 500, `left at zoom ${scale}`);
+      assert.equal(parseFloat(node.style.top) * scale + origin.y, origin.y + 250, `top at zoom ${scale}`);
+      assert.equal(probes.length, 0, 'the measuring box never stays on the page');
+    }
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+  }
+  const placers = {
+    'desktop/ui/js/motion.js': /function placeTip\(tip, target\) \{[\s\S]*?\n\}/,
+    'desktop/ui/js/agent.js': /function placeCommitTip\(tip, hash\) \{[\s\S]*?\n\}/,
+    'desktop/ui/js/sidebar.js': /function paintFlyout\(\) \{[\s\S]*?\n\}/,
+    'desktop/ui/js/dialogs.js': /export function openMenu\([\s\S]*?\n\}/,
+    'desktop/ui/js/settings.js': /function placePopover\(\) \{[\s\S]*?\n\}/,
+  };
+  for (const [file, pattern] of Object.entries(placers)) {
+    const body = readFileSync(join(REPO, file), 'utf8').match(pattern)[0];
+    assert.match(body, /floating\(/, `${file} places through floating()`);
+    assert.doesNotMatch(body, /style\.(left|top) =|window\.inner(Width|Height)|\.offset(Width|Height) (?!\?)/, `${file} never mixes screen and unzoomed pixels`);
+  }
+});
+
 test('the effort choices come from the chosen model, and each agent keeps its own effort', async () => {
   const { chosenEffort, effortChoices } = await import('../js/format.js');
   const low = { id: 'low', name: 'Low', description: '' };
@@ -2133,7 +2181,7 @@ test('the volume lives in Settings and in a popover over the bell, and both stay
   assert.match(settings, /if \(!current \|\| dragging\) return;/, 'a save never replaces the slider being dragged');
   assert.match(settings, /if \(!hovering && !dragging && !usingKeyboard\(\)\) closePopover\(\);/, 'a drag or the trip from the bell does not close it');
   assert.match(settings, /event\.key !== 'Escape'/);
-  assert.match(settings, /Math\.max\(POPOVER_MARGIN, Math\.min\(left, window\.innerWidth - popover\.offsetWidth - POPOVER_MARGIN\)\)/, 'it stays inside the window');
+  assert.match(settings, /Math\.max\(POPOVER_MARGIN, Math\.min\(left, spot\.view\.width - spot\.width - POPOVER_MARGIN\)\)/, 'it stays inside the window');
   assert.match(settings, /hideTip\(\);\n\s+\$\('sound'\)\.setAttribute\('data-tip-off', ''\);/, 'the plain tooltip does not show over it');
   const motion = readFileSync(join(REPO, 'desktop/ui/js/motion.js'), 'utf8');
   assert.match(motion, /if \(!target \|\| target\.hasAttribute\('data-tip-off'\)\) \{/);
@@ -2246,9 +2294,9 @@ test('with the sidebar collapsed the volume opens beside the bell, above the scr
   const settings = readFileSync(join(REPO, 'desktop/ui/js/settings.js'), 'utf8');
   const place = settings.match(/function placePopover\(\) \{[\s\S]*?\n\}/)[0];
   assert.match(place, /const beside = document\.documentElement\.dataset\.sidebar === 'collapsed';/, 'the icons of a collapsed sidebar sit in a column, so above would cover them');
-  assert.match(place, /const left = beside \? box\.right \+ POPOVER_GAP : box\.left \+ box\.width \/ 2 - popover\.offsetWidth \/ 2;/);
-  assert.match(place, /const top = beside \? box\.top \+ box\.height \/ 2 - popover\.offsetHeight \/ 2 : box\.top - popover\.offsetHeight - POPOVER_GAP;/);
-  assert.match(place, /Math\.min\(top, window\.innerHeight - popover\.offsetHeight - POPOVER_MARGIN\)/, 'it stays inside the window from top to bottom');
+  assert.match(place, /const left = beside \? box\.right \+ POPOVER_GAP : box\.left \+ box\.width \/ 2 - spot\.width \/ 2;/);
+  assert.match(place, /const top = beside \? box\.top \+ box\.height \/ 2 - spot\.height \/ 2 : box\.top - spot\.height - POPOVER_GAP;/);
+  assert.match(place, /Math\.min\(top, spot\.view\.height - spot\.height - POPOVER_MARGIN\)/, 'it stays inside the window from top to bottom');
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   assert.match(css, /\.sidebar-footer \{[^}]*position: sticky; bottom: 0; z-index: 3;/, 'the sticky footer stacks above the main screen, so the popover is never drawn under the task box');
 });
