@@ -1,9 +1,9 @@
 import { $, h, keep, place, storage, svg } from './dom.js';
 import { askModelsOf } from './composer.js';
 import { ask, closeMenu, confirm, menuShown, openMenu } from './dialogs.js';
-import { OCTO_TAB, SPINNER, duration, kindColor, label, plural } from './format.js';
+import { OCTO_TAB, SPINNER, duration, kindColor, kindMark, label, plural } from './format.js';
 import { hubText, t } from './i18n.js';
-import { ICON_ACTIVITY, ICON_CHAT, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_DECISIONS, ICON_OCTO, ICON_PROJECTS, ICON_SEARCH } from './icons.js';
+import { ICON_ACTIVITY, ICON_CHAT, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_DECISIONS, ICON_OCTO, ICON_PROJECTS, ICON_SEARCH, providerIcon } from './icons.js';
 import { slideThumb } from './motion.js';
 import {
   CHAT_CARDS,
@@ -251,13 +251,21 @@ function subtitle(current, counts) {
   return [t('Which agent thinks for Octo, how far it can go, and what it must follow')];
 }
 
+function engineIcon(kind) {
+  const icon = providerIcon(kind);
+  return h('span', { class: 'octo-engine-icon', style: `color:${kindColor(kind)}` }, icon ? svg(icon) : kindMark(kind));
+}
+
 function engineChip(current) {
+  const primary = current.primary ? label(current.primary) : t('none');
+  const name = current.secondary ? `${primary} ${t('then {engine}', { engine: label(current.secondary) })}` : primary;
   return h(
     'button',
-    { class: 'octo-engine', type: 'button', title: t('Orchestrator settings'), onclick: () => openOcto('settings') },
+    { class: 'octo-engine', type: 'button', title: t('Orchestrator settings'), 'aria-label': `${t('engine')} ${name} · ${t('Orchestrator settings')}`, onclick: () => openOcto('settings') },
     h('span', { class: 'octo-engine-word' }, t('engine')),
-    current.primary ? h('span', { class: 'octo-engine-kind', style: `color:${kindColor(current.primary)}` }, label(current.primary)) : h('span', { class: 'octo-engine-kind t-red' }, t('none')),
-    current.secondary ? h('span', { class: 'octo-engine-word' }, t('then {engine}', { engine: label(current.secondary) })) : null,
+    current.primary ? engineIcon(current.primary) : h('span', { class: 'octo-engine-kind t-red' }, t('none')),
+    current.secondary ? h('span', { class: 'octo-engine-word' }, t('then')) : null,
+    current.secondary ? engineIcon(current.secondary) : null,
     svg(ICON_CHEVRON_DOWN),
   );
 }

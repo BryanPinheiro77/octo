@@ -1150,6 +1150,8 @@ button.statusbar-item:hover { color: var(--color-text); }
 .octo-engine:hover { background: var(--color-surface); }
 .octo-engine-word { color: var(--color-text-faint); }
 .octo-engine-kind { font-size: var(--text-sm); font-weight: 700; }
+.octo-engine-icon { display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex-shrink: 0; overflow: hidden; border-radius: 4px; font-size: var(--text-sm); font-weight: 700; }
+.octo-engine-icon svg { display: block; width: 16px; height: 16px; }
 .segmented.octo-mode { flex-shrink: 0; box-shadow: inset 0 0 0 1px var(--color-border); }
 .segmented.octo-mode button { color: var(--color-text-muted); }
 .segmented.octo-mode button[aria-pressed="true"] { background: var(--color-accent); color: var(--color-accent-ink); font-weight: 700; }

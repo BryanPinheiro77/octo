@@ -498,6 +498,7 @@ export const PT = {
   engine: 'motor',
   none: 'nenhum',
   'then {engine}': 'depois {engine}',
+  then: 'depois',
   Mode: 'Modo',
   installed: 'instalado',
   'not installed': 'não instalado',

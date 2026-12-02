@@ -3021,6 +3021,23 @@ test('the engine of Octo is one the user has installed, and the secondary is nev
   assert.deepEqual(introEngines(none), ['claude', 'codex'], 'and names them all when none is');
 });
 
+test('the engine chip of Octo shows the real icon of each engine instead of its name', async () => {
+  const octo = readFileSync(join(REPO, 'desktop/ui/js/octo.js'), 'utf8');
+  const chip = octo.match(/function engineChip\(current\) \{[\s\S]*?\n\}/)[0];
+  const icon = octo.match(/function engineIcon\(kind\) \{[\s\S]*?\n\}/)[0];
+  assert.match(icon, /const icon = providerIcon\(kind\);/, 'the same logos as the plan usage');
+  assert.match(icon, /icon \? svg\(icon\) : kindMark\(kind\)/, 'an agent without a logo shows its letter');
+  assert.match(chip, /current\.primary \? engineIcon\(current\.primary\) : h\('span', \{ class: 'octo-engine-kind t-red' \}, t\('none'\)\)/);
+  assert.match(chip, /current\.secondary \? h\('span', \{ class: 'octo-engine-word' \}, t\('then'\)\) : null,\n\s*current\.secondary \? engineIcon\(current\.secondary\) : null,/, 'engine (claude) then (codex)');
+  assert.doesNotMatch(chip, /label\(current\.primary\)\) :|t\('then \{engine\}'[^)]*\)\)\) : null/, 'no names on the chip itself');
+  assert.match(chip, /'aria-label': `\$\{t\('engine'\)\} \$\{name\} · \$\{t\('Orchestrator settings'\)\}`/, 'the names stay for screen readers');
+  assert.match(chip, /onclick: \(\) => openOcto\('settings'\)/, 'it still opens the engine settings');
+  const { PT } = await import('../js/i18n.js');
+  assert.equal(PT.then, 'depois');
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.match(css, /\.octo-engine-icon svg \{ display: block; width: 16px; height: 16px; \}/);
+});
+
 test('the model of an engine is picked from the models that agent offers, never typed', async () => {
   const { engineModelChoices, engineModelName, modelMessage } = await import('../js/orchestrator.js');
   const offered = [
