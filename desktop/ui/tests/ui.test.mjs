@@ -2195,6 +2195,35 @@ test('the volume lives in Settings and in a popover over the bell, and both stay
   for (const text of ['Alert volume', 'How loud the chime plays. The volume of the system stays as it is.', 'The sound is off. Moving this turns it back on.']) assert.ok(i18n.includes(`'${text}':`), text);
 });
 
+test('the weekly window says the day and time it resets, in the clock of this computer', async () => {
+  const { WEEKLY_USAGE, resetMoment } = await import('../js/format.js');
+  const hub = Date.UTC(2026, 11, 2, 12, 0);
+  const resetsAt = Date.UTC(2026, 11, 5, 6, 0);
+  const week = { label: WEEKLY_USAGE, used: 62, resetsAt };
+  const english = resetMoment(week, hub, hub, 'en-US');
+  const expected = new Intl.DateTimeFormat('en-US', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(resetsAt));
+  assert.equal(english, expected);
+  assert.match(english, /12\/05/);
+  assert.match(resetMoment(week, hub, hub, 'pt-BR'), /05\/12/, 'day before month in Portuguese');
+  const behind = 5 * 60_000;
+  assert.equal(resetMoment(week, hub, hub + behind, 'en-US'), new Intl.DateTimeFormat('en-US', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(resetsAt + behind)), 'a computer whose clock differs from the hub still shows its own time');
+  assert.equal(resetMoment({ label: '5h', used: 10, resetsAt }, hub, hub, 'en-US'), '', 'the 5-hour window keeps just the countdown');
+  assert.equal(resetMoment({ label: WEEKLY_USAGE, used: 10, resetsAt: null }, hub, hub, 'en-US'), '');
+
+  const { ringTip } = await import('../js/usageview.js');
+  const tip = ringTip({ kind: 'claude', windows: [{ label: '5h', used: 57, resetsAt: hub + 3_600_000 }, week], credits: null, problem: null }, hub);
+  const lines = tip.split('\n');
+  assert.equal(lines[1], '5h 57% · resets in 1h00m');
+  assert.ok(lines[2].startsWith('week 62% · resets in 66h00m · '), lines[2]);
+  assert.ok(lines[2].endsWith(resetMoment(week, hub, Date.now(), 'en')), 'the countdown, then the day and time');
+
+  const sidebar = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
+  assert.match(sidebar, /window\.label === WEEKLY_USAGE && window\.resetsAt \? h\('span', \{ class: 'usage-moment', dataset: \{ moment: String\(window\.resetsAt\) \} \}\) : null/, 'a line under the weekly bar');
+  assert.match(sidebar, /node\.textContent = t\('on \{moment\}', \{ moment: resetMoment\(window, now\(\), Date\.now\(\), language\(\)\) \}\);/);
+  const { PT } = await import('../js/i18n.js');
+  assert.equal(PT['on {moment}'], 'em {moment}');
+});
+
 test('a collapsed sidebar keeps the plan usage as one ring per window around the icon of each provider', () => {
   const sidebar = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
   const usage = readFileSync(join(REPO, 'desktop/ui/js/usageview.js'), 'utf8');

@@ -299,6 +299,7 @@ export const PT = {
   'funds {amount}': 'saldo {amount}',
   'Plan usage': 'Uso do plano',
   'resets in {time}': 'renova em {time}',
+  'on {moment}': 'em {moment}',
   week: 'semana',
   month: 'mês',
   'not signed in': 'sem login',

@@ -3,8 +3,8 @@ import { stopOrRemove } from './board.js';
 import { deleteSession, renameSession } from './commands.js';
 import { $, floating, h, keep, place, storage, svg } from './dom.js';
 import { ask, closeMenu, openMenu } from './dialogs.js';
-import { DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN, OCTO_RAIL_DEFAULT, OCTO_RAIL_MAX, OCTO_RAIL_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, SPINNER, USAGE_FOLDED, USAGE_WARN, agentTip, alive, detailsWidth, duration, flyoutPlace, glyph, kindColor, kindMark, label, octoRailWidth, plural, sessionMark, shortModel, sidebarWidth, subagentLine, usageColor, usageOrder, usageShown } from './format.js';
-import { t } from './i18n.js';
+import { DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN, OCTO_RAIL_DEFAULT, OCTO_RAIL_MAX, OCTO_RAIL_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, SPINNER, USAGE_FOLDED, USAGE_WARN, WEEKLY_USAGE, agentTip, alive, detailsWidth, duration, flyoutPlace, glyph, kindColor, kindMark, label, octoRailWidth, plural, resetMoment, sessionMark, shortModel, sidebarWidth, subagentLine, usageColor, usageOrder, usageShown } from './format.js';
+import { language, t } from './i18n.js';
 import { ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_DETAILS_COLLAPSE, ICON_DETAILS_EXPAND, ICON_PLUS, ICON_SIDEBAR_COLLAPSE, ICON_SIDEBAR_EXPAND, providerIcon } from './icons.js';
 import { hideTip, motionMs } from './motion.js';
 import { agents, inSession, now, selectSession, sessionAgents, state, toggleExpanded, toggleUsage } from './state.js';
@@ -30,6 +30,10 @@ const agentSignature = (agent) => [agent.id, agent.name, agent.state, agent.star
 function tickResets(host) {
   for (const node of host.querySelectorAll('[data-resets]')) {
     node.textContent = t('resets in {time}', { time: duration(Number(node.dataset.resets) - now()) });
+  }
+  for (const node of host.querySelectorAll('[data-moment]')) {
+    const window = { label: WEEKLY_USAGE, resetsAt: Number(node.dataset.moment) };
+    node.textContent = t('on {moment}', { moment: resetMoment(window, now(), Date.now(), language()) });
   }
 }
 
@@ -267,6 +271,7 @@ function usageRow(window) {
       h('span', { class: 'usage-pct', style: `color:${window.used >= USAGE_WARN ? usageColor(window.used) : 'var(--color-text)'}` }, `${Math.round(window.used)}%`),
     ),
     h('div', { class: 'usage-bar' }, h('div', { class: 'usage-fill', style: `width:${used}%;--fill:${usageColor(window.used)}` })),
+    window.label === WEEKLY_USAGE && window.resetsAt ? h('span', { class: 'usage-moment', dataset: { moment: String(window.resetsAt) } }) : null,
   );
 }
 

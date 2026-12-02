@@ -1,6 +1,6 @@
 import { h, svg } from './dom.js';
-import { duration, kindColor, kindMark, label, usageColor } from './format.js';
-import { t } from './i18n.js';
+import { duration, kindColor, kindMark, label, resetMoment, usageColor } from './format.js';
+import { language, t } from './i18n.js';
 import { providerIcon } from './icons.js';
 
 const RING_CENTER = 18;
@@ -32,7 +32,8 @@ export function usageRing(entry) {
 
 export function ringTip(entry, at) {
   const lines = entry.windows.map((window) => {
-    const resets = window.resetsAt ? ` · ${t('resets in {time}', { time: duration(window.resetsAt - at) })}` : '';
+    const moment = resetMoment(window, at, Date.now(), language());
+    const resets = window.resetsAt ? ` · ${t('resets in {time}', { time: duration(window.resetsAt - at) })}${moment ? ` · ${moment}` : ''}` : '';
     return `${t(window.label)} ${Math.round(window.used)}%${resets}`;
   });
   if (entry.credits !== null && entry.credits !== undefined) lines.push(t('funds {amount}', { amount: `$${entry.credits.toFixed(2)}` }));

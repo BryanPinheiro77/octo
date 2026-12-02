@@ -394,6 +394,7 @@ button.statusbar-item:hover { color: var(--color-text); }
 .usage-label { color: var(--color-text-muted); }
 .usage-reset { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-faint); }
 .usage-pct { font-weight: 700; }
+.usage-moment { margin-top: -2px; font-family: var(--font-mono); font-size: 11px; line-height: 14px; color: var(--color-text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usage-bar { height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--color-text) 8%, transparent); overflow: hidden; }
 .usage-fill { height: 100%; border-radius: 1px; background: var(--fill); }
 .usage-note { font-family: var(--font-mono); font-size: 11px; color: var(--color-text-faint); }

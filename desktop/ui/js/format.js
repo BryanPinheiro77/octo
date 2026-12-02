@@ -204,6 +204,14 @@ export function duration(ms) {
   return `${Math.floor(secs / 86_400)}d${pad2(Math.floor((secs % 86_400) / 3_600))}h`;
 }
 
+export const WEEKLY_USAGE = 'week';
+const RESET_MOMENT = { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' };
+
+export function resetMoment(window, at, clock, locale) {
+  if (!window || window.label !== WEEKLY_USAGE || !window.resetsAt) return '';
+  return new Intl.DateTimeFormat(locale, RESET_MOMENT).format(new Date(clock + window.resetsAt - at));
+}
+
 export function alive(agent) {
   return Boolean(agent) && agent.state !== 'exited' && agent.state !== 'lost';
 }
