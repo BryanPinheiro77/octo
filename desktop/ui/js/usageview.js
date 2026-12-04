@@ -1,12 +1,20 @@
 import { h, svg } from './dom.js';
 import { duration, kindColor, kindMark, label, resetMoment, usageColor } from './format.js';
 import { language, t } from './i18n.js';
-import { providerIcon } from './icons.js';
+import { ICON_CPU, ICON_MEMORY, providerIcon } from './icons.js';
 
 const RING_CENTER = 18;
 const RING_OUTER = 16.5;
 const RING_STEP = 4.5;
 const USAGE_RINGS = 2;
+const SYSTEM_EVENT = 'system-usage';
+const SYSTEM_METERS = [
+  { key: 'cpu', label: 'CPU', icon: ICON_CPU },
+  { key: 'memory', label: 'Memory', icon: ICON_MEMORY },
+];
+const SYSTEM_RING = `<svg class="ring" width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><circle class="ring-track" cx="${RING_CENTER}" cy="${RING_CENTER}" r="${RING_OUTER}"/><circle class="ring-fill" cx="${RING_CENTER}" cy="${RING_CENTER}" r="${RING_OUTER}" pathLength="100" stroke-dasharray="0 100"/></svg>`;
+
+let systemSample = null;
 
 const usedPercent = (window) => Math.max(0, Math.min(100, window.used));
 
@@ -41,3 +49,48 @@ export function ringTip(entry, at) {
   return [label(entry.kind), ...lines].join('\n');
 }
 
+
+export function systemReadings(sample) {
+  return SYSTEM_METERS.map((meter) => {
+    const used = Math.max(0, Math.min(100, Number(sample[meter.key]) || 0));
+    const text = `${Math.round(used)}%`;
+    return { key: meter.key, used, text, color: usageColor(used), tip: `${t(meter.label)} ${text}` };
+  });
+}
+
+function systemMeter(meter) {
+  return h(
+    'span',
+    { class: 'system-meter', role: 'img', dataset: { meter: meter.key } },
+    h('span', { class: 'system-ring' }, svg(SYSTEM_RING), h('span', { class: 'system-ring-icon' }, svg(meter.icon))),
+    h('span', { class: 'system-pct' }),
+  );
+}
+
+function paintMeters(host, sample) {
+  for (const reading of systemReadings(sample)) {
+    const meter = host.querySelector(`[data-meter="${reading.key}"]`);
+    const fill = meter.querySelector('.ring-fill');
+    fill.setAttribute('stroke-dasharray', `${reading.used} 100`);
+    fill.style.stroke = reading.color;
+    meter.querySelector('.system-pct').textContent = reading.text;
+    meter.title = reading.tip;
+    meter.setAttribute('aria-label', reading.tip);
+  }
+  host.hidden = false;
+}
+
+export function systemMeters() {
+  const host = h('span', { class: 'system-meters', hidden: true }, SYSTEM_METERS.map(systemMeter));
+  if (systemSample) paintMeters(host, systemSample);
+  return host;
+}
+
+export function watchSystemUsage(onFirst) {
+  return window.__TAURI__.event.listen(SYSTEM_EVENT, (event) => {
+    const first = !systemSample;
+    systemSample = event.payload;
+    for (const host of document.querySelectorAll('.system-meters')) paintMeters(host, systemSample);
+    if (first && onFirst) onFirst();
+  });
+}

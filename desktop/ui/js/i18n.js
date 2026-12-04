@@ -301,6 +301,7 @@ export const PT = {
   'session name': 'nome da sessão',
   'funds {amount}': 'saldo {amount}',
   'Plan usage': 'Uso do plano',
+  Memory: 'Memória',
   'resets in {time}': 'renova em {time}',
   'on {moment}': 'em {moment}',
   week: 'semana',

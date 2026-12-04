@@ -7,7 +7,7 @@ import { islandAgents, islandCounts, islandGroups, islandShape } from './islandv
 import { glyph as kai, moodOf } from './kai.js';
 import { applyTheme } from './theme.js';
 import { channel, invoke } from './transport.js';
-import { ringTip, usageRing } from './usageview.js';
+import { ringTip, systemMeters, usageRing, watchSystemUsage } from './usageview.js';
 
 const SPIN_MS = 100;
 const TICK_MS = 1000;
@@ -66,6 +66,7 @@ function renderPill(counts, mood, look, entries) {
   paint($('island-pill'), JSON.stringify([counts, mood, look, entries]), () => [
     h('span', { class: 'island-leading' },
       h('span', { class: 'island-mark' }, brand(mood)),
+      systemMeters(),
       usageRings(entries),
     ),
     view.notch ? h('span', { class: 'island-gap' }) : null,
@@ -81,7 +82,7 @@ function summary(counts, projects) {
 function renderHead(counts, mood, look, projects, entries) {
   paint($('island-head'), JSON.stringify([counts, mood, look, projects, entries]), () => [
     h('span', { class: 'island-mark' }, brand(mood)),
-    h('span', { class: 'island-heading' }, h('span', { class: 'island-title-line' }, h('span', { class: 'island-title' }, 'Octo'), usageRings(entries)), h('span', { class: 'island-sub' }, summary(counts, projects))),
+    h('span', { class: 'island-heading' }, h('span', { class: 'island-title-line' }, h('span', { class: 'island-title' }, 'Octo'), systemMeters(), usageRings(entries)), h('span', { class: 'island-sub' }, summary(counts, projects))),
     h('span', { class: 'island-chips' }, chips(counts)),
   ]);
 }
@@ -291,6 +292,7 @@ async function start() {
   setLayout(await invoke('island_layout').catch(() => ({ edge: 'top', offset: window.innerWidth / 2, notch: true })));
   window.addEventListener('resize', fit);
   setInterval(() => view.open && tickTimes(), TICK_MS);
+  watchSystemUsage(fit);
   await invoke('island_attach', { channel: channel(onMessage) });
   if (document.fonts) document.fonts.ready.then(fit);
 }

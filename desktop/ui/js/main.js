@@ -33,6 +33,7 @@ import { Terminal } from './terminal.js';
 import { toast } from './toast.js';
 import { channel, connect, currentWindow, invoke, onFileDrop, send } from './transport.js';
 import { applyUiZoom, initUiZoom, uiZoomRoute } from './uizoom.js';
+import { systemMeters, watchSystemUsage } from './usageview.js';
 
 const SPIN_MS = 100;
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -694,6 +695,8 @@ function start() {
     invoke('home_dir').then((home) => {
       state.home = home;
     }).catch(() => {});
+    $('system-meters').replaceChildren(systemMeters());
+    watchSystemUsage();
   }
   agentAfterReload = agentToReopen();
   watchDevices(onDevices);

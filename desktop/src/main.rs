@@ -17,6 +17,7 @@ mod settings;
 #[cfg(any(windows, target_os = "macos"))]
 mod shell_icon;
 mod ssh;
+mod system_usage;
 mod term;
 #[cfg(windows)]
 mod toast_app;

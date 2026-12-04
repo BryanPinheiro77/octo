@@ -20,7 +20,7 @@ use crate::devices::{self, Devices};
 use crate::island::Island;
 use crate::term::{self, Console};
 use crate::updates::{self, Updates};
-use crate::{agent_updates, alerts, island, pair, paste, recover, settings};
+use crate::{agent_updates, alerts, island, pair, paste, recover, settings, system_usage};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri_plugin_dialog::DialogExt;
 
@@ -236,6 +236,7 @@ pub fn run() -> io::Result<()> {
             crate::window::open(app)?;
             updates::on_launch(app.handle());
             island::on_launch(app.handle());
+            system_usage::on_launch(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

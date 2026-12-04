@@ -3325,6 +3325,7 @@ test('the shared usage rings clamp percentages, keep two windows and preserve th
     svg: (markup) => ({ markup }),
     providerIcon: () => '<svg data-provider="claude"/>',
     kindColor, kindMark: () => 'C', usageColor,
+    ICON_CPU: '<svg/>', ICON_MEMORY: '<svg/>',
   };
   const build = runInNewContext(`${source}\nusageRing;`, context);
   const entry = { kind: 'claude', windows: [{ used: -5 }, { used: 125 }, { used: 40 }] };
@@ -3369,16 +3370,19 @@ test('the expanded island keeps only compact usage rings beside its title', () =
     summary: () => 'No agents yet',
     chips: () => [],
     usageRings: (entries) => entries.length ? ring : null,
+    systemMeters: () => meters,
   });
+  const meters = { class: 'system-meters' };
   const entry = { kind: 'codex', windows: [] };
   render({}, 'idle', ['octo'], 0, [entry]);
   const title = children[1].children[0];
   assert.equal(title.props.class, 'island-title-line');
   assert.equal(title.children[0].children[0], 'Octo');
-  assert.equal(title.children[1], ring);
+  assert.equal(title.children[1], meters, 'the CPU and the memory right after the name');
+  assert.equal(title.children[2], ring);
   assert.doesNotMatch(page, /usageCard|island-usage-cards/);
   render({}, 'idle', ['octo'], 0, []);
-  assert.equal(children[1].children[0].children[1], null);
+  assert.equal(children[1].children[0].children[2], null);
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   assert.match(css, /\.island-head \.island-mark, \.island-head \.usage-ring \{ width: 28px; height: 28px; \}/);
   for (const root of [':root[data-kai]', ':root[data-theme="old"]']) {
@@ -3443,6 +3447,7 @@ test('the island still attaches and fits when its initial layout request fails',
   let layout;
   const context = {
     applyStatic() {}, applyTheme() {}, onStorage() {}, render() {}, open() {}, initDrag() {}, fit() {}, tickTimes() {}, onMessage() {},
+    watchSystemUsage: () => calls.push('system'),
     MutationObserver: class { observe() {} },
     document: { documentElement: {}, addEventListener() {} },
     window: {
@@ -3464,7 +3469,7 @@ test('the island still attaches and fits when its initial layout request fails',
   };
   await runInNewContext(page.slice(page.indexOf('async function start()')), context);
   assert.deepEqual(JSON.parse(JSON.stringify(layout)), { edge: 'top', offset: 220, notch: true });
-  assert.deepEqual(calls, ['island_notch', 'island_layout', 'tick', 'island_attach']);
+  assert.deepEqual(calls, ['island_notch', 'island_layout', 'tick', 'system', 'island_attach']);
 });
 
 test('every layout update reports the shape again even if its rectangles have not changed', () => {
@@ -3683,4 +3688,78 @@ test('a terminal on another Octo opens, types, pastes, scrolls and closes throug
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
   assert.match(main, /case 'screen':\n\s*if \(remoteView\) remoteView\.onScreen\(message\);/);
   assert.match(main, /return remoteView \? remoteView\.handlers\(\{ \.\.\.local, image: onlyHere, drops: \(\) => \{\} \}\) : local;/);
+});
+
+test('the CPU and the memory read as clamped, rounded percentages in the colors of the plan usage', async () => {
+  const { systemReadings } = await import('../js/usageview.js');
+  const [cpu, memory] = systemReadings({ cpu: 23.4, memory: 91.6 });
+  assert.deepEqual(cpu, { key: 'cpu', used: 23.4, text: '23%', color: usageColor(23.4), tip: 'CPU 23%' });
+  assert.deepEqual(memory, { key: 'memory', used: 91.6, text: '92%', color: 'var(--color-lost)', tip: 'Memory 92%' });
+  const [low, high] = systemReadings({ cpu: -4, memory: 140 });
+  assert.equal(low.used, 0);
+  assert.equal(low.text, '0%');
+  assert.equal(high.used, 100);
+  assert.equal(high.text, '100%');
+  assert.equal(systemReadings({}).every((reading) => reading.used === 0), true, 'a missing number reads as zero, never NaN');
+  assert.equal(systemReadings({ cpu: USAGE_WARN, memory: 0 })[0].color, 'var(--color-waiting)');
+  const { PT } = await import('../js/i18n.js');
+  assert.equal(PT.Memory, 'Memória');
+});
+
+test('every second the core samples the computer once and every meter on the page follows it in place', () => {
+  const source = readFileSync(join(REPO, 'desktop/ui/js/usageview.js'), 'utf8').replace(/^import .*;\n/gm, '').replaceAll('export ', '');
+  const meter = () => {
+    const fill = { attributes: {}, style: {}, setAttribute(name, value) { this.attributes[name] = value; } };
+    const pct = { textContent: '' };
+    return { fill, pct, attributes: {}, title: '', setAttribute(name, value) { this.attributes[name] = value; }, querySelector: (selector) => (selector === '.ring-fill' ? fill : pct) };
+  };
+  const host = () => {
+    const meters = { cpu: meter(), memory: meter() };
+    return { meters, hidden: true, querySelector: (selector) => meters[selector.match(/data-meter="(\w+)"/)[1]] };
+  };
+  const hosts = [host(), host()];
+  let listener;
+  let firsts = 0;
+  const context = {
+    h: () => ({}), svg: () => ({}), usageColor, t: (text) => text,
+    ICON_CPU: '', ICON_MEMORY: '',
+    document: { querySelectorAll: (selector) => (selector === '.system-meters' ? hosts : []) },
+    window: { __TAURI__: { event: { listen: (name, handler) => { listener = { name, handler }; } } } },
+  };
+  const watch = runInNewContext(`${source}\nwatchSystemUsage;`, context);
+  watch(() => { firsts += 1; });
+  assert.equal(listener.name, 'system-usage');
+  listener.handler({ payload: { cpu: 12.5, memory: 75 } });
+  listener.handler({ payload: { cpu: 95, memory: 40 } });
+  assert.equal(firsts, 1, 'the island fits its pill again only when the meters first appear');
+  for (const shown of hosts) {
+    assert.equal(shown.hidden, false);
+    assert.equal(shown.meters.cpu.pct.textContent, '95%');
+    assert.equal(shown.meters.cpu.fill.attributes['stroke-dasharray'], '95 100');
+    assert.equal(shown.meters.cpu.fill.style.stroke, 'var(--color-lost)');
+    assert.equal(shown.meters.memory.pct.textContent, '40%');
+    assert.equal(shown.meters.memory.title, 'Memory 40%');
+    assert.equal(shown.meters.memory.attributes['aria-label'], 'Memory 40%');
+  }
+  assert.equal(rust('desktop/src/system_usage.rs').match(/pub const EVENT: &str = "([^"]+)";/)[1], 'system-usage', 'the same event the core emits');
+  assert.match(rust('desktop/src/system_usage.rs'), /const EVERY: Duration = Duration::from_secs\(1\);/, 'updated every second');
+  assert.match(rust('desktop/src/link.rs'), /system_usage::on_launch\(app\.handle\(\)\);/, 'sampled once for every window, not once per window');
+});
+
+test('the meters sit right of the Octo name in the sidebar and the island, only for this computer', () => {
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  assert.match(html, /<span class="wordmark">Octo<\/span>\s*<span id="host" class="host"><\/span>\s*<\/div>\s*<span id="system-meters" class="brand-meters"><\/span>/, 'right of the name and the computer it runs on');
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  assert.match(main, /if \(!REMOTE\) \{\n\s*invoke\('home_dir'\)[\s\S]*?\$\('system-meters'\)\.replaceChildren\(systemMeters\(\)\);\n\s*watchSystemUsage\(\);\n\s*\}/, 'another device shows its own name, so never this computer\'s numbers');
+  const island = readFileSync(join(REPO, 'desktop/ui/js/island.js'), 'utf8');
+  assert.match(island, /h\('span', \{ class: 'island-mark' \}, brand\(mood\)\),\n\s*systemMeters\(\),\n\s*usageRings\(entries\),/, 'the collapsed pill too');
+  assert.match(island, /watchSystemUsage\(fit\);/);
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.match(css, /\.system-meters:not\(\[hidden\]\) \{ display: flex;/, 'hidden until the first sample');
+  assert.match(css, /\.system-pct \{ min-width: 4ch;[^}]*font-variant-numeric: tabular-nums;/, 'the pill keeps its width from 0% to 100%');
+  assert.match(css, /\.system-ring \.ring \{ position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate\(-90deg\); \}/, 'a ring that fills clockwise from the top');
+  assert.match(css, /:root\[data-kai\] \.brand, :root\[data-theme="old"\] \.brand \{ flex-wrap: wrap; \}/, 'a large Kai pushes the meters under the name instead of cutting them');
+  assert.match(css, /\.brand-meters \.system-ring \{ width: 26px; height: 26px; \}/, 'large enough to read in the sidebar');
+  assert.match(css, /\.island-leading \.system-ring \{ width: 24px; height: 24px; \}/, 'the same size as the plan usage rings of the pill');
+  assert.match(css, /\.island-head \.system-ring \{ width: 28px; height: 28px; \}/, 'and of the open island');
 });
