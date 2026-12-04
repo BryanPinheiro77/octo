@@ -301,6 +301,22 @@ button.statusbar-item:hover { color: var(--color-text); }
 @keyframes octo-spin { to { transform: rotate(360deg); } }
 .brand-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .wordmark { font-size: 22px; font-weight: 800; line-height: 22px; letter-spacing: -0.02em; }
+:root[data-kai] .brand, :root[data-theme="old"] .brand { flex-wrap: wrap; }
+.brand-meters .system-meters:not([hidden]) { gap: 8px; }
+.brand-meters .system-meter { flex-direction: column; gap: 3px; }
+.brand-meters .system-ring { width: 26px; height: 26px; }
+.brand-meters .system-ring-icon { width: 14px; height: 14px; }
+.brand-meters .system-pct { min-width: 0; font-size: 10px; line-height: 12px; text-align: center; }
+.system-meters:not([hidden]) { display: flex; align-items: center; gap: 8px; }
+.system-meter { display: inline-flex; align-items: center; gap: 4px; }
+.system-ring { position: relative; display: grid; place-items: center; width: 22px; height: 22px; flex-shrink: 0; }
+.system-ring .ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.system-ring circle { fill: none; stroke-width: 3.5; }
+.system-ring .ring-track { stroke: color-mix(in srgb, var(--color-text) 10%, transparent); }
+.system-ring .ring-fill { transition: stroke-dasharray var(--motion-slow) var(--ease-out), stroke var(--motion-slow) var(--ease-out); }
+.system-ring-icon { display: flex; width: 12px; height: 12px; color: var(--color-text); }
+.system-ring-icon svg { display: block; width: 100%; height: 100%; }
+.system-pct { min-width: 4ch; font-family: var(--font-mono); font-size: 11px; font-weight: 600; line-height: 14px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 .host { overflow: hidden; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 14px; color: var(--color-text-faint); text-overflow: ellipsis; white-space: nowrap; }
 .sessions { display: flex; flex-direction: column; gap: 8px; }
 .sessions > .caps { padding: 0 8px; }
@@ -850,6 +866,13 @@ button.statusbar-item:hover { color: var(--color-text); }
 .island-usage-rings .ring { width: 100%; height: 100%; }
 .island-usage-rings .usage-ring-icon, .island-usage-rings .usage-ring-icon svg { width: 10px; height: 10px; }
 .island-title-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.island-leading .system-meters:not([hidden]) { padding-left: 8px; border-left: 1px solid var(--color-border-strong); }
+.island-title-line .system-meters { margin-right: auto; }
+.island-leading .system-ring { width: 24px; height: 24px; }
+.island-leading .system-ring-icon { width: 10px; height: 10px; }
+.island-head .system-ring { width: 28px; height: 28px; }
+:root[data-kai] .island-head .system-ring, :root[data-theme="old"] .island-head .system-ring { width: 36px; height: 36px; }
+.island-head .system-ring-icon { width: 50%; height: 50%; }
 .island-head .island-usage-rings { padding-left: 0; border-left: 0; }
 .island-panel { position: absolute; top: 0; left: 50%; translate: -50% 0; display: flex; flex-direction: column; width: min(360px, 100vw); max-height: min(400px, 100vh); opacity: 0; transform: translate(var(--panel-x), var(--panel-y)) scale(0.96); transform-origin: var(--panel-origin); filter: blur(6px); pointer-events: none; transition: opacity 120ms var(--ease-out), transform 200ms var(--ease-out), filter 200ms var(--ease-out); }
 .island[data-edge="bottom"] :is(.island-pill, .island-panel) { top: auto; bottom: 0; }

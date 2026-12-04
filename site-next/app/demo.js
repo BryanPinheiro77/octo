@@ -1,5 +1,5 @@
 export const HOST = 'lucas@studio';
-export const FALLBACK_VERSION = '0.2.55';
+export const FALLBACK_VERSION = '0.2.56';
 export const MAIN_SESSION = 'launch-week';
 export const SIDE_SESSION = 'api-v2';
 export const THEME = 'gray';
@@ -606,6 +606,16 @@ export function usageMessage(now) {
       { kind: 'codex', windows: [{ label: '5h', used: 24, resetsAt: now + 3 * HOUR + 40 * MINUTE }, { label: 'week', used: 76, resetsAt: now + 2 * DAY + 10 * HOUR }], credits: null, problem: null },
     ],
   };
+}
+
+export const SYSTEM_EVENT = 'system-usage';
+export const SYSTEM_EVERY_MS = 1000;
+
+export function systemSample(now) {
+  const seconds = now / 1000;
+  const cpu = 24 + 9 * Math.sin(seconds / 3) + 5 * Math.sin(seconds * 1.7);
+  const memory = 58 + 2 * Math.sin(seconds / 20);
+  return { cpu: Math.round(cpu * 10) / 10, memory: Math.round(memory * 10) / 10 };
 }
 
 export function statusReply(state) {

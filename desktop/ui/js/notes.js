@@ -7,6 +7,16 @@ const SEEN_KEY = 'octo.notesSeen';
 
 export const NOTES = [
   {
+    version: '0.2.56',
+    date: '2026-12-04',
+    en: [
+      'The CPU and memory of your computer, live: two rings right of the Octo name in the sidebar and in the island, updated every second in the same green, yellow and red as the plan usage.',
+    ],
+    'pt-BR': [
+      'A CPU e a memória do seu computador em tempo real: dois anéis à direita do nome Octo na barra lateral e na ilha, atualizados a cada segundo no mesmo verde, amarelo e vermelho do uso do plano.',
+    ],
+  },
+  {
     version: '0.2.55',
     date: '2026-12-02',
     en: [

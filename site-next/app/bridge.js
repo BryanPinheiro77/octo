@@ -1,4 +1,4 @@
-import { FALLBACK_VERSION, HOLD_MS, INTRO, MAIN_SESSION, PREFERENCES, SCRIPT, createHub } from './demo.js';
+import { FALLBACK_VERSION, HOLD_MS, INTRO, MAIN_SESSION, PREFERENCES, SCRIPT, SYSTEM_EVENT, SYSTEM_EVERY_MS, createHub, systemSample } from './demo.js';
 
 const PAGE = 'octo-page';
 const DEMO = 'octo-demo';
@@ -62,10 +62,17 @@ class Channel {
 function installTauri(hub) {
   const done = async () => {};
   const unlisten = async () => () => {};
+  const listenTo = async (name, handler) => {
+    if (name !== SYSTEM_EVENT) return () => {};
+    const emit = () => handler({ payload: systemSample(Date.now()) });
+    emit();
+    const timer = setInterval(emit, SYSTEM_EVERY_MS);
+    return () => clearInterval(timer);
+  };
   const appWindow = { isDecorated: async () => false, minimize: done, toggleMaximize: done, close: done, setTitle: done };
   window.__TAURI__ = {
     core: { invoke: hub.invoke, Channel },
-    event: { listen: unlisten },
+    event: { listen: listenTo },
     webview: { getCurrentWebview: () => ({ onDragDropEvent: unlisten }) },
     window: { getCurrentWindow: () => appWindow },
   };

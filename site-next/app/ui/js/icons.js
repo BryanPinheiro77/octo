@@ -81,3 +81,5 @@ export const ICON_SIDEBAR_EXPAND = tabler(`${PANEL_FRAME}<path d="M9 4v16" /><pa
 export const ICON_DETAILS_COLLAPSE = tabler(`${PANEL_FRAME}<path d="M15 4v16" /><path d="M9 10l2 2l-2 2" />`);
 export const ICON_DETAILS_EXPAND = tabler(`${PANEL_FRAME}<path d="M15 4v16" /><path d="M10 10l-2 2l2 2" />`);
 export const ICON_EYE = tabler('<path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" />');
+export const ICON_CPU = tabler('<path d="M5 6a1 1 0 0 1 1 -1h12a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-12a1 1 0 0 1 -1 -1z" /><path d="M9 9h6v6h-6z" /><path d="M3 10h2" /><path d="M3 14h2" /><path d="M10 3v2" /><path d="M14 3v2" /><path d="M21 10h-2" /><path d="M21 14h-2" /><path d="M14 21v-2" /><path d="M10 21v-2" />');
+export const ICON_MEMORY = tabler('<path d="M3 7a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v9a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1z" /><path d="M7 10v3" /><path d="M12 10v3" /><path d="M17 10v3" /><path d="M6 17v3" /><path d="M10 17v3" /><path d="M14 17v3" /><path d="M18 17v3" />');

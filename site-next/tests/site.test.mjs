@@ -6,7 +6,7 @@ import { join, relative } from 'node:path';
 import { SCENE_FRAMES, SCENE_IDLE_FRAMES, SCENE_INKED, SCENE_STARTLE, SCENE_STEPS, kaiCorner, pinned, sceneFrame } from '../assets/footer.js';
 import { PROVIDER_ICONS, agentIcon } from '../assets/icons.js';
 import { MODES, MOODS, ORCH_EDGES, ORCH_NODES, ORCH_STATE_TEXT, ORCH_STEPS, OS_LABELS, detectOs, formatStars, progressFor, stepAt } from '../assets/session.js';
-import { AGENT_STATES, HOLD_MS, HOST, INTRO, KINDS, MAIN_SESSION, PREFERENCES, SCRIPT, SIDE_SESSION, VIEWS, agentName, applyStep, createHub, finalState, initialState, orchestratorMessage, projectColor, projectLabel, repliesTo, stateMessage, usageMessage } from '../app/demo.js';
+import { AGENT_STATES, HOLD_MS, HOST, INTRO, KINDS, MAIN_SESSION, PREFERENCES, SCRIPT, SIDE_SESSION, VIEWS, agentName, applyStep, createHub, finalState, initialState, orchestratorMessage, projectColor, projectLabel, repliesTo, stateMessage, systemSample, usageMessage } from '../app/demo.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const REPO = join(ROOT, '..');
@@ -745,4 +745,17 @@ test('the pages around the landing page come along: privacy, robots, sitemap and
   assert.match(html, /<meta property="og:image" content="https:\/\/octo\.marujo\.dev\/og-octo-kai\.png">/);
   assert.match(html, /<link rel="canonical" href="https:\/\/octo\.marujo\.dev\/">/);
   assert.ok(existsSync(join(ROOT, 'docker-compose.yml')));
+});
+
+test('the app on the page shows the CPU and memory of a simulated computer, changing every second', () => {
+  const samples = Array.from({ length: 60 }, (_, index) => systemSample(NOW + index * 1000));
+  for (const sample of samples) {
+    assert.ok(sample.cpu > 0 && sample.cpu < 100, `cpu ${sample.cpu}`);
+    assert.ok(sample.memory > 0 && sample.memory < 100, `memory ${sample.memory}`);
+  }
+  assert.ok(new Set(samples.map((sample) => Math.round(sample.cpu))).size > 10, 'the CPU moves like a real one');
+  assert.match(demo, /export const SYSTEM_EVENT = 'system-usage';/);
+  assert.equal(read('app/ui/js/usageview.js').match(/const SYSTEM_EVENT = '([^']+)';/)[1], 'system-usage', 'the event the app listens to');
+  assert.match(bridge, /if \(name !== SYSTEM_EVENT\) return \(\) => \{\};/);
+  assert.match(bridge, /setInterval\(emit, SYSTEM_EVERY_MS\)/);
 });
