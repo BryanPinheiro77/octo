@@ -60,6 +60,13 @@ pub fn fires(rules: &[Rule], alert: &Alert, channel: Channel, now: u64) -> bool 
     asks_for_you(alert) || !rules.iter().any(|rule| rule.active(now) && rule.covers(alert, channel))
 }
 
+pub fn fires_remote(rules: &[Rule], alert: &Alert, channel: Channel, now: u64) -> bool {
+    asks_for_you(alert)
+        || !rules
+            .iter()
+            .any(|rule| rule.active(now) && matches!(&rule.target, Target::Channel(muted) if *muted == channel))
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct Mutes {
@@ -99,6 +106,16 @@ impl Mutes {
     pub fn allowed(&self, alerts: &[Alert], channel: Channel, now: u64) -> Vec<Alert> {
         alerts.iter().filter(|alert| fires(&self.rules, alert, channel, now)).cloned().collect()
     }
+
+    pub fn allowed_remote(&self, alerts: &[Alert], channel: Channel, now: u64) -> Vec<Alert> {
+        alerts.iter().filter(|alert| fires_remote(&self.rules, alert, channel, now)).cloned().collect()
+    }
+
+    pub fn forget(&mut self, agent: AgentId) -> bool {
+        let before = self.rules.len();
+        self.rules.retain(|rule| rule.target != Target::Agent(agent));
+        self.rules.len() != before
+    }
 }
 
 pub fn path(home: &Home) -> PathBuf {
@@ -107,6 +124,14 @@ pub fn path(home: &Home) -> PathBuf {
 
 pub fn load(home: &Home) -> Mutes {
     fsutil::read_json_opt::<Mutes>(&path(home)).ok().flatten().unwrap_or_default()
+}
+
+pub fn forget_agent(home: &Home, agent: AgentId) -> io::Result<()> {
+    let mut mutes = load(home);
+    if mutes.forget(agent) {
+        save(home, &mutes)?;
+    }
+    Ok(())
 }
 
 pub fn save(home: &Home, mutes: &Mutes) -> io::Result<()> {
@@ -206,6 +231,43 @@ mod tests {
         assert!(!fires(&rules, &done(1, "p"), Channel::Desktop, NOW + HOUR - 1));
         assert!(fires(&rules, &done(1, "p"), Channel::Desktop, NOW + HOUR), "it ends at the stated millisecond");
         assert!(fires(&rules, &done(1, "p"), Channel::Desktop, NOW + 5 * HOUR));
+    }
+
+    #[test]
+    fn the_alerts_of_another_computer_only_follow_the_channel_rules() {
+        let rules = [rule(Target::Agent(3), None), rule(Target::Project("dev/app".into()), None)];
+        assert!(!fires(&rules, &done(3, "dev/app"), Channel::Desktop, NOW), "this computer's own agent 3");
+        for channel in [Channel::Desktop, Channel::Phone] {
+            assert!(fires_remote(&rules, &done(3, "dev/app"), channel, NOW), "agent 3 of the other computer is not it");
+            assert!(fires_remote(&rules, &done(7, "dev/app"), channel, NOW), "nor is its project");
+        }
+        let phone = [rule(Target::Channel(Channel::Phone), Some(NOW + HOUR))];
+        assert!(!fires_remote(&phone, &done(3, "p"), Channel::Phone, NOW));
+        assert!(fires_remote(&phone, &done(3, "p"), Channel::Desktop, NOW));
+        assert!(fires_remote(&phone, &done(3, "p"), Channel::Phone, NOW + HOUR), "an expired rule is gone");
+        let everything = [rule(Target::Channel(Channel::Desktop), None)];
+        assert!(fires_remote(&everything, &asking(3, "p"), Channel::Desktop, NOW), "a question still rings");
+        let mut mutes = Mutes::default();
+        mutes.set(Target::Agent(3), None, NOW).unwrap();
+        mutes.set(Target::Channel(Channel::Phone), None, NOW).unwrap();
+        let alerts = [done(3, "p"), asking(3, "p")];
+        assert_eq!(mutes.allowed_remote(&alerts, Channel::Desktop, NOW).len(), 2);
+        assert_eq!(mutes.allowed_remote(&alerts, Channel::Phone, NOW), [asking(3, "p")]);
+        assert_eq!(mutes.allowed(&alerts, Channel::Desktop, NOW), [asking(3, "p")]);
+    }
+
+    #[test]
+    fn forgetting_an_agent_drops_only_its_own_rules() {
+        let mut mutes = Mutes::default();
+        mutes.set(Target::Agent(1), None, NOW).unwrap();
+        mutes.set(Target::Agent(2), Some(NOW + HOUR), NOW).unwrap();
+        mutes.set(Target::Project("p".into()), None, NOW).unwrap();
+        mutes.set(Target::Channel(Channel::Phone), None, NOW).unwrap();
+        assert!(mutes.forget(1));
+        assert!(!mutes.forget(1), "nothing left to forget");
+        assert!(!mutes.forget(9));
+        assert_eq!(mutes.rules().len(), 3);
+        assert!(!mutes.rules().iter().any(|rule| rule.target == Target::Agent(1)));
     }
 
     #[test]

@@ -93,11 +93,23 @@ fn bounce_in_the_dock(app: &AppHandle) {
 fn bounce_in_the_dock(_app: &AppHandle) {}
 
 #[tauri::command(async)]
-pub fn alert(app: AppHandle, link: State<'_, Link>, alerts: Vec<AlertView>, language: Option<Language>) {
+pub fn alert(
+    app: AppHandle,
+    link: State<'_, Link>,
+    alerts: Vec<AlertView>,
+    language: Option<Language>,
+    remote: Option<bool>,
+) {
     let hub = link.hub();
     let launcher = hub.launcher();
     let everything: Vec<Alert> = alerts.into_iter().map(Alert::from).collect();
-    let alerts = hub.mutes().allowed(&everything, Channel::Desktop, now_ms());
+    let remote = remote.unwrap_or(false);
+    let mutes = hub.mutes();
+    let alerts = if remote {
+        mutes.allowed_remote(&everything, Channel::Desktop, now_ms())
+    } else {
+        mutes.allowed(&everything, Channel::Desktop, now_ms())
+    };
     let delivery = plan(launcher.config(), &alerts, language.unwrap_or_default());
     if let Some(chime) = delivery.chime
         && let Some(player) = Player::new(hub.store().home(), launcher.config().notify_volume)
@@ -108,7 +120,7 @@ pub fn alert(app: AppHandle, link: State<'_, Link>, alerts: Vec<AlertView>, lang
         let _ = app.notification().builder().title(NOTIFICATION_TITLE).body(body).show();
         bounce_in_the_dock(&app);
     }
-    push::notify(hub.store().home(), &everything);
+    push::notify(hub.store().home(), &everything, remote);
     let notifier = Notifier::start(launcher.config());
     for alert in alerts {
         notifier.send(alert);
@@ -178,7 +190,7 @@ mod tests {
     fn every_alert_also_reaches_the_paired_phones_whatever_the_desktop_settings() {
         let code = include_str!("alerts.rs").split("#[cfg(test)]").next().unwrap();
         let command = code.split("pub fn alert(").nth(1).unwrap();
-        assert!(command.contains("push::notify(hub.store().home(), &everything);"), "the alert command pushes");
+        assert!(command.contains("push::notify(hub.store().home(), &everything, remote);"), "the alert command pushes");
         let notified =
             command.split("if let Some(body) = delivery.notification {").nth(1).unwrap().split('}').next().unwrap();
         assert!(!notified.contains("push::"), "turning the desktop notifications off keeps the phone ones");
@@ -255,9 +267,16 @@ mod tests {
     fn the_alert_command_filters_this_computer_with_the_rules_and_hands_the_phones_every_alert() {
         let code = include_str!("alerts.rs").split("#[cfg(test)]").next().unwrap();
         let command = code.split("pub fn alert(").nth(1).unwrap();
-        assert!(command.contains("hub.mutes().allowed(&everything, Channel::Desktop, now_ms())"));
+        assert!(command.contains("mutes.allowed(&everything, Channel::Desktop, now_ms())"));
+        assert!(
+            command.contains("mutes.allowed_remote(&everything, Channel::Desktop, now_ms())"),
+            "the agents of another computer only follow the channel rules"
+        );
         assert!(command.contains("plan(launcher.config(), &alerts,"), "the chime and the toast use the unmuted ones");
         assert!(command.contains("for alert in alerts"), "so does the notify command");
-        assert!(command.contains("push::notify(hub.store().home(), &everything)"), "the phones apply their own rules");
+        assert!(
+            command.contains("push::notify(hub.store().home(), &everything, remote)"),
+            "the phones apply their own rules"
+        );
     }
 }

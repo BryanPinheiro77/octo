@@ -166,7 +166,11 @@ fn spawn_ticker(tx: mpsc::Sender<AppEvent>) -> io::Result<()> {
 }
 
 fn deliver_alerts(app: &mut App, home: &Home, notifier: &Notifier, ring: bool, player: Option<&Player>) {
-    let alerts = mute::load(home).allowed(&app.take_alerts(), Channel::Desktop, now_ms());
+    let raised = app.take_alerts();
+    if raised.is_empty() {
+        return;
+    }
+    let alerts = mute::load(home).allowed(&raised, Channel::Desktop, now_ms());
     if alerts.is_empty() {
         return;
     }
@@ -268,4 +272,16 @@ pub fn run(launcher: Launcher) -> io::Result<()> {
     drop(terminal);
     drop(guard);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_rules_are_read_only_when_something_raised_an_alert() {
+        let code = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
+        let delivery = code.split("fn deliver_alerts(").nth(1).unwrap().split("fn deliver_clipboard").next().unwrap();
+        let raised = delivery.find("if raised.is_empty()").expect("nothing raised returns first");
+        let read = delivery.find("mute::load(home)").expect("the rules are read");
+        assert!(raised < read, "an idle tick does not open mutes.json");
+    }
 }

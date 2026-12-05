@@ -8,6 +8,7 @@ use crate::model::{
     AgentId, AgentRecord, DEFAULT_SESSION, ExitInfo, LaunchSpec, NewAgent, RuntimeInfo, SavedNested, Session,
     SessionList, UiState, validate_agent_name, validate_session_name,
 };
+use crate::mute;
 use crate::orchestrator::relay;
 use crate::paths::{Home, create_private_dir};
 use crate::queue::Queue;
@@ -211,7 +212,9 @@ impl Store {
     }
 
     pub fn remove_agent(&self, id: AgentId) -> io::Result<()> {
-        fsutil::remove_dir_all_retry(&self.home.agent_dir(id))
+        fsutil::remove_dir_all_retry(&self.home.agent_dir(id))?;
+        let _ = mute::forget_agent(&self.home, id);
+        Ok(())
     }
 
     pub fn write_launch(&self, id: AgentId, spec: &LaunchSpec) -> io::Result<()> {
@@ -432,6 +435,32 @@ mod tests {
         store.remove_agent(a.id).unwrap();
         assert!(!store.home().agent_dir(a.id).exists());
         assert!(store.list_agents().unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_removed_agent_takes_its_mutes_along_and_a_new_agent_with_its_number_starts_unmuted() {
+        use crate::mute::{Channel, Mutes, Target};
+        let (store, dir) = temp_store("remove-mutes");
+        let a = store.create_agent(draft("default", "a")).unwrap();
+        let b = store.create_agent(draft("default", "b")).unwrap();
+        let mut mutes = Mutes::default();
+        mutes.set(Target::Agent(a.id), None, 1).unwrap();
+        mutes.set(Target::Agent(b.id), None, 1).unwrap();
+        mutes.set(Target::Project("p".into()), None, 1).unwrap();
+        mutes.set(Target::Channel(Channel::Phone), None, 1).unwrap();
+        mute::save(store.home(), &mutes).unwrap();
+        store.remove_agent(b.id).unwrap();
+        let fresh = store.create_agent(draft("default", "fresh")).unwrap();
+        assert_eq!(fresh.id, b.id, "the number of the removed agent is reused");
+        let kept = mute::load(store.home());
+        assert!(!kept.rules().iter().any(|rule| rule.target == Target::Agent(fresh.id)), "it is not muted");
+        assert!(kept.rules().iter().any(|rule| rule.target == Target::Agent(a.id)), "another agent keeps its mute");
+        assert_eq!(kept.rules().len(), 3, "the project and the channel keep theirs");
+        store.remove_agent(a.id).unwrap();
+        store.remove_agent(fresh.id).unwrap();
+        mute::forget_agent(store.home(), 99).unwrap();
+        assert_eq!(mute::load(store.home()).rules().len(), 2);
         fs::remove_dir_all(dir).unwrap();
     }
 

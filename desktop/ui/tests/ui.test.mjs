@@ -1391,7 +1391,7 @@ test('Portuguese is chosen once, kept, and reopens the page where it was picked'
   assert.match(settings, /setLanguage\(code, 'settings'\)/, 'settings has the language picker');
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
   assert.match(main, /applyStatic\(\);\n\s*pageAfterReload = pageToReopen\(\);/);
-  assert.match(main, /invoke\('alert', \{ alerts, language: language\(\) \}\)/, 'desktop notifications follow the language');
+  assert.match(main, /invoke\('alert', \{ alerts, language: language\(\), remote: Boolean\(REMOTE\) \}\)/, 'desktop notifications follow the language and say when the agents belong to another computer');
   assert.match(main, /toast\(hubText\(message\.text\), message\.tone\)/);
 });
 
@@ -4132,6 +4132,9 @@ test('the menus of the card, the row, the tab, the sidebar and the project heade
   assert.match(source('board.js'), /muteSignature\(rulesOf\(state\.overview\), agent, now\(\)\)\]\);/, 'a card is redrawn when its mute changes');
   assert.match(source('list.js'), /oncontextmenu: \(event\) => openAgentMuteMenu\(event, agent\)/);
   assert.match(source('list.js'), /openProjectMuteMenu\(event, group\.project\)/, 'the project header offers it too');
+  assert.match(source('tabs.js'), /findAgent\(id\) \? muteFlag\(rulesOf\(state\.overview\), findAgent\(id\), now\(\)\) : null,/, 'the tab of a muted agent shows the bell too');
+  assert.match(source('tabs.js'), /agent\.starting, muteSignature\(rulesOf\(state\.overview\), agent, now\(\)\)\] : null/, 'and is redrawn when the mute changes');
+  assert.match(source('main.js'), /remote: Boolean\(REMOTE\)/, 'alerts of another computer are told apart');
   assert.match(source('island.js'), /muteFlag\(rulesOf\(view\.overview\), agent, now\(\)\)/, 'the island shows the bell');
   assert.match(source('main.js'), /alertFires\(rules, alert, DESKTOP_CHANNEL, now\(\)\)/, 'a muted agent raises no toast');
   assert.match(source('pair.js'), /muteMessage\(PHONE_TARGET, muted \? null : 'always', now\(\)\)/, 'the pairing panel mutes the phone push');

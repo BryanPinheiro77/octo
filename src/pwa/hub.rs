@@ -363,6 +363,13 @@ impl Hub {
         })
     }
 
+    fn forget_mutes_of(&self, agent: AgentId) {
+        let muted = lock(&self.mutes).rules().iter().any(|rule| rule.target == Target::Agent(agent));
+        if muted {
+            let _ = self.unmute(&Target::Agent(agent));
+        }
+    }
+
     fn change_mutes(&self, change: impl FnOnce(&mut Mutes, u64) -> Result<(), String>) -> Result<(), String> {
         {
             let mut mutes = lock(&self.mutes);
@@ -796,11 +803,13 @@ impl Hub {
             records.iter().map(|record| (record.id, self.store.read_queue(record.id).unwrap_or_default())).collect();
         let now = now_ms();
         let mut connect = Vec::new();
+        let gone: Vec<AgentId>;
         {
             let mut inner = self.inner();
             inner.sessions = sessions;
             inner.ui = ui;
             let ids: HashSet<AgentId> = records.iter().map(|record| record.id).collect();
+            gone = inner.agents.keys().filter(|id| !ids.contains(id)).copied().collect();
             inner.agents.retain(|id, _| ids.contains(id));
             inner.drained.retain(|id, _| ids.contains(id));
             for record in records {
@@ -843,6 +852,9 @@ impl Hub {
                     }
                 }
             }
+        }
+        for id in gone {
+            self.forget_mutes_of(id);
         }
         for (id, generation, runtime) in connect {
             let hub = Arc::clone(self);
@@ -1404,6 +1416,24 @@ mod tests {
         hub.inner().agents.get_mut(&id).unwrap().status = None;
         hub.publish();
         assert!(hub.inner().published.is_some(), "only the first overview waits");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_agent_removed_elsewhere_leaves_the_mutes_of_a_running_hub_too() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-forget-{}-{}", std::process::id(), now_ms()));
+        let (store, record) = record_of(&dir, 1, 1);
+        let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::new(launcher, "host".into());
+        hub.rescan();
+        hub.mute(Target::Agent(record.id), None).unwrap();
+        hub.mute(Target::Channel(crate::mute::Channel::Phone), None).unwrap();
+        store.remove_agent(record.id).unwrap();
+        hub.rescan();
+        assert_eq!(hub.mutes().rules().len(), 1, "only the rule of the channel is left");
+        assert_eq!(mute::load(store.home()), hub.mutes(), "and the file agrees");
+        hub.rescan();
+        assert_eq!(hub.mutes().rules().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

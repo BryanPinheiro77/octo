@@ -290,7 +290,7 @@ function raiseAlerts(agents) {
   if (alerts.length) {
     const rules = rulesOf(state.overview);
     for (const alert of alerts) if (alertFires(rules, alert, DESKTOP_CHANNEL, now())) toast(notice(alert).text, notice(alert).tone);
-    invoke('alert', { alerts, language: language() }).catch((err) => toast(t('could not alert: {error}', { error: err }), 'warn'));
+    invoke('alert', { alerts, language: language(), remote: Boolean(REMOTE) }).catch((err) => toast(t('could not alert: {error}', { error: err }), 'warn'));
   }
   const title = windowTitle(agents, (agent) => quietHere(rulesOf(state.overview), agent, now()));
   if (title !== alerting.title) {

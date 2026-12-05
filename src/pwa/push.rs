@@ -251,8 +251,13 @@ pub fn announce_move(home: &Home, address: &str) {
         .spawn(move || announce_move_to(&home, EXPO_PUSH_URL, &address));
 }
 
-pub fn notify(home: &Home, alerts: &[Alert]) {
-    let alerts = mute::load(home).allowed(alerts, Channel::Phone, now_ms());
+pub fn notify(home: &Home, alerts: &[Alert], remote: bool) {
+    let mutes = mute::load(home);
+    let alerts = if remote {
+        mutes.allowed_remote(alerts, Channel::Phone, now_ms())
+    } else {
+        mutes.allowed(alerts, Channel::Phone, now_ms())
+    };
     if alerts.is_empty() || phones(home).is_empty() {
         return;
     }
@@ -408,7 +413,11 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].body, "fix-login is waiting for you");
         let code = include_str!("push.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(code.contains("mute::load(home).allowed(alerts, Channel::Phone, now_ms())"));
+        assert!(code.contains("mutes.allowed(alerts, Channel::Phone, now_ms())"));
+        assert!(
+            code.contains("mutes.allowed_remote(alerts, Channel::Phone, now_ms())"),
+            "the agents of another computer only follow the channel rules"
+        );
     }
 
     #[test]
