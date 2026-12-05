@@ -1,4 +1,5 @@
 import { deviceStorage as storage } from './device.js';
+import { emptyFilter, filterAgents, formatFilter, migrateProjects, parseFilter } from './filter.js';
 import { DEFAULT_GRID_SIZE, GRID_SIZES, OCTO_TAB, OVERVIEW_TAB, arrangeTabs, chosenEffort, chosenModel, effortChoices, inOrder } from './format.js';
 
 const SESSION_KEY = 'orkai.session';
@@ -17,6 +18,7 @@ const OCTO_TAB_KEY = 'octo.octoTab';
 const VIEW_KEY = 'orkai.view';
 const GRID_KEY = 'orkai.grid';
 const PROJECT_KEY = 'orkai.project';
+const FILTER_KEY = 'octo.filter';
 const USAGE_KEY = 'orkai.usage';
 
 export const VIEWS = ['board', 'list', 'grid'];
@@ -26,6 +28,10 @@ const savedModels = storage.json(MODEL_KEY, {});
 const savedEfforts = storage.json(EFFORT_KEY, {});
 const savedOrder = storage.json(ORDER_KEY, {});
 const savedTabs = storage.json(TABS_KEY, []);
+const savedFilters = storage.json(FILTER_KEY, null);
+const savedProjects = storage.json(PROJECT_KEY, {});
+const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const filterTexts = isRecord(savedFilters) ? savedFilters : migrateProjects({}, isRecord(savedProjects) ? savedProjects : {});
 const pinnedTabs = new Set(Array.isArray(savedPins) ? savedPins : [OVERVIEW_TAB]);
 const openTabs = Array.isArray(savedPins) ? savedTabs : [OVERVIEW_TAB, ...savedTabs];
 const octoTabOffered = storage.get(OCTO_TAB_KEY) !== null;
@@ -63,7 +69,7 @@ export const state = {
   active: null,
   view: VIEWS.includes(storage.get(VIEW_KEY)) ? storage.get(VIEW_KEY) : 'board',
   gridSize: GRID_SIZES.includes(storage.get(GRID_KEY)) ? storage.get(GRID_KEY) : DEFAULT_GRID_SIZE,
-  projects: storage.json(PROJECT_KEY, {}),
+  filters: filterTexts,
   previews: new Map(),
   peekAt: 0,
   details: null,
@@ -116,24 +122,23 @@ export function orderSession(name, ids) {
   storage.set(ORDER_KEY, JSON.stringify(state.order));
 }
 
-export function projectsInSession() {
-  return [...new Set(inSession().map((agent) => agent.project))];
+let parsed = { text: '', filter: emptyFilter() };
+
+export function currentFilter() {
+  const text = typeof state.filters[state.session] === 'string' ? state.filters[state.session] : '';
+  if (parsed.text !== text) parsed = { text, filter: parseFilter(text) };
+  return parsed.filter;
 }
 
-export function currentProject() {
-  const chosen = state.projects[state.session];
-  return chosen && projectsInSession().includes(chosen) ? chosen : null;
-}
-
-export function setProject(project) {
-  if (project) state.projects[state.session] = project;
-  else delete state.projects[state.session];
-  storage.set(PROJECT_KEY, JSON.stringify(state.projects));
+export function setFilter(filter) {
+  const text = formatFilter(filter);
+  if (text) state.filters[state.session] = text;
+  else delete state.filters[state.session];
+  storage.set(FILTER_KEY, JSON.stringify(state.filters));
 }
 
 export function visible() {
-  const project = currentProject();
-  return project ? inSession().filter((agent) => agent.project === project) : inSession();
+  return filterAgents(inSession(), currentFilter());
 }
 
 export function setView(view) {

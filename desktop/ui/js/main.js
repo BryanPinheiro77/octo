@@ -1,13 +1,14 @@
 import { nextAttention, rename, renderAgent, renderAgentHead, renderStatus, restartWhenStopped } from './agent.js';
 import { checkAgentUpdates, watchAgentUpdates } from './agentupdates.js';
 import { detectAlerts, notice, windowTitle } from './alerts.js';
-import { openProjectMenu, renderBoard, renderHead, spinBoard, stopOrRemove, tickBoard } from './board.js';
+import { renderBoard, renderHead, spinBoard, stopOrRemove, tickBoard } from './board.js';
 import { mark, usesKai } from './brand.js';
 import { initComposer, renderComposer, renderPalette, setCommandRunner, toggleWorktree } from './composer.js';
 import { renameSession, runCommand } from './commands.js';
 import { activeDevice, agentToReopen, switchDevice } from './device.js';
 import { currentDevice, linkStopped, renderLinkProblem, watchDevices } from './devices.js';
-import { closeMenu, confirm, menuShown, showCompare, showDiff, showTests } from './dialogs.js';
+import { confirm, showCompare, showDiff, showTests } from './dialogs.js';
+import { focusFilterBar, initFilterBar } from './filterbar.js';
 import { showFolderMade, showFolderSearch, showFolders } from './folders.js';
 import { $, svg } from './dom.js';
 import { initAgentDrag } from './drag.js';
@@ -514,6 +515,7 @@ function overviewShortcut(event) {
   else if (plain && key === 't') toggleWorktree();
   else if (plain && key === 'r') send({ type: 'recover', session: state.session });
   else if (plain && key === 'p') openPairing();
+  else if (plain && key === 'k') focusFilterBar();
   else if (plain && key === 'e' && focused) rename(focused);
   else if (event.key === 'Delete' && !event.ctrlKey && !event.altKey && focused) stopOrRemove(focused);
   else if (event.altKey && !event.ctrlKey && event.key === 'ArrowUp') switchSession(-1);
@@ -667,11 +669,7 @@ function start() {
   $('recover').addEventListener('click', () => send({ type: 'recover', session: state.session }));
   $('session-title').addEventListener('dblclick', () => state.session && renameSession(state.session));
   $('agent-title').addEventListener('dblclick', () => watching() && findAgent(state.active) && rename(findAgent(state.active)));
-  $('project').addEventListener('click', (event) => {
-    event.stopPropagation();
-    if (!menuShown()) openProjectMenu(onFilter);
-    else closeMenu();
-  });
+  initFilterBar(onFilter);
   for (const button of $('views').children) {
     button.addEventListener('click', () => {
       setView(button.dataset.view);

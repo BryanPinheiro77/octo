@@ -431,6 +431,16 @@ button.statusbar-item:hover { color: var(--color-text); }
 .session-title { font-size: var(--text-display); font-weight: 800; line-height: 34px; letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-summary { color: var(--color-text-muted); line-height: 18px; }
 .head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.filterbar { display: flex; align-items: flex-start; gap: 12px; flex-shrink: 0; margin-top: -8px; }
+.filter-search { width: 280px; }
+.filter-icon { display: inline-flex; }
+.filter-icon svg { width: 13px; height: 13px; }
+.filter-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-width: 0; flex: 1; }
+.filter-group { display: flex; flex-wrap: wrap; gap: 4px; }
+.filter-chip .swatch { width: 7px; height: 7px; border-radius: 2px; flex-shrink: 0; }
+.filter-chip > span:not(.swatch):not(.filter-chip-count) { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.filterbar .link-button { align-self: center; flex-shrink: 0; }
+.grid > .filter-empty { grid-column: 1 / -1; }
 
 .button { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--color-border); font-size: var(--text-sm); font-weight: 600; color: var(--color-text); white-space: nowrap; }
 .button:hover { background: var(--color-surface-raised); }
@@ -1183,7 +1193,7 @@ button.statusbar-item:hover { color: var(--color-text); }
 .octo-problem { flex-shrink: 0; padding: 8px 32px; border-bottom: 1px solid var(--color-border); background: color-mix(in srgb, var(--color-lost) 8%, transparent); color: var(--color-lost); font-size: var(--text-sm); line-height: 18px; }
 .octo-body { display: flex; flex: 1; min-height: 0; animation: view-in var(--motion-base) var(--ease-out); }
 .octo-slot { display: contents; }
-.octo-chip, .octo-decision, .octo-need, .octo-line, .octo-radio, .octo-choice, .octo-engine, .octo-summary, .octo-file-tab, .octo-quiet, .octo-project-mode { transition: background-color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
+.octo-chip, .filter-chip, .octo-decision, .octo-need, .octo-line, .octo-radio, .octo-choice, .octo-engine, .octo-summary, .octo-file-tab, .octo-quiet, .octo-project-mode { transition: background-color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
 .octo-chat-main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .octo-thread { display: flex; flex-direction: column; gap: 24px; flex: 1; min-height: 0; padding: 24px 48px 20px; overflow-y: auto; }
 .octo-thread > :first-child { margin-top: auto; }
@@ -1273,11 +1283,11 @@ button.statusbar-item:hover { color: var(--color-text); }
 .octo-toolbar { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .octo-toolbar .filter { border-color: var(--color-border-strong); color: var(--color-text); }
 .octo-chips { display: flex; gap: 8px; }
-.octo-chip { display: inline-flex; align-items: center; gap: 8px; height: 32px; flex-shrink: 0; padding: 0 12px; border-radius: 8px; color: var(--color-text-muted); font-size: var(--text-sm); font-weight: 500; line-height: 16px; white-space: nowrap; }
-.octo-chip:hover { color: var(--color-text); }
-.octo-chip[aria-pressed="true"] { background: var(--color-surface-raised); color: var(--color-text); font-weight: 600; }
-.octo-chip-count { color: var(--color-text-faint); font-family: var(--font-mono); font-size: var(--text-xs); }
-.octo-chip-count.t-yellow { color: var(--color-waiting); }
+.octo-chip, .filter-chip { display: inline-flex; align-items: center; gap: 8px; height: 32px; flex-shrink: 0; padding: 0 12px; border-radius: 8px; color: var(--color-text-muted); font-size: var(--text-sm); font-weight: 500; line-height: 16px; white-space: nowrap; }
+.octo-chip:hover, .filter-chip:hover { color: var(--color-text); }
+.octo-chip[aria-pressed="true"], .filter-chip[aria-pressed="true"] { background: var(--color-surface-raised); color: var(--color-text); font-weight: 600; }
+.octo-chip-count, .filter-chip-count { color: var(--color-text-faint); font-family: var(--font-mono); font-size: var(--text-xs); }
+.octo-chip-count.t-yellow, .filter-chip-count.t-yellow { color: var(--color-waiting); }
 .octo-group { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
 .octo-group.tight { gap: 2px; }
 .octo-decision { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); text-align: left; }

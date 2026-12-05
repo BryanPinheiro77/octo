@@ -4,7 +4,8 @@ import { tools } from './board.js';
 import { activity, alive, arrangeGrid, column, elapsed, glyph, gridShape, kindColor, label, previewRows } from './format.js';
 import { t } from './i18n.js';
 import { ICON_EXPAND, ICON_PLUS } from './icons.js';
-import { agents, now, state, visible } from './state.js';
+import { noMatches } from './filterbar.js';
+import { agents, inSession, now, state, visible } from './state.js';
 import { Terminal, run } from './terminal.js';
 import { toast } from './toast.js';
 
@@ -158,7 +159,7 @@ export function renderGrid(handlers) {
     else showScreen(node, agent);
     return node;
   });
-  place(grid, nodes.length ? nodes : [newAgentTile()]);
+  place(grid, nodes.length ? nodes : [inSession().length ? noMatches() : newAgentTile()]);
   if (focused && live.agent !== null) live.terminal.focus();
   const current = list.find((agent) => agent.id === live.agent);
   if (current && alive(current) && !current.starting && live.terminal.stale(current.id)) {

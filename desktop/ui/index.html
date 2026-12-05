@@ -85,7 +85,6 @@
               </div>
               <div class="head-actions">
                 <button id="recover" class="button warn" type="button" hidden></button>
-                <button id="project" class="filter" type="button" aria-haspopup="menu"></button>
                 <div id="grid-size" class="segmented" role="group" aria-label="Agents on screen" data-i18n-label="Agents on screen" hidden>
                   <button type="button" data-size="4">4</button>
                   <button type="button" data-size="6">6</button>
@@ -101,6 +100,15 @@
                 </div>
               </div>
             </header>
+            <div id="filterbar" class="filterbar" hidden>
+              <label class="octo-search filter-search">
+                <span id="filter-icon" class="filter-icon"></span>
+                <input id="filter-text" class="octo-search-input" type="text" spellcheck="false" placeholder="Filter agents · is:waiting agent:codex" aria-label="Filter agents" data-i18n-placeholder="Filter agents · is:waiting agent:codex" data-i18n-label="Filter agents" />
+                <span class="kbd">ctrl K</span>
+              </label>
+              <div id="filter-chips" class="filter-chips"></div>
+              <button id="filter-clear" class="link-button" type="button" data-i18n="Clear filters" hidden>Clear filters</button>
+            </div>
             <div id="board" class="board"></div>
             <div id="list" class="list" hidden>
               <div class="list-head">

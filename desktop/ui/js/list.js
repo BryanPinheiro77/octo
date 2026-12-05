@@ -3,7 +3,8 @@ import { tools } from './board.js';
 import { activity, alive, changeParts, duration, elapsed, glyph, groupByProject, kindColor, label, nameTone, subagentLine, testMark } from './format.js';
 import { t } from './i18n.js';
 import { ICON_BRANCH } from './icons.js';
-import { now, state, visible } from './state.js';
+import { noMatches } from './filterbar.js';
+import { inSession, now, state, visible } from './state.js';
 
 const rows = new Map();
 const groups = new Map();
@@ -95,7 +96,7 @@ export function renderList(handlers) {
       index += 1;
     }
   }
-  place($('list-body'), nodes);
+  place($('list-body'), !nodes.length && inSession().length ? [noMatches()] : nodes);
   const ids = new Set(shown.flatMap((group) => group.agents.map((agent) => agent.id)));
   for (const id of rows.keys()) if (!ids.has(id)) rows.delete(id);
   const projects = new Set(shown.map((group) => group.project));

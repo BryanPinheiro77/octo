@@ -400,8 +400,9 @@ test('the list groups agents by project in the order the core sends them', async
   assert.deepEqual(groupByProject([]), []);
 });
 
-test('the project filter shows one project and falls back to all of them when it is gone', async () => {
-  const { state, visible, currentProject, setProject, projectsInSession } = await import('../js/state.js');
+test('the filter of a session narrows every view and a vanished project leaves nothing to show', async () => {
+  const { state, visible, currentFilter, setFilter, inSession } = await import('../js/state.js');
+  const { emptyFilter, parseFilter, showsNoMatch } = await import('../js/filter.js');
   state.session = 'default';
   state.overview = {
     agents: [
@@ -411,15 +412,105 @@ test('the project filter shows one project and falls back to all of them when it
       agent({ id: 4, project: 'lab/infra', session: 'weekend' }),
     ],
   };
-  assert.deepEqual(projectsInSession(), ['acme/web', 'studio/game']);
   assert.deepEqual(visible().map((a) => a.id), [1, 2, 3]);
-  setProject('acme/web');
-  assert.equal(currentProject(), 'acme/web');
+  setFilter(parseFilter('project:acme/web'));
+  assert.deepEqual(currentFilter().project, ['acme/web']);
   assert.deepEqual(visible().map((a) => a.id), [1, 3]);
   state.overview.agents = state.overview.agents.filter((a) => a.project !== 'acme/web');
-  assert.equal(currentProject(), null, 'a project without agents is no longer a filter');
+  assert.deepEqual(visible().map((a) => a.id), []);
+  assert.ok(showsNoMatch(currentFilter(), inSession().length, visible().length));
+  setFilter(emptyFilter());
   assert.deepEqual(visible().map((a) => a.id), [2]);
-  setProject(null);
+  assert.equal(state.filters.default, undefined);
+});
+
+test('the project the board used to remember becomes a project filter', async () => {
+  const { migrateProjects, parseFilter } = await import('../js/filter.js');
+  const migrated = migrateProjects({ weekend: 'is:done' }, { default: 'acme/web', weekend: 'lab/infra', broken: 4 });
+  assert.deepEqual(parseFilter(migrated.default).project, ['acme/web']);
+  assert.equal(migrated.weekend, 'is:done', 'a filter already saved wins');
+  assert.ok(!Object.hasOwn(migrated, 'broken'));
+});
+
+test('the filter syntax is parsed back into the same filter', async () => {
+  const { emptyFilter, formatFilter, parseFilter } = await import('../js/filter.js');
+  const filter = parseFilter('fix is:waiting agent:codex project:octo device:"Work PC" has:worktree "login bug" is:needs is:nope agent:');
+  assert.deepEqual(filter, { words: ['fix', 'login bug', 'is:nope'], is: ['waiting'], agent: ['codex'], project: ['octo'], device: ['Work PC'], has: ['worktree'] });
+  const text = formatFilter(filter);
+  assert.equal(text, 'is:waiting agent:codex project:octo device:"Work PC" has:worktree fix "login bug" is:nope');
+  assert.deepEqual(parseFilter(text), filter);
+  assert.equal(formatFilter(emptyFilter()), '');
+  assert.deepEqual(parseFilter(''), emptyFilter());
+  assert.deepEqual(parseFilter(null), emptyFilter());
+  assert.deepEqual(parseFilter('IS:Done AGENT:Claude').is, ['done']);
+});
+
+test('the filter keeps the agents that match every word and every facet', async () => {
+  const { filterAgents, parseFilter, toggleFacet, emptyFilter } = await import('../js/filter.js');
+  const list = [
+    agent({ id: 1, name: 'login-fix', kind: 'codex', state: 'paused', project: 'acme/web', branch: 'orkai/login-fix', device: 'Work PC' }),
+    agent({ id: 2, name: 'docs', kind: 'claude', state: 'working', project: 'acme/web', session: 'weekend' }),
+    agent({ id: 3, name: 'engine', kind: 'claude', state: 'done', project: 'studio/game' }),
+    agent({ id: 4, name: 'shell', kind: 'terminal', state: 'idle', project: 'studio/game', device: 'Laptop' }),
+    agent({ id: 5, name: 'boot', kind: 'antigravity', state: 'idle', starting: true, project: 'lab/infra' }),
+  ];
+  const ids = (text) => filterAgents(list, parseFilter(text)).map((a) => a.id);
+  assert.deepEqual(ids(''), [1, 2, 3, 4, 5]);
+  assert.deepEqual(ids('is:waiting'), [1]);
+  assert.deepEqual(ids('is:working'), [2, 5], 'a starting agent counts as working like on the board');
+  assert.deepEqual(ids('is:waiting is:done'), [1, 3], 'values of one facet add up');
+  assert.deepEqual(ids('agent:claude project:studio/game'), [3]);
+  assert.deepEqual(ids('agent:agy'), [5]);
+  assert.deepEqual(ids('project:web'), [1, 2], 'the last part of the project name is enough');
+  assert.deepEqual(ids('device:work pc'), [], 'two words are two filters');
+  assert.deepEqual(ids('device:"work pc"'), [1]);
+  assert.deepEqual(ids('has:worktree'), [1]);
+  assert.deepEqual(ids('weekend'), [2], 'the session name is searched');
+  assert.deepEqual(ids('GAME shell'), [4], 'every word has to match, in the name, session or project');
+  assert.deepEqual(ids('nothing'), []);
+  assert.equal(filterAgents(list, emptyFilter()), list, 'no filter keeps the same list');
+  assert.deepEqual(toggleFacet(emptyFilter(), 'is', 'idle').is, ['idle']);
+  assert.deepEqual(toggleFacet(toggleFacet(emptyFilter(), 'is', 'idle'), 'is', 'idle').is, []);
+});
+
+test('each chip counts the agents that match the other filters plus that chip', async () => {
+  const { facetCounts, facetOptions, parseFilter } = await import('../js/filter.js');
+  const list = [
+    agent({ id: 1, kind: 'codex', state: 'paused', project: 'acme/web', branch: 'b' }),
+    agent({ id: 2, kind: 'claude', state: 'working', project: 'acme/web' }),
+    agent({ id: 3, kind: 'claude', state: 'paused', project: 'studio/game' }),
+    agent({ id: 4, kind: 'claude', state: 'done', project: 'studio/game', device: 'Laptop' }),
+  ];
+  assert.deepEqual(facetOptions(list), { agent: ['codex', 'claude'], project: ['acme/web', 'studio/game'], device: ['Laptop'] });
+  const all = facetCounts(list, parseFilter(''));
+  assert.deepEqual(all.is, { waiting: 2, working: 1, done: 1 });
+  assert.deepEqual(all.agent, { codex: 1, claude: 3 });
+  assert.deepEqual(all.has, { worktree: 1 });
+  const some = facetCounts(list, parseFilter('is:waiting agent:claude'));
+  assert.deepEqual(some.is, { waiting: 1, working: 1, done: 1 }, 'the state counts only look at the agent filter');
+  assert.deepEqual(some.agent, { codex: 1, claude: 1 }, 'the agent counts only look at the state filter');
+  assert.deepEqual(some.project, { 'studio/game': 1 }, 'a facet without selection counts under both');
+  const words = facetCounts(list, parseFilter('game'));
+  assert.deepEqual(words.is, { waiting: 1, done: 1 });
+  assert.deepEqual(words.project, { 'studio/game': 2 });
+});
+
+test('the empty state shows only when a filter hides every agent of a session that has some', async () => {
+  const { emptyFilter, parseFilter, showsNoMatch } = await import('../js/filter.js');
+  assert.ok(showsNoMatch(parseFilter('is:done'), 3, 0));
+  assert.ok(!showsNoMatch(parseFilter('is:done'), 3, 1));
+  assert.ok(!showsNoMatch(emptyFilter(), 0, 0), 'a session without agents has its own empty state');
+  assert.ok(!showsNoMatch(emptyFilter(), 3, 0));
+});
+
+test('the filter bar has a shortcut, texts in both languages and no second project filter', async () => {
+  const { PT } = await import('../js/i18n.js');
+  for (const text of ['No agents match these filters', 'Filter agents', 'Clear filters', 'Clear']) assert.ok(Object.hasOwn(PT, text), text);
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  assert.match(main, /plain && key === 'k'\) focusFilterBar\(\)/);
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  assert.ok(!html.includes('id="project"'));
+  assert.ok(html.includes('id="filterbar"'));
 });
 
 test('the grid asks for the screens of the running agents, as many as the core answers', async () => {

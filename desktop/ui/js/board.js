@@ -1,6 +1,6 @@
 import { $, h, keep, place, svg } from './dom.js';
 import { merge } from './agent.js';
-import { closeMenu, confirm, openMenu } from './dialogs.js';
+import { confirm } from './dialogs.js';
 import {
   COLUMNS,
   SPINNER,
@@ -20,11 +20,12 @@ import {
   testMark,
 } from './format.js';
 import { t } from './i18n.js';
-import { ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_STOP, ICON_TRASH } from './icons.js';
+import { ICON_BRANCH, ICON_STOP, ICON_TRASH } from './icons.js';
 import { mark, usesKai } from './brand.js';
 import { sleeping } from './kai.js';
 import { glide, motion, reducedMotion, rise, slideThumb } from './motion.js';
-import { currentProject, inSession, now, projectsInSession, setProject, state, visible } from './state.js';
+import { renderFilterBar, noMatches } from './filterbar.js';
+import { inSession, now, state, visible } from './state.js';
 import { send } from './transport.js';
 
 async function stopAgent(agent) {
@@ -218,9 +219,10 @@ export function renderBoard(handlers) {
   const board = $('board');
   const list = visible();
   if (!list.length) {
-    const signature = `empty:${state.session}:${usesKai()}`;
+    const unmatched = inSession().length > 0;
+    const signature = unmatched ? 'no-match' : `empty:${state.session}:${usesKai()}`;
     if (board.dataset.signature !== signature) {
-      board.replaceChildren(empty(state.session));
+      board.replaceChildren(unmatched ? noMatches() : empty(state.session));
       board.dataset.signature = signature;
     }
     cards.clear();
@@ -269,50 +271,12 @@ export function renderHead() {
   const recover = $('recover');
   recover.hidden = lost === 0;
   recover.textContent = t('Recover {agents}', { agents: plural(lost, t('interrupted agent'), t('interrupted agents')) });
-  renderFilter(list);
+  renderFilterBar();
   for (const button of $('views').children) button.setAttribute('aria-pressed', String(button.dataset.view === state.view));
   $('grid-size').hidden = state.view !== 'grid' || list.length === 0;
   for (const button of $('grid-size').children) button.setAttribute('aria-pressed', String(button.dataset.size === state.gridSize));
   slideThumb($('views'));
   slideThumb($('grid-size'));
-}
-
-function renderFilter(list) {
-  const filter = $('project');
-  const project = currentProject();
-  const signature = JSON.stringify([project, list.length > 0]);
-  if (filter.dataset.signature === signature) return;
-  filter.dataset.signature = signature;
-  filter.hidden = list.length === 0;
-  filter.classList.toggle('active', project !== null);
-  filter.replaceChildren(project || t('All projects'), svg(ICON_CHEVRON_DOWN));
-}
-
-export function openProjectMenu(onPick) {
-  const list = inSession();
-  const current = currentProject();
-  const item = (project, text, count, color) =>
-    h(
-      'button',
-      {
-        class: `menu-item${project === current ? ' active' : ''}`,
-        type: 'button',
-        role: 'menuitem',
-        onclick: () => {
-          setProject(project);
-          closeMenu();
-          onPick();
-        },
-      },
-      color ? h('span', { class: 'swatch', style: `background:${color}` }) : null,
-      h('span', null, text),
-      h('span', { class: 'check' }, project === current ? '✓' : String(count)),
-    );
-  const items = projectsInSession().map((project) => {
-    const members = list.filter((agent) => agent.project === project);
-    return item(project, project, members.length, members[0].color);
-  });
-  openMenu($('project'), [item(null, t('All projects'), list.length, null), ...items], false);
 }
 
 export function tickBoard() {
