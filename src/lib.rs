@@ -20,6 +20,7 @@ pub mod paths;
 pub mod project;
 pub mod protocol;
 pub mod pwa;
+pub mod queue;
 pub mod skills;
 pub mod sound;
 pub mod store;

@@ -479,6 +479,17 @@ fn type_input(
     }
 }
 
+pub fn type_message(hub: &Hub, view: &AgentView, text: &str) -> io::Result<()> {
+    let (app_cursor, bracketed) =
+        read_screen(hub.store(), view.id).map_or((false, false), |screen| (screen.app_cursor, screen.bracketed));
+    let submit = if view.kind == AgentKind::Codex && view.state != AgentState::Paused {
+        codex_submit_keys(app_cursor)
+    } else {
+        SUBMIT
+    };
+    type_input(hub, view.id, &Input::Text(text.to_string()), app_cursor, bracketed, submit)
+}
+
 struct Target {
     agent: AgentId,
     kind: AgentKind,
@@ -1272,14 +1283,7 @@ impl Orchestrator {
                     return format!("Could not send to {name}: it is not running");
                 };
                 let text = cut(text.trim(), MAX_CHAT_CHARS);
-                let (app_cursor, bracketed) = read_screen(hub.store(), agent)
-                    .map_or((false, false), |screen| (screen.app_cursor, screen.bracketed));
-                let submit = if view.kind == AgentKind::Codex && view.state != AgentState::Paused {
-                    codex_submit_keys(app_cursor)
-                } else {
-                    SUBMIT
-                };
-                match type_input(hub, agent, &Input::Text(text.clone()), app_cursor, bracketed, submit) {
+                match type_message(hub, &view, &text) {
                     Ok(()) => sent_line(&name, &text),
                     Err(err) => format!("Could not send to {name}: {err}"),
                 }
@@ -1567,6 +1571,7 @@ mod tests {
             subagents: Vec::new(),
             model: None,
             race: None,
+            queue: Vec::new(),
         }
     }
 

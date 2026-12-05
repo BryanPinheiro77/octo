@@ -166,6 +166,13 @@
               <div class="term-column">
                 <div id="term-info" class="term-info"></div>
                 <div id="terminal" class="term-frame"></div>
+                <div id="queue" class="queue" hidden>
+                  <div id="queue-list" class="queue-list" hidden></div>
+                  <form id="queue-form" class="queue-form" autocomplete="off">
+                    <textarea id="queue-text" class="task queue-input" rows="1" maxlength="4000" placeholder="Message the agent…" aria-label="Message the agent" data-i18n-placeholder="Message the agent…" data-i18n-label="Message the agent" spellcheck="false"></textarea>
+                    <button id="queue-send" class="button small primary" type="submit"></button>
+                  </form>
+                </div>
               </div>
               <div id="details-resize" class="sidebar-resize details-resize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize the agent panel" title="Drag to resize, double click to reset" data-i18n-label="Resize the agent panel" data-i18n-title="Drag to resize, double click to reset"></div>
               <aside id="details" class="details"></aside>

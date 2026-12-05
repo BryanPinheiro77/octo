@@ -24,7 +24,7 @@ use crate::store::Store;
 use crate::util::{lock, now_ms};
 
 pub const COMMAND: &str = "__pwa";
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 23;
 pub const DEFAULT_PORT: u16 = 7470;
 pub const STALE_AFTER_MS: u64 = 15_000;
 pub const LINK_KEY: &str = "k";
@@ -36,6 +36,7 @@ const LOG_FILE: &str = "pwa.log";
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
 const STOP_WAIT: Duration = Duration::from_secs(10);
 const SUPERVISE_EVERY: Duration = Duration::from_millis(500);
+const QUEUE_CHECK_EVERY: Duration = Duration::from_secs(5);
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 const RETRY_FIRST: Duration = Duration::from_secs(3);
 const RETRY_MAX: Duration = Duration::from_secs(60);
@@ -319,10 +320,15 @@ impl State {
         let _ = write_info(self.home(), &info);
     }
 
-    fn beat(&self, hub: &Hub) {
+    fn beat(&self, hub: &Arc<Hub>) {
         let mut written = Instant::now();
+        let mut resumed = Instant::now();
         while !self.stop_requested() {
             thread::sleep(SUPERVISE_EVERY);
+            if resumed.elapsed() >= QUEUE_CHECK_EVERY {
+                resumed = Instant::now();
+                hub.resume_queues();
+            }
             let (phones, devices) = (hub.phones(), hub.devices());
             let before = lock(&self.info).phones;
             if phones != before {

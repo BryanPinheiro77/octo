@@ -6,6 +6,7 @@ use crate::chat::ChatItem;
 use crate::folders::{MakeProblem, PlaceKind};
 use crate::model::{AgentId, AgentKind, AgentState, TestState};
 use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserAnswer};
+use crate::queue::Queued;
 
 pub const VERSION: u32 = 2;
 
@@ -47,6 +48,30 @@ pub enum PhoneMsg {
     },
     Send {
         text: String,
+    },
+    Enqueue {
+        agent: AgentId,
+        text: String,
+        #[serde(default)]
+        now: bool,
+    },
+    QueueEdit {
+        agent: AgentId,
+        id: u64,
+        text: String,
+    },
+    QueueMove {
+        agent: AgentId,
+        id: u64,
+        by: i32,
+    },
+    QueueRemove {
+        agent: AgentId,
+        id: u64,
+    },
+    QueueSendNow {
+        agent: AgentId,
+        id: u64,
     },
     Paste {
         text: String,
@@ -440,6 +465,8 @@ pub struct AgentView {
     pub model: Option<String>,
     #[serde(default)]
     pub race: Option<u64>,
+    #[serde(default)]
+    pub queue: Vec<Queued>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -627,6 +654,21 @@ mod tests {
             (r#"{"type":"open","agent":3,"rows":30,"cols":48}"#, PhoneMsg::Open { agent: 3, rows: 30, cols: 48 }),
             (r#"{"type":"keys","data":"\u001b[A"}"#, PhoneMsg::Keys { data: "\x1b[A".into() }),
             (r#"{"type":"send","text":"fix it"}"#, PhoneMsg::Send { text: "fix it".into() }),
+            (
+                r#"{"type":"enqueue","agent":3,"text":"then add tests"}"#,
+                PhoneMsg::Enqueue { agent: 3, text: "then add tests".into(), now: false },
+            ),
+            (
+                r#"{"type":"enqueue","agent":3,"text":"now","now":true}"#,
+                PhoneMsg::Enqueue { agent: 3, text: "now".into(), now: true },
+            ),
+            (
+                r#"{"type":"queueEdit","agent":3,"id":2,"text":"better"}"#,
+                PhoneMsg::QueueEdit { agent: 3, id: 2, text: "better".into() },
+            ),
+            (r#"{"type":"queueMove","agent":3,"id":2,"by":-1}"#, PhoneMsg::QueueMove { agent: 3, id: 2, by: -1 }),
+            (r#"{"type":"queueRemove","agent":3,"id":2}"#, PhoneMsg::QueueRemove { agent: 3, id: 2 }),
+            (r#"{"type":"queueSendNow","agent":3,"id":2}"#, PhoneMsg::QueueSendNow { agent: 3, id: 2 }),
             (r#"{"type":"scroll","lines":-3}"#, PhoneMsg::Scroll { lines: -3 }),
             (r#"{"type":"peek","agents":[2,5],"rows":6}"#, PhoneMsg::Peek { agents: vec![2, 5], rows: 6 }),
             (r#"{"type":"details","agent":4}"#, PhoneMsg::Details { agent: 4 }),
@@ -998,6 +1040,18 @@ mod tests {
         assert_eq!(agent.race, None);
         let sent = serde_json::to_value(AgentView { race: Some(7), ..agent }).unwrap();
         assert_eq!(sent["race"], 7);
+    }
+
+    #[test]
+    fn an_agent_sent_without_a_queue_still_reads_and_a_queued_agent_carries_it() {
+        let old = r#"{"id":1,"session":"s","name":"n","kind":"claude","state":"idle","starting":false,"activity":"","task":"","cwd":"/","project":"p","color":"red","startedAt":null,"stateSince":null,"turnStarted":null,"lastTurn":null,"branch":null,"exit":null}"#;
+        let agent: AgentView = serde_json::from_str(old).unwrap();
+        assert!(agent.queue.is_empty());
+        let queued = Queued { id: 4, text: "then add tests".into(), at_ms: 9 };
+        let sent = serde_json::to_value(AgentView { queue: vec![queued.clone()], ..agent }).unwrap();
+        assert_eq!(sent["queue"], serde_json::json!([{"id": 4, "text": "then add tests", "atMs": 9}]));
+        let read: AgentView = serde_json::from_value(sent).unwrap();
+        assert_eq!(read.queue, [queued]);
     }
 
     #[test]

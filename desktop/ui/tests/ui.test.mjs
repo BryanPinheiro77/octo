@@ -2139,7 +2139,7 @@ test('the panel of an agent is as wide as the user left it and never scrolls sid
   assert.match(rule('.subagent-meta'), /text-overflow: ellipsis/);
   assert.match(rule('.subagent-text'), /overflow-wrap: anywhere/, 'a long path wraps');
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<div id="terminal"[^>]*><\/div>\s*<\/div>\s*<div id="details-resize"[^>]*role="separator"[^>]*tabindex="0"[^>]*><\/div>\s*<aside id="details"/, 'between the terminal and the panel');
+  assert.match(html, /<div id="terminal"[^>]*><\/div>\s*<div id="queue"[\s\S]*?<\/form>\s*<\/div>\s*<\/div>\s*<div id="details-resize"[^>]*role="separator"[^>]*tabindex="0"[^>]*><\/div>\s*<aside id="details"/, 'between the terminal and the panel');
   const sidebar = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
   assert.equal(sidebar.match(/setPointerCapture/g).length, 1, 'both panels resize through the same code');
   assert.match(sidebar, /growKey: 'ArrowLeft'/, 'this panel grows to the left');
@@ -2739,7 +2739,7 @@ test('the terminal of an agent runs edge to edge under a strip with the agent, i
   assert.match(rule('.term-info'), /border-bottom: 1px solid var\(--color-border\)/);
   assert.match(rule('.details'), /border-left: 1px solid var\(--color-border\)/, 'a hairline, not a gap, between the terminal and the panel');
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<div class="term-column">\s*<div id="term-info" class="term-info"><\/div>\s*<div id="terminal" class="term-frame"><\/div>\s*<\/div>/);
+  assert.match(html, /<div class="term-column">\s*<div id="term-info" class="term-info"><\/div>\s*<div id="terminal" class="term-frame"><\/div>\s*<div id="queue" class="queue" hidden>[\s\S]*?<\/form>\s*<\/div>\s*<\/div>/);
 });
 
 test('the O replaces Kai unless Kai is on, and turns only while an agent works', () => {
@@ -3983,4 +3983,63 @@ test('the meters sit right of the Octo name in the sidebar and the island, only 
   assert.match(css, /\.brand-meters \.system-ring \{ width: 26px; height: 26px; \}/, 'large enough to read in the sidebar');
   assert.match(css, /\.island-leading \.system-ring \{ width: 24px; height: 24px; \}/, 'the same size as the plan usage rings of the pill');
   assert.match(css, /\.island-head \.system-ring \{ width: 28px; height: 28px; \}/, 'and of the open island');
+});
+
+test('a message to an agent that is busy is queued and one to a free agent is typed now', async () => {
+  const { holdsMessages, queueFull, queueMessage, queueable, queued } = await import('../js/queue.js');
+  for (const state of ['working', 'paused']) assert.equal(holdsMessages(agent({ state })), true, state);
+  for (const state of ['idle', 'done']) assert.equal(holdsMessages(agent({ state })), false, state);
+  assert.equal(holdsMessages(agent({ state: 'idle', starting: true })), true, 'a launch that has not reported yet is busy');
+  for (const state of ['exited', 'lost']) assert.equal(queueable(agent({ state })), false, state);
+  assert.equal(queueable(agent({ kind: 'terminal', state: 'working' })), false, 'a shell has no turns to wait for');
+  assert.deepEqual(queueMessage(agent({ id: 7, state: 'working' }), '  then add tests \n'), { type: 'enqueue', agent: 7, text: 'then add tests', now: false });
+  assert.deepEqual(queueMessage(agent({ id: 7, state: 'done' }), 'go on'), { type: 'enqueue', agent: 7, text: 'go on', now: true });
+  assert.equal(queueMessage(agent({ state: 'working' }), '  \n '), null, 'nothing to say');
+  assert.equal(queueMessage(agent({ state: 'working' }), 'x'.repeat(4001)), null, 'too long for the core');
+  const full = agent({ state: 'working', queue: Array.from({ length: 20 }, (_, id) => ({ id: id + 1, text: 'm', atMs: 1 })) });
+  assert.equal(queueFull(full), true);
+  assert.equal(queueMessage(full, 'one more'), null, 'the queue is bounded');
+  assert.equal(queueMessage({ ...full, state: 'idle' }, 'now').now, true, 'a free agent takes it directly even with a full queue');
+  assert.deepEqual(queued(agent({})), [], 'an agent from an older core has no queue');
+});
+
+test('the queue lists its messages in order and only offers the moves that exist', async () => {
+  const { queueRows } = await import('../js/queue.js');
+  const list = [{ id: 4, text: 'a' }, { id: 9, text: 'b' }, { id: 2, text: 'c' }];
+  assert.deepEqual(queueRows(list).map((row) => [row.item.id, row.position, row.canUp, row.canDown]), [
+    [4, 1, false, true],
+    [9, 2, true, true],
+    [2, 3, true, false],
+  ]);
+  assert.deepEqual(queueRows([{ id: 1, text: 'only' }]).map((row) => [row.canUp, row.canDown]), [[false, false]]);
+  assert.deepEqual(queueRows([]), []);
+});
+
+test('the queue limits and messages are the ones of the core, and the window speaks the protocol of the phone', async () => {
+  const { MAX_QUEUED, MAX_QUEUED_CHARS } = await import('../js/queue.js');
+  const core = rust('src/queue.rs');
+  assert.equal(MAX_QUEUED, Number(core.match(/pub const MAX_QUEUED: usize = (\d+);/)[1]));
+  assert.equal(MAX_QUEUED_CHARS, Number(core.match(/pub const MAX_QUEUED_CHARS: usize = ([\d_]+);/)[1].replaceAll('_', '')));
+  const protocol = rust('src/pwa/protocol.rs');
+  for (const name of ['Enqueue', 'QueueEdit', 'QueueMove', 'QueueRemove', 'QueueSendNow']) assert.match(protocol, new RegExp(`\n    ${name} \{`), name);
+  const source = readFileSync(join(REPO, 'desktop/ui/js/queue.js'), 'utf8');
+  for (const type of ['enqueue', 'queueEdit', 'queueMove', 'queueRemove', 'queueSendNow']) assert.match(source, new RegExp(`type: '${type}'`), type);
+  assert.match(protocol, /pub queue: Vec<Queued>,/, 'the agents carry their queue');
+});
+
+test('the queue sits under the terminal of the agent, in the page and in the board cards', async () => {
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  const terminal = html.indexOf('<div id="terminal" class="term-frame"></div>');
+  const queue = html.indexOf('<div id="queue" class="queue" hidden>');
+  assert.ok(terminal > 0 && queue > terminal, 'the queue is below the terminal');
+  assert.match(html, /<form id="queue-form" class="queue-form" autocomplete="off">/);
+  assert.match(html, /<textarea id="queue-text" class="task queue-input" rows="1" maxlength="4000"/);
+  const agentSource = readFileSync(join(REPO, 'desktop/ui/js/agent.js'), 'utf8');
+  assert.match(agentSource, /renderQueue\(agent\);\n\s+renderStatus\(agent\);/, 'the agent page draws its queue');
+  const board = readFileSync(join(REPO, 'desktop/ui/js/board.js'), 'utf8');
+  assert.match(board, /t\('\{count\} queued', \{ count: queue\.length \}\)/, 'a card says how many wait');
+  assert.match(board, /agent\.test, agent\.subagents, agent\.queue,/, 'a card is redrawn when its queue changes');
+  const { PT } = await import('../js/i18n.js');
+  assert.equal(PT['Send now'], 'Enviar agora');
+  assert.equal(PT['{count} queued'], '{count} na fila');
 });

@@ -1,4 +1,4 @@
-import { alive, waiting } from './agents';
+import { alive, holdsMessages, waiting } from './agents';
 import type { Block } from './chat';
 import { chatCapable, fold } from './chat';
 import type { DevicePrefs } from './devices';
@@ -309,7 +309,9 @@ export class Workspace {
     const state = this.store.get();
     const task = text.trim();
     if (state.view === 'agent') {
-      if (task) this.link.send({ type: 'send', text });
+      const agent = this.findAgent(state.agent);
+      if (task && agent && holdsMessages(agent)) this.link.send({ type: 'enqueue', agent: agent.id, text: task });
+      else if (task) this.link.send({ type: 'send', text });
       else this.link.send({ type: 'keys', data: ENTER });
       return true;
     }

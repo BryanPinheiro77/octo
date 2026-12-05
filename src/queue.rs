@@ -1,0 +1,345 @@
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+
+use serde::{Deserialize, Serialize};
+
+use crate::holder::detect::DONE_GRACE_MS;
+use crate::model::AgentId;
+use crate::orchestrator::Sight;
+use crate::orchestrator::runner::type_message;
+use crate::pwa::actions::{notice, spawn};
+use crate::pwa::hub::{Event, Hub};
+use crate::pwa::protocol::{AgentView, PhoneMsg, Tone};
+use crate::util::now_ms;
+
+pub const MAX_QUEUED: usize = 20;
+pub const MAX_QUEUED_CHARS: usize = 4_000;
+pub const SETTLE_MS: u64 = DONE_GRACE_MS;
+const NOT_QUEUEABLE: &str = "only running AI agents take queued messages";
+const EMPTY: &str = "write the message first";
+const GONE: &str = "that message is no longer queued";
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Queued {
+    pub id: u64,
+    pub text: String,
+    pub at_ms: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Queue {
+    next_id: u64,
+    items: Vec<Queued>,
+}
+
+fn clean(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(EMPTY.to_string());
+    }
+    if text.chars().count() > MAX_QUEUED_CHARS {
+        return Err(format!("a queued message takes up to {MAX_QUEUED_CHARS} characters"));
+    }
+    Ok(text.to_string())
+}
+
+impl Queue {
+    pub fn items(&self) -> &[Queued] {
+        &self.items
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn position(&self, id: u64) -> Result<usize, String> {
+        self.items.iter().position(|item| item.id == id).ok_or_else(|| GONE.to_string())
+    }
+
+    pub fn add(&mut self, text: &str, now: u64) -> Result<u64, String> {
+        let text = clean(text)?;
+        if self.items.len() >= MAX_QUEUED {
+            return Err(format!("{MAX_QUEUED} messages are already queued for this agent"));
+        }
+        self.next_id = self.items.iter().map(|item| item.id).max().unwrap_or(0).max(self.next_id) + 1;
+        self.items.push(Queued { id: self.next_id, text, at_ms: now });
+        Ok(self.next_id)
+    }
+
+    pub fn edit(&mut self, id: u64, text: &str) -> Result<(), String> {
+        let text = clean(text)?;
+        let at = self.position(id)?;
+        self.items[at].text = text;
+        Ok(())
+    }
+
+    pub fn shift(&mut self, id: u64, by: i32) -> Result<(), String> {
+        let at = self.position(id)?;
+        let last = self.items.len() - 1;
+        let to = if by < 0 {
+            at.saturating_sub(by.unsigned_abs() as usize)
+        } else {
+            (at + by.unsigned_abs() as usize).min(last)
+        };
+        let item = self.items.remove(at);
+        self.items.insert(to, item);
+        Ok(())
+    }
+
+    pub fn take(&mut self, id: Option<u64>) -> Result<Queued, String> {
+        let at = match id {
+            Some(id) => self.position(id)?,
+            None if self.items.is_empty() => return Err(GONE.to_string()),
+            None => 0,
+        };
+        Ok(self.items.remove(at))
+    }
+
+    pub fn put_back(&mut self, item: Queued) {
+        self.items.insert(0, item);
+    }
+}
+
+pub fn due(sight: Sight, now: u64, drained: Option<u64>, queued: bool) -> Option<u64> {
+    match sight {
+        Sight::Ended(since) if queued && drained != Some(since) && now.saturating_sub(since) >= SETTLE_MS => {
+            Some(since)
+        }
+        _ => None,
+    }
+}
+
+fn running_ai(hub: &Hub, agent: AgentId) -> Result<AgentView, String> {
+    hub.agent_view(agent)
+        .filter(|view| view.state.is_alive() && view.kind.is_ai())
+        .ok_or_else(|| NOT_QUEUEABLE.to_string())
+}
+
+fn typed(hub: &Hub, agent: AgentId, text: &str) -> Result<(), String> {
+    let view = running_ai(hub, agent)?;
+    type_message(hub, &view, text).map_err(|err| format!("the message did not reach {}: {err}", view.name))
+}
+
+fn edited<T>(hub: &Hub, agent: AgentId, edit: impl FnOnce(&mut Queue) -> Result<T, String>) -> Result<T, String> {
+    running_ai(hub, agent)?;
+    let (done, queue) = hub.store().edit_queue(agent, edit)?;
+    hub.set_queue(agent, queue);
+    Ok(done)
+}
+
+pub fn send_next(hub: &Hub, agent: AgentId, id: Option<u64>) -> Result<(), String> {
+    let item = edited(hub, agent, |queue| queue.take(id))?;
+    typed(hub, agent, &item.text).inspect_err(|_| {
+        let _ = edited(hub, agent, |queue| {
+            queue.put_back(item.clone());
+            Ok(())
+        });
+    })
+}
+
+pub fn drain(hub: &Hub, agent: AgentId, since: u64) {
+    if hub.sight(agent) != Some(Sight::Ended(since)) {
+        return;
+    }
+    let _ = send_next(hub, agent, None);
+}
+
+fn sending(hub: &Arc<Hub>, reply: &Sender<Event>, send: impl FnOnce(&Hub) -> Result<(), String> + Send + 'static) {
+    let (hub, reply) = (Arc::clone(hub), reply.clone());
+    spawn("orkai-queue-send", move || {
+        if let Err(problem) = send(&hub) {
+            notice(&reply, Tone::Warn, problem);
+        }
+    });
+}
+
+pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
+    let done = match message {
+        PhoneMsg::Enqueue { agent, text, now: true } => clean(&text).map(|text| {
+            sending(hub, reply, move |hub| typed(hub, agent, &text));
+        }),
+        PhoneMsg::Enqueue { agent, text, now: false } => {
+            edited(hub, agent, |queue| queue.add(&text, now_ms()).map(|_| ()))
+        }
+        PhoneMsg::QueueEdit { agent, id, text } => edited(hub, agent, |queue| queue.edit(id, &text)),
+        PhoneMsg::QueueMove { agent, id, by } => edited(hub, agent, |queue| queue.shift(id, by)),
+        PhoneMsg::QueueRemove { agent, id } => edited(hub, agent, |queue| queue.take(Some(id)).map(|_| ())),
+        PhoneMsg::QueueSendNow { agent, id } => {
+            sending(hub, reply, move |hub| send_next(hub, agent, Some(id)));
+            Ok(())
+        }
+        _ => Ok(()),
+    };
+    if let Err(problem) = done {
+        notice(reply, Tone::Warn, problem);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Home;
+    use crate::store::Store;
+
+    fn texts(queue: &Queue) -> Vec<&str> {
+        queue.items().iter().map(|item| item.text.as_str()).collect()
+    }
+
+    fn filled() -> Queue {
+        let mut queue = Queue::default();
+        for text in ["one", "two", "three"] {
+            queue.add(text, 1).unwrap();
+        }
+        queue
+    }
+
+    fn ids(queue: &Queue) -> Vec<u64> {
+        queue.items().iter().map(|item| item.id).collect()
+    }
+
+    #[test]
+    fn messages_queue_in_order_with_ids_that_are_never_reused() {
+        let mut queue = filled();
+        assert_eq!(texts(&queue), ["one", "two", "three"]);
+        let [first, second, third] = ids(&queue)[..] else { panic!("three messages") };
+        assert!(first < second && second < third);
+        queue.take(Some(third)).unwrap();
+        assert!(queue.add("four", 2).unwrap() > third, "a removed id does not come back");
+    }
+
+    #[test]
+    fn a_message_is_trimmed_and_must_say_something_within_bounds() {
+        let mut queue = Queue::default();
+        queue.add("  fix it \n", 1).unwrap();
+        assert_eq!(texts(&queue), ["fix it"]);
+        assert_eq!(queue.add("  \n ", 1).unwrap_err(), EMPTY);
+        assert!(queue.add(&"x".repeat(MAX_QUEUED_CHARS + 1), 1).is_err());
+        assert!(queue.add(&"x".repeat(MAX_QUEUED_CHARS), 1).is_ok());
+        while queue.items().len() < MAX_QUEUED {
+            queue.add("more", 1).unwrap();
+        }
+        assert!(queue.add("one too many", 1).is_err());
+        assert_eq!(queue.items().len(), MAX_QUEUED);
+    }
+
+    #[test]
+    fn a_message_can_be_edited_but_not_into_nothing() {
+        let mut queue = filled();
+        let second = ids(&queue)[1];
+        queue.edit(second, " twice ").unwrap();
+        assert_eq!(texts(&queue), ["one", "twice", "three"]);
+        assert!(queue.edit(second, "  ").is_err());
+        assert_eq!(texts(&queue), ["one", "twice", "three"]);
+        assert_eq!(queue.edit(99, "x").unwrap_err(), GONE);
+    }
+
+    #[test]
+    fn a_message_moves_up_and_down_and_stops_at_the_ends() {
+        let mut queue = filled();
+        let [first, second, third] = ids(&queue)[..] else { panic!("three messages") };
+        queue.shift(third, -1).unwrap();
+        assert_eq!(texts(&queue), ["one", "three", "two"]);
+        queue.shift(first, -1).unwrap();
+        assert_eq!(texts(&queue), ["one", "three", "two"]);
+        queue.shift(first, 1).unwrap();
+        assert_eq!(texts(&queue), ["three", "one", "two"]);
+        queue.shift(second, 5).unwrap();
+        assert_eq!(texts(&queue), ["three", "one", "two"]);
+        queue.shift(second, -9).unwrap();
+        assert_eq!(texts(&queue), ["two", "three", "one"]);
+        assert!(queue.shift(99, 1).is_err());
+    }
+
+    #[test]
+    fn taking_the_next_message_or_a_chosen_one_removes_it_and_a_failed_send_puts_it_back_first() {
+        let mut queue = filled();
+        let third = ids(&queue)[2];
+        assert_eq!(queue.take(Some(third)).unwrap().text, "three");
+        let next = queue.take(None).unwrap();
+        assert_eq!(next.text, "one");
+        assert_eq!(texts(&queue), ["two"]);
+        queue.put_back(next);
+        assert_eq!(texts(&queue), ["one", "two"]);
+        assert!(queue.take(Some(third)).is_err());
+        queue.take(None).unwrap();
+        queue.take(None).unwrap();
+        assert!(queue.take(None).is_err());
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn only_a_settled_end_of_turn_that_was_not_drained_yet_is_due() {
+        let now = 100_000;
+        let ended = now - SETTLE_MS;
+        assert_eq!(due(Sight::Ended(ended), now, None, true), Some(ended));
+        assert_eq!(due(Sight::Ended(ended), now, Some(ended), true), None, "once per end of turn");
+        assert_eq!(due(Sight::Ended(ended), now, Some(ended - 1), true), Some(ended), "a later end is a new one");
+        assert_eq!(due(Sight::Ended(ended + 1), now, None, true), None, "it has only just stopped");
+        assert_eq!(due(Sight::Ended(ended), now, None, false), None, "nothing is queued");
+        for sight in [Sight::Unknown, Sight::Other, Sight::Paused(ended)] {
+            assert_eq!(due(sight, now, None, true), None, "{sight:?}");
+        }
+    }
+
+    fn temp_store(tag: &str) -> (Store, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("orkai-queue-{tag}-{}-{}", std::process::id(), now_ms()));
+        (Store::open(Home::at(&dir)).unwrap(), dir)
+    }
+
+    fn agent_in(store: &Store) -> AgentId {
+        use crate::model::{AgentKind, NewAgent};
+        let draft = NewAgent {
+            session: "default".into(),
+            name: "a".into(),
+            kind: AgentKind::Claude,
+            cwd: ".".into(),
+            task: String::new(),
+        };
+        store.create_agent(draft).unwrap().id
+    }
+
+    #[test]
+    fn the_queue_survives_reopening_the_store_and_an_empty_one_leaves_no_file() {
+        let (store, dir) = temp_store("persist");
+        let id = agent_in(&store);
+        assert!(store.read_queue(id).unwrap().is_empty());
+        assert!(!store.any_queued());
+        store.edit_queue(id, |queue| queue.add("after the tests", 7).map(|_| ())).unwrap();
+        store.edit_queue(id, |queue| queue.add("then push", 8).map(|_| ())).unwrap();
+        assert!(store.any_queued());
+        let reopened = Store::open(Home::at(&dir)).unwrap();
+        let queue = reopened.read_queue(id).unwrap();
+        assert_eq!(texts(&queue), ["after the tests", "then push"]);
+        assert_eq!(queue.items()[0].at_ms, 7);
+        let (first, left) = reopened.edit_queue(id, |queue| queue.take(None)).unwrap();
+        assert_eq!(first.text, "after the tests");
+        assert_eq!(texts(&left), ["then push"]);
+        reopened.edit_queue(id, |queue| queue.take(None)).unwrap();
+        assert!(!reopened.any_queued());
+        assert!(!reopened.home().queue_file(id).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_edit_changes_nothing_on_disk() {
+        let (store, dir) = temp_store("refused");
+        let id = agent_in(&store);
+        store.edit_queue(id, |queue| queue.add("keep me", 1).map(|_| ())).unwrap();
+        assert!(store.edit_queue(id, |queue| queue.edit(99, "x")).is_err());
+        assert!(store.edit_queue(id, |queue| queue.add(" ", 1).map(|_| ())).is_err());
+        assert_eq!(texts(&store.read_queue(id).unwrap()), ["keep me"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_queue_file_that_is_missing_fields_still_reads() {
+        let (store, dir) = temp_store("old");
+        let id = agent_in(&store);
+        std::fs::write(store.home().queue_file(id), r#"{"items":[{"id":3,"text":"hi","atMs":1}]}"#).unwrap();
+        let mut queue = store.read_queue(id).unwrap();
+        assert_eq!(queue.add("next", 2).unwrap(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -15,7 +15,7 @@ use crate::launch::{self, Launcher};
 use crate::model::{
     AgentId, AgentKind, AgentRecord, AgentState, ExitInfo, RuntimeInfo, Session, StatusReport, UiState, Worktree,
 };
-use crate::orchestrator::relay::Follower;
+use crate::orchestrator::relay::{self, Follower};
 use crate::orchestrator::runner::Jobs;
 use crate::orchestrator::{CliEngine, Engine, Orchestrator, OrchestratorView, Sight, Sighting};
 use crate::paths::Home;
@@ -23,6 +23,7 @@ use crate::protocol::{ClientMsg, HolderMsg};
 use crate::pwa::protocol::{
     AgentView, BridgeMsg, ChangeCount, Overview, PhoneMsg, SessionView, SubagentView, UsageEntry, UsageWindow,
 };
+use crate::queue::{self, Queue};
 use crate::store::Store;
 use crate::subagents::{self, Subagent, SubagentWatcher};
 use crate::tui::format::{display_path, project_label};
@@ -65,6 +66,7 @@ struct Tracked {
     model: Option<String>,
     launch_model: Option<String>,
     child_pid: Option<u32>,
+    queue: Queue,
 }
 
 impl Tracked {
@@ -151,6 +153,7 @@ impl Tracked {
                 .collect(),
             model: live.and_then(|status| self.running_model(status)),
             race: self.record.race,
+            queue: self.queue.items().to_vec(),
         }
     }
 
@@ -230,7 +233,9 @@ struct Inner {
     scan_at: Option<Instant>,
     scan_busy: bool,
     relaunching: HashSet<AgentId>,
+    drained: BTreeMap<AgentId, u64>,
     watching: bool,
+    holding: bool,
     due: bool,
 }
 
@@ -399,17 +404,49 @@ impl Hub {
         }
         inner.phones.insert(id, tx);
         inner.due = true;
-        if !inner.watching {
-            inner.watching = true;
-            let hub = Arc::clone(self);
-            let spawned = thread::Builder::new().name("orkai-pwa-watch".into()).spawn(move || hub.watch());
-            if spawned.is_err() {
-                inner.watching = false;
-            }
-        }
+        self.start_watching(&mut inner);
         drop(inner);
         self.wake.notify_all();
         id
+    }
+
+    fn start_watching(self: &Arc<Self>, inner: &mut Inner) {
+        if inner.watching {
+            return;
+        }
+        inner.watching = true;
+        let hub = Arc::clone(self);
+        let spawned = thread::Builder::new().name("orkai-pwa-watch".into()).spawn(move || hub.watch());
+        if spawned.is_err() {
+            inner.watching = false;
+        }
+    }
+
+    fn drains_queues(&self) -> bool {
+        self.orchestrator.is_some() || !relay::desktop_present(self.store.home())
+    }
+
+    pub fn resume_queues(self: &Arc<Self>) {
+        if !self.drains_queues() || !self.store.any_queued() {
+            return;
+        }
+        let mut inner = self.inner();
+        if inner.watching {
+            return;
+        }
+        inner.holding = true;
+        inner.due = true;
+        self.start_watching(&mut inner);
+    }
+
+    pub fn set_queue(&self, id: AgentId, queue: Queue) {
+        let mut inner = self.inner();
+        if let Some(tracked) = inner.agents.get_mut(&id) {
+            tracked.queue = queue;
+            inner.due = true;
+        }
+        drop(inner);
+        self.wake.notify_all();
     }
 
     pub fn leave(&self, id: u64) {
@@ -576,15 +613,18 @@ impl Hub {
     fn watch(self: Arc<Self>) {
         let mut rescanned: Option<Instant> = None;
         loop {
-            {
+            let watched = {
                 let mut inner = self.inner();
-                if inner.phones.is_empty() {
+                let waiting = inner.agents.values().any(|tracked| !tracked.queue.is_empty());
+                let kept = inner.holding || (waiting && self.drains_queues());
+                if inner.phones.is_empty() && !kept {
                     inner.watching = false;
                     inner.agents.clear();
                     inner.published = None;
                     return;
                 }
-            }
+                !inner.phones.is_empty()
+            };
             let due = std::mem::take(&mut self.inner().due);
             let rescan = due || rescanned.is_none_or(|at| at.elapsed() >= RESCAN_EVERY);
             if rescan {
@@ -593,10 +633,14 @@ impl Hub {
             }
             self.publish();
             self.orchestrate(rescan);
+            self.drain_queues();
+            self.inner().holding = false;
             self.refresh_usage();
             self.refresh_scan();
             let inner = self.inner();
-            let _ = self.wake.wait_timeout_while(inner, WATCH_EVERY, |inner| !inner.due && !inner.phones.is_empty());
+            let _ = self
+                .wake
+                .wait_timeout_while(inner, WATCH_EVERY, |inner| !inner.due && inner.phones.is_empty() != watched);
         }
     }
 
@@ -611,6 +655,31 @@ impl Hub {
         }
         let seen: Vec<Sighting> = self.inner().agents.values().map(Tracked::sighting).collect();
         orchestrator.observe(self, &seen);
+    }
+
+    fn drain_queues(self: &Arc<Self>) {
+        if !self.drains_queues() {
+            return;
+        }
+        let now = now_ms();
+        let due: Vec<(AgentId, u64)> = {
+            let mut inner = self.inner();
+            let Inner { agents, drained, .. } = &mut *inner;
+            let due: Vec<(AgentId, u64)> = agents
+                .values()
+                .filter_map(|tracked| {
+                    let (id, sight) = tracked.sighting();
+                    queue::due(sight, now, drained.get(&id).copied(), !tracked.queue.is_empty())
+                        .map(|since| (id, since))
+                })
+                .collect();
+            drained.extend(due.iter().copied());
+            due
+        };
+        for (id, since) in due {
+            let hub = Arc::clone(self);
+            crate::pwa::actions::spawn("orkai-queue-drain", move || queue::drain(&hub, id, since));
+        }
     }
 
     fn follow(&self, rescanned: bool) {
@@ -651,6 +720,8 @@ impl Hub {
                 (id, check)
             })
             .collect();
+        let mut queues: BTreeMap<AgentId, Queue> =
+            records.iter().map(|record| (record.id, self.store.read_queue(record.id).unwrap_or_default())).collect();
         let now = now_ms();
         let mut connect = Vec::new();
         {
@@ -659,6 +730,7 @@ impl Hub {
             inner.ui = ui;
             let ids: HashSet<AgentId> = records.iter().map(|record| record.id).collect();
             inner.agents.retain(|id, _| ids.contains(id));
+            inner.drained.retain(|id, _| ids.contains(id));
             for record in records {
                 let id = record.id;
                 let fresh = now.saturating_sub(record.created_at_ms) < FRESH_RECORD_MS;
@@ -672,8 +744,10 @@ impl Hub {
                     model: None,
                     launch_model: None,
                     child_pid: None,
+                    queue: Queue::default(),
                 });
                 tracked.record = record;
+                tracked.queue = queues.remove(&id).unwrap_or_default();
                 match checks.get(&id) {
                     None => {}
                     Some(Check::Exited(exit)) => tracked.link = Link::Exited(exit.clone()),
@@ -1047,6 +1121,7 @@ mod tests {
             model: None,
             launch_model: None,
             child_pid: None,
+            queue: Queue::default(),
         }
     }
 
@@ -1117,6 +1192,7 @@ mod tests {
             model: None,
             launch_model: None,
             child_pid: None,
+            queue: Queue::default(),
         }
     }
 
@@ -3158,5 +3234,157 @@ mod tests {
             fx.hub.rescan();
             assert!(!fx.octo().is_relaying() && !fx.octo().is_awake());
         }
+    }
+
+    fn listening_link() -> (Link, std::sync::mpsc::Receiver<Vec<u8>>) {
+        use crate::model::RuntimeInfo;
+        use crate::protocol::{PROTOCOL_VERSION, Welcome};
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (typed, heard) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            ClientMsg::read(&mut stream).unwrap();
+            let welcome = Welcome { agent_id: 1, protocol: PROTOCOL_VERSION, version: "test".into(), holder_pid: 1 };
+            std::io::Write::write_all(&mut stream, &HolderMsg::Welcome(welcome).to_frame()).unwrap();
+            while let Ok(message) = ClientMsg::read(&mut stream) {
+                if let ClientMsg::Input(bytes) = message {
+                    let _ = typed.send(bytes);
+                }
+            }
+        });
+        let runtime = RuntimeInfo {
+            holder_pid: 1,
+            child_pid: None,
+            port,
+            token: "test".into(),
+            started_at_ms: 1,
+            protocol: PROTOCOL_VERSION,
+            version: "test".into(),
+            exe: None,
+        };
+        let (conn, _, _) = client::connect(&runtime).unwrap();
+        (Link::Live(Arc::new(conn)), heard)
+    }
+
+    struct QueueFixture {
+        hub: Arc<Hub>,
+        id: AgentId,
+        heard: std::sync::mpsc::Receiver<Vec<u8>>,
+        dir: std::path::PathBuf,
+    }
+
+    impl QueueFixture {
+        fn new(tag: &str, kind: AgentKind) -> Self {
+            let dir = std::env::temp_dir().join(format!("orkai-hub-queue-{tag}-{}-{}", std::process::id(), now_ms()));
+            let (store, mut record) = record_of(&dir, 1, 1);
+            record.kind = kind;
+            store.save_agent(&record).unwrap();
+            let id = record.id;
+            store
+                .edit_queue(id, |queue| {
+                    queue.add("first", 1)?;
+                    queue.add("second", 2)?;
+                    Ok(())
+                })
+                .unwrap();
+            let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+            let hub = Hub::new(launcher, "host".into());
+            let (link, heard) = listening_link();
+            let mut tracked = tracked_agent(record, link, Some(report_of_a_run(1, AgentState::Done)));
+            tracked.queue = store.read_queue(id).unwrap();
+            hub.inner().agents.insert(id, tracked);
+            Self { hub, id, heard, dir }
+        }
+
+        fn status(&self, state: AgentState, since: u64, turn_ended: bool) {
+            let mut inner = self.hub.inner();
+            let status = inner.agents.get_mut(&self.id).unwrap().status.as_mut().unwrap();
+            status.state = state;
+            status.state_since_ms = since;
+            status.last_turn_ms = Some(1_000);
+            status.turn_started_ms = (!turn_ended).then_some(since);
+        }
+
+        fn typed(&self) -> Vec<String> {
+            let mut lines = Vec::new();
+            while let Ok(bytes) = self.heard.recv_timeout(Duration::from_millis(1_500)) {
+                if bytes != crate::pwa::server::SUBMIT {
+                    lines.push(String::from_utf8(bytes).unwrap());
+                } else {
+                    break;
+                }
+            }
+            lines
+        }
+
+        fn quiet(&self) -> bool {
+            self.heard.recv_timeout(Duration::from_millis(600)).is_err()
+        }
+
+        fn waiting(&self) -> Vec<String> {
+            self.hub.store().read_queue(self.id).unwrap().items().iter().map(|item| item.text.clone()).collect()
+        }
+    }
+
+    impl Drop for QueueFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn the_next_queued_message_is_typed_once_per_end_of_turn() {
+        let fx = QueueFixture::new("once", AgentKind::Claude);
+        fx.status(AgentState::Done, now_ms() - 60_000, true);
+        fx.hub.drain_queues();
+        assert_eq!(fx.typed(), ["first"]);
+        assert!(fx.quiet());
+        fx.hub.drain_queues();
+        fx.hub.drain_queues();
+        assert!(fx.quiet(), "the same end of turn sends nothing more");
+        assert_eq!(fx.waiting(), ["second"]);
+        fx.status(AgentState::Idle, now_ms() - 30_000, true);
+        fx.hub.drain_queues();
+        assert_eq!(fx.typed(), ["second"]);
+        assert!(fx.waiting().is_empty());
+        assert!(fx.hub.inner().agents[&fx.id].queue.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_typed_while_the_agent_works_waits_on_you_or_has_only_just_stopped() {
+        let fx = QueueFixture::new("quiet", AgentKind::Claude);
+        fx.status(AgentState::Working, now_ms() - 60_000, false);
+        fx.hub.drain_queues();
+        fx.status(AgentState::Paused, now_ms() - 60_000, false);
+        fx.hub.drain_queues();
+        fx.status(AgentState::Done, now_ms(), true);
+        fx.hub.drain_queues();
+        assert!(fx.quiet());
+        assert_eq!(fx.waiting(), ["first", "second"]);
+        fx.status(AgentState::Done, now_ms() - 60_000, true);
+        fx.hub.drain_queues();
+        assert_eq!(fx.typed(), ["first"]);
+    }
+
+    #[test]
+    fn a_shell_never_drains_its_queue() {
+        let fx = QueueFixture::new("shell", AgentKind::Terminal);
+        fx.status(AgentState::Idle, now_ms() - 60_000, true);
+        fx.hub.drain_queues();
+        assert!(fx.quiet());
+        assert_eq!(fx.waiting(), ["first", "second"]);
+    }
+
+    #[test]
+    fn sending_one_now_takes_it_out_of_the_queue_wherever_it_stands() {
+        let fx = QueueFixture::new("now", AgentKind::Claude);
+        fx.status(AgentState::Working, now_ms() - 60_000, false);
+        let second = fx.hub.store().read_queue(fx.id).unwrap().items()[1].id;
+        queue::send_next(&fx.hub, fx.id, Some(second)).unwrap();
+        assert_eq!(fx.typed(), ["second"]);
+        assert_eq!(fx.waiting(), ["first"]);
+        assert_eq!(fx.hub.agent_view(fx.id).unwrap().queue.len(), 1);
+        assert!(queue::send_next(&fx.hub, fx.id, Some(second)).is_err(), "it is gone now");
     }
 }

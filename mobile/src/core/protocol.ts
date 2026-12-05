@@ -21,6 +21,12 @@ export type ChangeCount = {
   deletions: number;
 };
 
+export type QueuedView = {
+  id: number;
+  text: string;
+  atMs: number;
+};
+
 export type AgentView = {
   id: number;
   session: string;
@@ -43,6 +49,7 @@ export type AgentView = {
   test?: TestState | null;
   subagents?: SubagentView[];
   model?: string | null;
+  queue?: QueuedView[];
 };
 
 export type SessionView = {
@@ -259,6 +266,11 @@ export type PhoneMsg =
   | { type: 'size'; rows: number; cols: number }
   | { type: 'keys'; data: string }
   | { type: 'send'; text: string }
+  | { type: 'enqueue'; agent: number; text: string; now?: boolean }
+  | { type: 'queueEdit'; agent: number; id: number; text: string }
+  | { type: 'queueMove'; agent: number; id: number; by: number }
+  | { type: 'queueRemove'; agent: number; id: number }
+  | { type: 'queueSendNow'; agent: number; id: number }
   | { type: 'scroll'; lines: number }
   | { type: 'stop'; agent: number }
   | { type: 'remove'; agent: number }

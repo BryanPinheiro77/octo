@@ -3,6 +3,7 @@ import { checkAgentUpdates, watchAgentUpdates } from './agentupdates.js';
 import { detectAlerts, notice, windowTitle } from './alerts.js';
 import { renderBoard, renderHead, spinBoard, stopOrRemove, tickBoard } from './board.js';
 import { mark, usesKai } from './brand.js';
+import { initQueue } from './queue.js';
 import { initComposer, renderComposer, renderPalette, setCommandRunner, toggleWorktree } from './composer.js';
 import { renameSession, runCommand } from './commands.js';
 import { activeDevice, agentToReopen, switchDevice } from './device.js';
@@ -662,6 +663,7 @@ function start() {
   initAgentDrag(render);
   initTerminal();
   initComposer();
+  initQueue(() => findAgent(state.active));
   initUiZoom();
   initTooltips();
   initFlyout();

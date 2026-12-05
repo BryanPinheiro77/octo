@@ -358,6 +358,7 @@ mod tests {
             subagents: Vec::new(),
             model: None,
             race: None,
+            queue: Vec::new(),
         }
     }
 

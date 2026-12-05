@@ -20,6 +20,7 @@ use crate::pwa::protocol::{
     Preview, Run, SkillView, StartRequest, SubagentView, TestView, Tone,
 };
 use crate::pwa::screen;
+use crate::queue;
 use crate::skills;
 use crate::store::Store;
 use crate::subagents::{self, SubagentWatcher};
@@ -101,6 +102,11 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         },
         PhoneMsg::MoveAgent { agent, session } => move_agent(hub, agent, &session, reply),
         PhoneMsg::Trust { cwd, command } => trust(hub, &cwd, command, reply),
+        queued @ (PhoneMsg::Enqueue { .. }
+        | PhoneMsg::QueueEdit { .. }
+        | PhoneMsg::QueueMove { .. }
+        | PhoneMsg::QueueRemove { .. }
+        | PhoneMsg::QueueSendNow { .. }) => queue::handle(hub, queued, reply),
         PhoneMsg::Orchestrator => match hub.orchestrator() {
             Some(octo) => octo.show(hub, reply),
             None => {

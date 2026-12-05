@@ -1,5 +1,6 @@
 use std::fs;
 use std::io;
+use std::sync::Mutex;
 
 use crate::fsutil;
 use crate::model::{
@@ -7,7 +8,10 @@ use crate::model::{
     SessionList, UiState, validate_agent_name, validate_session_name,
 };
 use crate::paths::{Home, create_private_dir};
-use crate::util::now_ms;
+use crate::queue::Queue;
+use crate::util::{lock, now_ms};
+
+static QUEUE_EDITS: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -234,6 +238,34 @@ impl Store {
     pub fn clear_runtime_markers(&self, id: AgentId) -> io::Result<()> {
         fsutil::remove_file_if_exists(&self.home.runtime_file(id))?;
         fsutil::remove_file_if_exists(&self.home.exit_file(id))
+    }
+
+    pub fn read_queue(&self, id: AgentId) -> io::Result<Queue> {
+        Ok(fsutil::read_json_opt(&self.home.queue_file(id))?.unwrap_or_default())
+    }
+
+    pub fn edit_queue<T>(
+        &self,
+        id: AgentId,
+        edit: impl FnOnce(&mut Queue) -> Result<T, String>,
+    ) -> Result<(T, Queue), String> {
+        let _editing = lock(&QUEUE_EDITS);
+        let mut queue = self.read_queue(id).map_err(|err| err.to_string())?;
+        let done = edit(&mut queue)?;
+        if queue.is_empty() {
+            fsutil::remove_file_if_exists(&self.home.queue_file(id)).map_err(|err| err.to_string())?;
+        } else {
+            fsutil::write_json_atomic(&self.home.queue_file(id), &queue).map_err(|err| err.to_string())?;
+        }
+        Ok((done, queue))
+    }
+
+    pub fn any_queued(&self) -> bool {
+        let Ok(entries) = fs::read_dir(self.home.agents_dir()) else { return false };
+        entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str().and_then(|name| name.parse::<AgentId>().ok()))
+            .any(|id| self.home.queue_file(id).is_file())
     }
 
     pub fn load_ui(&self) -> UiState {

@@ -62,6 +62,10 @@ export function alive(agent: AgentView): boolean {
   return agent.state !== 'exited' && agent.state !== 'lost';
 }
 
+export function holdsMessages(agent: AgentView): boolean {
+  return alive(agent) && agent.kind !== 'terminal' && (agent.starting || agent.state === 'working' || agent.state === 'paused');
+}
+
 export function waiting(agent: AgentView): boolean {
   return agent.state === 'paused' && !agent.starting;
 }

@@ -109,6 +109,49 @@ describe('the workspace of a computer', () => {
     expect(sent[sent.length - 1]).toEqual({ type: 'close' });
   });
 
+  it('queues what is written to a busy agent and types it straight into a free one', () => {
+    const { workspace, sent, hear } = setup();
+    hear(state([agent({ state: 'working' })]));
+    workspace.openAgent(7);
+    sent.length = 0;
+    workspace.submit('then add tests');
+    hear(state([agent({ state: 'paused' })]));
+    workspace.submit('and push');
+    hear(state([agent({ state: 'done' })]));
+    workspace.submit('thanks');
+    workspace.submit('');
+    expect(sent).toEqual([
+      { type: 'enqueue', agent: 7, text: 'then add tests' },
+      { type: 'enqueue', agent: 7, text: 'and push' },
+      { type: 'send', text: 'thanks' },
+      { type: 'keys', data: '\r' },
+    ]);
+  });
+
+  it('never queues for a shell or a stopped agent', () => {
+    for (const part of [{ kind: 'terminal' as const }, { state: 'exited' as const }, { state: 'lost' as const }]) {
+      const { workspace, sent, hear } = setup();
+      hear(state([agent({ state: 'working', ...part })]));
+      workspace.openAgent(7);
+      sent.length = 0;
+      workspace.submit('ls');
+      expect(sent).toEqual([{ type: 'send', text: 'ls' }]);
+    }
+  });
+
+  it('keeps the queue an agent reports and speaks the queue messages of the computer', () => {
+    const { workspace, sent, hear } = setup();
+    hear(state([agent({ queue: [{ id: 3, text: 'one', atMs: 1 }, { id: 4, text: 'two', atMs: 2 }] })]));
+    expect(workspace.findAgent(7)!.queue!.map(item => item.text)).toEqual(['one', 'two']);
+    sent.length = 0;
+    workspace.send({ type: 'queueSendNow', agent: 7, id: 4 });
+    workspace.send({ type: 'queueRemove', agent: 7, id: 3 });
+    expect(sent).toEqual([
+      { type: 'queueSendNow', agent: 7, id: 4 },
+      { type: 'queueRemove', agent: 7, id: 3 },
+    ]);
+  });
+
   it('shows the question of a waiting agent and answers it with one tap', () => {
     const { workspace, sent, hear, effects } = setup();
     hear(state([agent({ state: 'paused' })]));

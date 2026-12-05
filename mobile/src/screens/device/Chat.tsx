@@ -58,6 +58,13 @@ export const chatStyles = (t: Theme) =>
     markText: mono(11, 700, 14),
     title: { ...sans(14, 600, 18), color: t.text, flex: 1, minWidth: 0 },
     note: { ...mono(11, 400, 14), color: t.textFaint, flexShrink: 0 },
+    footer: { gap: 14 },
+    queue: { gap: 6 },
+    queueHead: { ...mono(11, 700, 14), ...tracking(11, CAPS), color: t.textFaint },
+    queued: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.surface },
+    queuedText: { ...sans(14, 400, 19), color: t.text, flex: 1, minWidth: 0 },
+    queuedAction: { paddingVertical: 4, paddingHorizontal: 8 },
+    queuedActionText: { ...mono(12, 700, 16), color: t.link },
     chevron: { flexShrink: 0 },
     green: { color: t.done },
     red: { color: t.lost },
@@ -262,6 +269,30 @@ function Working({ agent, s }: { agent: AgentView; s: Sheet }) {
   );
 }
 
+function Queued({ agent, s }: { agent: AgentView; s: Sheet }) {
+  const { workspace } = useDevice();
+  const list = agent.queue || [];
+  if (!list.length || !alive(agent)) return null;
+  return (
+    <View style={s.queue}>
+      <Text style={s.queueHead}>{`QUEUED · ${list.length}`}</Text>
+      {list.map(item => (
+        <View key={item.id} style={s.queued}>
+          <Text style={s.queuedText} numberOfLines={2}>
+            {item.text}
+          </Text>
+          <Press style={s.queuedAction} label="send the queued message now" onPress={() => workspace.send({ type: 'queueSendNow', agent: agent.id, id: item.id })}>
+            <Text style={s.queuedActionText}>Send now</Text>
+          </Press>
+          <Press style={s.queuedAction} label="remove the queued message" onPress={() => workspace.send({ type: 'queueRemove', agent: agent.id, id: item.id })}>
+            <Text style={s.queuedActionText}>✕</Text>
+          </Press>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 function Done({ agent, s }: { agent: AgentView; s: Sheet }) {
   const { link, workspace } = useDevice();
   const [armed, setArmed] = useState(false);
@@ -345,7 +376,14 @@ export function Chat({ blocks, agent }: { blocks: Block[]; agent: AgentView | nu
     [s, current, working],
   );
 
-  const foot = agent ? working ? <Working agent={agent} s={s} /> : agent.state === 'done' ? <Done agent={agent} s={s} /> : null : null;
+  const status = agent ? working ? <Working agent={agent} s={s} /> : agent.state === 'done' ? <Done agent={agent} s={s} /> : null : null;
+  const foot =
+    status || (agent && agent.queue && agent.queue.length) ? (
+      <View style={s.footer}>
+        {status}
+        {agent ? <Queued agent={agent} s={s} /> : null}
+      </View>
+    ) : null;
 
   return (
     <FlatList

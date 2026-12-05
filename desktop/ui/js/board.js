@@ -25,6 +25,7 @@ import { mark, usesKai } from './brand.js';
 import { sleeping } from './kai.js';
 import { glide, motion, reducedMotion, rise, slideThumb } from './motion.js';
 import { renderFilterBar, noMatches } from './filterbar.js';
+import { queued } from './queue.js';
 import { inSession, now, state, visible } from './state.js';
 import { send } from './transport.js';
 
@@ -85,6 +86,7 @@ function card(agent, handlers) {
     const line = subagentLine(sub, now());
     return h('div', { class: 'card-sub' }, h('span', { class: 'card-sub-role' }, `↳ ${line.role}`), h('span', { class: 'card-sub-time' }, line.time), sub.activity ? h('span', { class: 't-faint' }, `· ${sub.activity}`) : null);
   });
+  const queue = queued(agent);
   const parts = changeParts(agent.changes);
   const test = testMark(agent.test);
   const settled = agent.state === 'done' || agent.state === 'idle' || !alive(agent);
@@ -131,6 +133,7 @@ function card(agent, handlers) {
     text,
     subagents.length ? h('div', { class: 'card-subs' }, subagents) : null,
     waiting ? open : null,
+    queue.length ? h('div', { class: 'card-queue', title: queue.map((item) => item.text).join(' · ') }, t('{count} queued', { count: queue.length })) : null,
     branch,
   );
 }
@@ -212,7 +215,7 @@ function settleCards(board, before) {
 }
 
 function cardSignature(agent, handlers) {
-  return JSON.stringify([agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.project, agent.color, agent.branch, agent.exit, agent.changes, agent.test, agent.subagents, Boolean(handlers.open)]);
+  return JSON.stringify([agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.project, agent.color, agent.branch, agent.exit, agent.changes, agent.test, agent.subagents, agent.queue, Boolean(handlers.open)]);
 }
 
 export function renderBoard(handlers) {
