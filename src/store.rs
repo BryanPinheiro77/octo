@@ -202,6 +202,8 @@ impl Store {
             race: None,
             model: None,
             effort: None,
+            continued_from: None,
+            continued_in: None,
         };
         self.save_agent(&record)?;
         Ok(record)

@@ -338,6 +338,8 @@ mod tests {
             race: None,
             model: None,
             effort: None,
+            continued_from: None,
+            continued_in: None,
         }
     }
 

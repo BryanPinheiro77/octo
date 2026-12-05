@@ -91,6 +91,7 @@ pub fn tidy(mut config: Config) -> Result<Config, String> {
     if config.pwa_port < MIN_PORT {
         return Err(format!("The local port has to be between {MIN_PORT} and 65535."));
     }
+    config.plan_warn_percent = config.plan_warn_percent.clamp(1, 100);
     config.shell = config.shell.map(|shell| shell.trim().to_string()).filter(|shell| !shell.is_empty());
     config.notify_command =
         config.notify_command.map(|command| command.trim().to_string()).filter(|command| !command.is_empty());
@@ -283,6 +284,23 @@ mod tests {
         assert_eq!(fx.hub.launcher().config(), &settings.config);
         assert!(fx.hub.kinds().contains(&AgentKind::Claude), "claude now points at a program that exists");
         assert!(settings.agents.iter().any(|agent| agent.kind == AgentKind::Claude && agent.installed));
+    }
+
+    #[test]
+    fn the_plan_warning_and_the_automatic_handoff_are_saved_and_the_percent_stays_in_range() {
+        let fx = fixture("plan");
+        let settings =
+            save(&fx.hub, Config { plan_warn_percent: 65, plan_auto_continue: true, ..Config::default() }).unwrap();
+        assert_eq!((settings.config.plan_warn_percent, settings.config.plan_auto_continue), (65, true));
+        assert_eq!(fx.hub.plan_warn(), 65, "the hub warns from the new percent right away");
+        assert_eq!(
+            save(&fx.hub, Config { plan_warn_percent: 0, ..Config::default() }).unwrap().config.plan_warn_percent,
+            1
+        );
+        assert_eq!(
+            save(&fx.hub, Config { plan_warn_percent: 250, ..Config::default() }).unwrap().config.plan_warn_percent,
+            100
+        );
     }
 
     #[test]

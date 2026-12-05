@@ -3,6 +3,8 @@ import { tools } from './board.js';
 import { activity, alive, changeParts, duration, elapsed, glyph, groupByProject, kindColor, label, nameTone, subagentLine, testMark } from './format.js';
 import { t } from './i18n.js';
 import { ICON_BELL, ICON_BELL_OFF, ICON_BRANCH } from './icons.js';
+import { continuedNotes } from './handoff.js';
+import { planFlag, planSignature } from './handoffmenu.js';
 import { agentMute, muteFlag, muteNote, muteSignature, rulesOf } from './mute.js';
 import { canMute, openAgentMuteMenu, openProjectMuteMenu } from './mutemenu.js';
 import { noMatches } from './filterbar.js';
@@ -37,7 +39,7 @@ function row(agent, index, handlers) {
     { class: classes, role: 'button', tabindex: '0', dataset: { agent: String(agent.id) }, onclick: () => handlers.open(agent), oncontextmenu: (event) => openAgentMuteMenu(event, agent) },
     h('span', { class: 'cell-index' }, String(index + 1)),
     h('span', { class: `cell-glyph glyph ${mark.tone}`, dataset: mark.spin ? { spin: '1' } : {} }, mark.text),
-    h('span', { class: `cell-name ${waiting ? 't-yellow' : nameTone(agent)}`, title: agent.name }, agent.name, muteFlag(rulesOf(state.overview), agent, now())),
+    h('span', { class: `cell-name ${waiting ? 't-yellow' : nameTone(agent)}`, title: [agent.name, ...continuedNotes(agent)].join(' · ') }, agent.name, muteFlag(rulesOf(state.overview), agent, now()), planFlag(agent, true)),
     h('span', { class: 'cell-kind', style: `color:${kindColor(agent.kind)}` }, label(agent.kind)),
     h('span', { class: `cell-state ${time ? time.tone : ''}` }, time ? time.text : ''),
     h('span', { class: 'cell-alive' }, aliveTime(agent)),
@@ -89,7 +91,7 @@ function groupHead(group) {
 }
 
 function rowSignature(agent, index) {
-  return JSON.stringify([index, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.branch, agent.exit, agent.changes, agent.test, muteSignature(rulesOf(state.overview), agent, now())]);
+  return JSON.stringify([index, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.branch, agent.exit, agent.changes, agent.test, agent.continuedIn, agent.continuedFrom, planSignature(agent), muteSignature(rulesOf(state.overview), agent, now())]);
 }
 
 export function renderList(handlers) {

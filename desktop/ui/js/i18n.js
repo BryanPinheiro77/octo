@@ -701,6 +701,16 @@ export const PT = {
   'Every alert is pushed to the phones': 'Todo alerta é enviado aos celulares',
   Mute: 'Silenciar',
   Unmute: 'Reativar',
+  '{agent} plan at {percent}%': 'Plano do {agent} em {percent}%',
+  'Continue in {agent}': 'Continuar em {agent}',
+  'Continue in {agent} · {percent}% used': 'Continuar em {agent} · {percent}% usado',
+  'Continue this task in another agent': 'Continuar esta tarefa em outro agente',
+  'Continued in #{id}': 'Continuado em #{id}',
+  'Continued from #{id}': 'Continuado de #{id}',
+  'Warn when a plan is running out': 'Avisar quando um plano está acabando',
+  'An agent shows a warning, with a way to continue its task in another agent, once its plan passes this percent.': 'O agente mostra um aviso, com um jeito de continuar a tarefa em outro agente, quando o plano dele passa dessa porcentagem.',
+  'Continue by itself when a plan is full': 'Continuar sozinho quando um plano acaba',
+  'When the plan of a working agent reaches 100%, an agent of another plan takes over in the same folder. Once per agent.': 'Quando o plano de um agente que trabalha chega a 100%, um agente de outro plano assume na mesma pasta. Uma vez por agente.',
 };
 
 export const HUB = [
@@ -784,6 +794,12 @@ export const HUB = [
   [/^exited with code (.+)$/, (m) => `encerrado com código ${m[1]}`],
   [/^exited$/, () => 'encerrado'],
   [/^failed: (.*)$/, (m) => `falhou: ${m[1]}`],
+  [/^continuing (.+) in (.+)…$/, (m) => `continuando ${m[1]} em ${m[2]}…`],
+  [/^(.+) cannot take over (.+)$/, (m) => `${m[1]} não pode assumir ${m[2]}`],
+  [/^(.+) is not an AI agent$/, (m) => `${m[1]} não é um agente de IA`],
+  [/^no other agent has room in its plan$/, () => 'nenhum outro agente tem espaço no plano'],
+  [/^(.+) continues (.+) in the same folder$/, (m) => `${m[1]} continua ${m[2]} na mesma pasta`],
+  [/^could not continue (.+?) in (.+?): (.*)$/, (m) => `não foi possível continuar ${m[1]} em ${m[2]}: ${m[3]}`],
 ];
 
 const current = (() => {

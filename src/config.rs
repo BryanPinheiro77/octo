@@ -9,6 +9,7 @@ use crate::pwa::bridge;
 use crate::pwa::tunnel::TunnelKind;
 
 pub const FULL_VOLUME: u8 = 100;
+pub const DEFAULT_PLAN_WARN_PERCENT: u8 = 80;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
@@ -44,6 +45,9 @@ pub struct Config {
     pub pwa_tunnel: TunnelKind,
     pub pwa_port: u16,
     pub island: bool,
+    #[serde(deserialize_with = "percent_within_range")]
+    pub plan_warn_percent: u8,
+    pub plan_auto_continue: bool,
 }
 
 impl Default for Config {
@@ -79,6 +83,8 @@ impl Default for Config {
             pwa_tunnel: TunnelKind::default(),
             pwa_port: bridge::DEFAULT_PORT,
             island: false,
+            plan_warn_percent: DEFAULT_PLAN_WARN_PERCENT,
+            plan_auto_continue: false,
         }
     }
 }
@@ -86,6 +92,11 @@ impl Default for Config {
 fn volume_within_range<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
     let volume = f64::deserialize(deserializer)?;
     Ok(volume.clamp(0.0, f64::from(FULL_VOLUME)).round() as u8)
+}
+
+fn percent_within_range<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    let percent = f64::deserialize(deserializer)?;
+    Ok(percent.clamp(1.0, 100.0).round() as u8)
 }
 
 impl Config {
@@ -186,6 +197,19 @@ mod tests {
         assert_eq!(volume(r#"{"notify_volume":40.6}"#), 41);
         let saved = serde_json::to_string(&Config { notify_volume: 40, ..Config::default() }).unwrap();
         assert_eq!(serde_json::from_str::<Config>(&saved).unwrap().notify_volume, 40);
+    }
+
+    #[test]
+    fn the_plan_warning_defaults_to_80_percent_and_the_automatic_handoff_to_off() {
+        let old: Config = serde_json::from_str(r#"{"notify":true}"#).unwrap();
+        assert_eq!(old.plan_warn_percent, DEFAULT_PLAN_WARN_PERCENT);
+        assert!(!old.plan_auto_continue, "an automatic handoff only happens for whoever turns it on");
+        let percent = |text: &str| serde_json::from_str::<Config>(text).unwrap().plan_warn_percent;
+        assert_eq!(percent(r#"{"plan_warn_percent":65}"#), 65);
+        assert_eq!(percent(r#"{"plan_warn_percent":0}"#), 1);
+        assert_eq!(percent(r#"{"plan_warn_percent":400}"#), 100);
+        let saved = serde_json::to_string(&Config { plan_auto_continue: true, ..Config::default() }).unwrap();
+        assert!(serde_json::from_str::<Config>(&saved).unwrap().plan_auto_continue);
     }
 
     #[test]

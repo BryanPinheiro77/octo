@@ -4,6 +4,7 @@ import { SPINNER, activity, elapsed, glyph, kindColor, kindMark, nameTone, plura
 import { applyStatic, language, languageStale, t } from './i18n.js';
 import { providerIcon } from './icons.js';
 import { islandAgents, islandCounts, islandGroups, islandShape } from './islandview.js';
+import { planChip, planWarning, warnPercent } from './handoff.js';
 import { glyph as kai, moodOf } from './kai.js';
 import { muteFlag, muteSignature, rulesOf } from './mute.js';
 import { applyTheme } from './theme.js';
@@ -98,6 +99,11 @@ function time(agent) {
   return h('span', { class: `island-time ${spent ? spent.tone : ''}`, dataset: { agent: String(agent.id) } }, spent ? spent.text : '');
 }
 
+function planMark(agent) {
+  const warning = planWarning(agent, view.usage, warnPercent(view.overview), now());
+  return warning ? planChip(warning, { short: true }) : null;
+}
+
 function row(agent, index) {
   const sign = glyph(agent, view.frame);
   const doing = activity(agent);
@@ -108,13 +114,14 @@ function row(agent, index) {
     icon(agent.kind),
     h('span', { class: `island-name ${nameTone(agent)}` }, agent.name),
     muteFlag(rulesOf(view.overview), agent, now()),
+    planMark(agent),
     h('span', { class: `island-doing ${doing.tone}` }, doing.text || ''),
     time(agent),
   );
 }
 
 function renderList(layout) {
-  const signature = JSON.stringify([layout.more, layout.groups.map((group) => [group.project, group.color, group.agents.map((agent) => [agent.id, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.exit, muteSignature(rulesOf(view.overview), agent, now())])])]);
+  const signature = JSON.stringify([layout.more, layout.groups.map((group) => [group.project, group.color, group.agents.map((agent) => [agent.id, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.exit, planWarning(agent, view.usage, warnPercent(view.overview), now()), muteSignature(rulesOf(view.overview), agent, now())])])]);
   paint($('island-list'), signature, () => {
     let index = 0;
     const groups = layout.groups.map((group) =>

@@ -1597,6 +1597,8 @@ mod tests {
             model: None,
             race: None,
             queue: Vec::new(),
+            continued_from: None,
+            continued_in: None,
         }
     }
 

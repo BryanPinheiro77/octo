@@ -1,5 +1,6 @@
 import { activeDevice } from './device.js';
 import { menuItem, openMenu } from './dialogs.js';
+import { handoffItems } from './handoffmenu.js';
 import { agentTarget, muteChoices, muteMessage, projectTarget } from './mute.js';
 import { now, state } from './state.js';
 import { send } from './transport.js';
@@ -25,7 +26,7 @@ export function openAgentMuteMenu(event, agent) {
   if (!canMute()) return;
   event.preventDefault();
   event.stopPropagation();
-  openMenu(event.currentTarget, agentMuteItems(agent), false);
+  openMenu(event.currentTarget, [...agentMuteItems(agent), ...handoffItems(agent)], false);
 }
 
 export function openProjectMuteMenu(event, project) {

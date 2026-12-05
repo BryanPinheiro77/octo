@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::chat::ChatItem;
+use crate::config::DEFAULT_PLAN_WARN_PERCENT;
 use crate::folders::{MakeProblem, PlaceKind};
 use crate::model::{AgentId, AgentKind, AgentState, TestState};
 use crate::mute::{Rule, Target};
@@ -160,6 +161,11 @@ pub enum PhoneMsg {
     },
     Restart {
         agent: AgentId,
+    },
+    Continue {
+        agent: AgentId,
+        #[serde(default)]
+        kind: Option<AgentKind>,
     },
     CrossReview {
         agent: AgentId,
@@ -437,6 +443,12 @@ pub struct Overview {
     pub kinds: Vec<AgentKind>,
     #[serde(default)]
     pub mutes: Vec<Rule>,
+    #[serde(default = "default_plan_warn")]
+    pub plan_warn: u8,
+}
+
+fn default_plan_warn() -> u8 {
+    DEFAULT_PLAN_WARN_PERCENT
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -478,6 +490,10 @@ pub struct AgentView {
     pub race: Option<u64>,
     #[serde(default)]
     pub queue: Vec<Queued>,
+    #[serde(default)]
+    pub continued_from: Option<AgentId>,
+    #[serde(default)]
+    pub continued_in: Option<AgentId>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1088,6 +1104,26 @@ mod tests {
         assert_eq!(sent["queue"], serde_json::json!([{"id": 4, "text": "then add tests", "atMs": 9}]));
         let read: AgentView = serde_json::from_value(sent).unwrap();
         assert_eq!(read.queue, [queued]);
+    }
+
+    #[test]
+    fn an_agent_sent_without_a_handoff_still_reads_and_a_continued_one_carries_both_ends() {
+        let old = r#"{"id":1,"session":"s","name":"n","kind":"claude","state":"idle","starting":false,"activity":"","task":"","cwd":"/","project":"p","color":"red","startedAt":null,"stateSince":null,"turnStarted":null,"lastTurn":null,"branch":null,"exit":null}"#;
+        let agent: AgentView = serde_json::from_str(old).unwrap();
+        assert_eq!((agent.continued_from, agent.continued_in), (None, None));
+        let sent = serde_json::to_value(AgentView { continued_from: Some(3), continued_in: Some(8), ..agent }).unwrap();
+        assert_eq!((&sent["continuedFrom"], &sent["continuedIn"]), (&serde_json::json!(3), &serde_json::json!(8)));
+    }
+
+    #[test]
+    fn an_overview_without_the_plan_warning_reads_the_default_and_the_phone_can_ask_for_a_handoff() {
+        let old = r#"{"host":"pc","now":1,"session":"s","sessions":[],"agents":[],"whereDir":"/","dirs":{},"worktree":false,"kinds":[]}"#;
+        let overview: Overview = serde_json::from_str(old).unwrap();
+        assert_eq!(overview.plan_warn, DEFAULT_PLAN_WARN_PERCENT);
+        let any: PhoneMsg = serde_json::from_str(r#"{"type":"continue","agent":4}"#).unwrap();
+        assert_eq!(any, PhoneMsg::Continue { agent: 4, kind: None });
+        let chosen: PhoneMsg = serde_json::from_str(r#"{"type":"continue","agent":4,"kind":"codex"}"#).unwrap();
+        assert_eq!(chosen, PhoneMsg::Continue { agent: 4, kind: Some(AgentKind::Codex) });
     }
 
     #[test]

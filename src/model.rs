@@ -161,6 +161,10 @@ pub struct AgentRecord {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    #[serde(default)]
+    pub continued_from: Option<AgentId>,
+    #[serde(default)]
+    pub continued_in: Option<AgentId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

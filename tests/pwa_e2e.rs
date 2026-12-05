@@ -573,6 +573,37 @@ fn the_phone_starts_stops_and_removes_agents() {
 }
 
 #[test]
+fn a_continuation_starts_in_the_same_folder_without_a_new_worktree_and_points_back() {
+    let fx = fixture();
+    let mut phone = Phone::pair(fx.port, &fx.secret);
+    phone.overview_where(|_| true);
+    let cwd = fx.dir.join("shared");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let from = add_agent(&fx.store, "first", cwd.clone());
+    let draft = NewAgent {
+        session: "default".into(),
+        name: "second".into(),
+        kind: AgentKind::Terminal,
+        cwd: cwd.clone(),
+        task: String::new(),
+    };
+    let size = TermSize { rows: 24, cols: 80 };
+    let started = fx.hub.launcher().create_continuing(draft, size, false, false, from).unwrap();
+    assert_eq!(started.cwd, cwd, "the folder of the first agent");
+    assert!(started.worktree.is_none(), "no worktree is created for the continuation");
+    assert_eq!(started.continued_from, Some(from));
+    orkai::pwa::actions::mark_continued(&fx.store, from, started.id);
+    assert_eq!(fx.store.load_agent(from).unwrap().continued_in, Some(started.id));
+    let shown = phone.overview_where(|overview| {
+        agent(overview, started.id).is_some_and(running)
+            && agent(overview, from).is_some_and(|a| a.continued_in.is_some())
+    });
+    assert_eq!(agent(&shown, started.id).unwrap().continued_from, Some(from));
+    assert_eq!(agent(&shown, from).unwrap().continued_in, Some(started.id));
+    assert_eq!(agent(&shown, started.id).unwrap().cwd, cwd.to_string_lossy());
+}
+
+#[test]
 fn a_bad_request_from_the_phone_gets_a_notice_and_changes_nothing() {
     let fx = fixture();
     let mut phone = Phone::pair(fx.port, &fx.secret);

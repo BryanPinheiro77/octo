@@ -994,6 +994,8 @@ mod tests {
             race: None,
             model: None,
             effort: None,
+            continued_from: None,
+            continued_in: None,
         };
         let web = Worktree { source: PathBuf::from("/src/web/app"), ..tree("/src/web") };
         let records = [record(1, None), record(2, Some(web))];

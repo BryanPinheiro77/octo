@@ -6,6 +6,7 @@ pub mod clipboard;
 pub mod config;
 pub mod folders;
 pub mod fsutil;
+pub mod handoff;
 pub mod holder;
 pub mod hooks;
 pub mod launch;

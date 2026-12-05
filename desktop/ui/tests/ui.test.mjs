@@ -4143,5 +4143,85 @@ test('the menus of the card, the row, the tab, the sidebar and the project heade
   assert.match(core, /Mute \{\n\s+target: Target,/);
   assert.match(core, /Unmute \{\n\s+target: Target,/);
   assert.match(core, /pub mutes: Vec<Rule>,/, 'the overview carries the rules');
-  assert.match(rust('src/pwa/bridge.rs'), /pub const VERSION: u32 = 25;/);
+  assert.match(rust('src/pwa/bridge.rs'), /pub const VERSION: u32 = 27;/);
+});
+
+const planEntry = (kind, used, resetsAt = NOW + 3_600_000, extra = {}) => ({ kind, windows: [{ label: '5h', used, resetsAt }], credits: null, problem: null, ...extra });
+
+test('an agent warns once the plan of its kind passes the threshold, with the peak of the windows that have not reset', async () => {
+  const { DEFAULT_WARN, planUsed, planWarning, warnPercent, warningText } = await import('../js/handoff.js');
+  const claude = agent({ id: 3, kind: 'claude', state: 'working' });
+  const usage = [planEntry('claude', 86), planEntry('codex', 10)];
+  assert.deepEqual(planWarning(claude, usage, 80, NOW), { kind: 'claude', used: 86 });
+  assert.equal(warningText(planWarning(claude, usage, 80, NOW)), 'claude plan at 86%');
+  assert.equal(planWarning(claude, usage, 87, NOW), null, 'under the threshold there is no warning');
+  assert.deepEqual(planWarning(claude, [planEntry('claude', 80)], 80, NOW), { kind: 'claude', used: 80 }, 'the threshold itself warns');
+  assert.equal(planWarning(agent({ kind: 'codex' }), usage, 80, NOW), null, 'each agent follows its own kind');
+  assert.equal(planWarning(agent({ kind: 'terminal' }), [planEntry('terminal', 99)], 80, NOW), null, 'a terminal has no plan');
+  assert.equal(planWarning(agent({ kind: 'claude', state: 'exited' }), usage, 80, NOW), null, 'a stopped agent is not warned');
+  assert.equal(planWarning(claude, null, 80, NOW), null, 'no usage yet');
+  const both = { kind: 'claude', windows: [{ used: 40, resetsAt: NOW + 5 }, { used: 91, resetsAt: NOW + 5 }, { used: 99, resetsAt: NOW - 5 }] };
+  assert.equal(planUsed(both, NOW), 91, 'a window that already reset is stale');
+  assert.equal(planUsed({ kind: 'claude', windows: [] }, NOW), null);
+  assert.equal(planUsed(undefined, NOW), null);
+  assert.equal(warnPercent({ planWarn: 65 }), 65);
+  assert.equal(warnPercent({ planWarn: 0 }), DEFAULT_WARN);
+  assert.equal(warnPercent(null), DEFAULT_WARN, 'an older hub sends none');
+});
+
+test('the agents to continue in come with room first, the emptiest first, and those without usage data after', async () => {
+  const { handoffChoices } = await import('../js/handoff.js');
+  const claude = agent({ kind: 'claude' });
+  const kinds = ['claude', 'codex', 'kimi', 'qwen', 'terminal'];
+  const usage = [planEntry('claude', 90), planEntry('codex', 40), planEntry('kimi', 10)];
+  assert.deepEqual(handoffChoices(claude, kinds, usage, 80, NOW), [{ kind: 'kimi', used: 10 }, { kind: 'codex', used: 40 }, { kind: 'qwen', used: null }]);
+  assert.deepEqual(handoffChoices(claude, kinds, [planEntry('codex', 80), planEntry('kimi', 10)], 80, NOW).map((choice) => choice.kind), ['kimi', 'qwen'], 'a plan at the threshold has no room');
+  const expired = { kind: 'codex', windows: [], credits: null, problem: 'login expired' };
+  assert.deepEqual(handoffChoices(claude, kinds, [expired, planEntry('kimi', 10)], 80, NOW).map((choice) => choice.kind), ['kimi', 'qwen'], 'an expired login is not offered');
+  assert.deepEqual(handoffChoices(claude, kinds, [planEntry('kimi', 10)], 80, NOW).map((choice) => choice.kind), ['kimi', 'qwen'], 'a provider missing from the usage is signed out');
+  assert.deepEqual(handoffChoices(claude, kinds, null, 80, NOW).map((choice) => choice.kind), ['codex', 'kimi', 'qwen'], 'before the first usage nothing is known, so nothing is left out');
+  assert.deepEqual(handoffChoices(claude, kinds, [planEntry('codex', 99, NOW - 1)], 80, NOW), [{ kind: 'codex', used: null }, { kind: 'qwen', used: null }], 'a reset window tells nothing');
+  assert.deepEqual(handoffChoices(agent({ kind: 'terminal' }), kinds, usage, 80, NOW), [], 'a terminal cannot be continued');
+});
+
+test('the menu names the agent and its usage and sends the continue message of the protocol', async () => {
+  const { choiceText, continueMessage, continuedNotes, handoffSignature } = await import('../js/handoff.js');
+  assert.equal(choiceText({ kind: 'codex', used: 39.6 }), 'Continue in codex · 40% used');
+  assert.equal(choiceText({ kind: 'qwen', used: null }), 'Continue in qwen');
+  assert.deepEqual(continueMessage(agent({ id: 7 }), 'codex'), { type: 'continue', agent: 7, kind: 'codex' });
+  assert.deepEqual(continuedNotes(agent({ continuedIn: 9 })), ['Continued in #9']);
+  assert.deepEqual(continuedNotes(agent({ continuedFrom: 4 })), ['Continued from #4']);
+  assert.deepEqual(continuedNotes(agent({ continuedFrom: 0, continuedIn: 2 })), ['Continued in #2', 'Continued from #0']);
+  assert.deepEqual(continuedNotes(agent({})), []);
+  const claude = agent({ kind: 'claude', state: 'working' });
+  assert.notDeepEqual(handoffSignature(claude, [planEntry('claude', 86)], 80, NOW), handoffSignature(claude, [planEntry('claude', 10)], 80, NOW), 'a card is redrawn when the warning appears');
+});
+
+test('the warning and the way to continue are on the card, the row, the tab, the island and the menus', () => {
+  const source = (file) => readFileSync(join(REPO, 'desktop/ui/js', file), 'utf8');
+  assert.match(source('board.js'), /planFlag\(agent\),\n\s+continuedNotes\(agent\)\.length/, 'the card shows the warning and both ends of a handoff');
+  assert.match(source('board.js'), /agent\.continuedIn, agent\.continuedFrom, planSignature\(agent\)/, 'and is redrawn when they change');
+  assert.match(source('list.js'), /planFlag\(agent, true\)/);
+  assert.match(source('tabs.js'), /findAgent\(id\) \? planFlag\(findAgent\(id\), true\) : null,/);
+  assert.match(source('tabs.js'), /\.\.\.\(findAgent\(id\) \? handoffItems\(findAgent\(id\)\) : \[\]\)/, 'the tab menu offers it');
+  assert.match(source('sidebar.js'), /\.\.\.handoffItems\(agent\)/);
+  assert.match(source('mutemenu.js'), /\[\.\.\.agentMuteItems\(agent\), \.\.\.handoffItems\(agent\)\]/, 'the card and the row menus offer it');
+  assert.match(source('island.js'), /planChip\(warning, \{ short: true \}\)/, 'the island shows the warning');
+  assert.match(source('handoffmenu.js'), /export const canContinue = \(\) => !activeDevice\(\);/, 'another computer keeps its own usage');
+  assert.match(source('main.js'), /case 'usage':\n\s+state\.usage = message\.entries;\n\s+state\.usageAt = Date\.now\(\);\n\s+render\(\);/, 'a new usage redraws the warnings');
+  const settings = source('settings.js');
+  assert.match(settings, /save\(\{ plan_warn_percent: Number\(value\) \|\| DEFAULT_WARN \}\)/, 'the threshold is a setting');
+  assert.match(settings, /save\(\{ plan_auto_continue: on \}\)/, 'and so is the automatic handoff');
+});
+
+test('the core and the window rank the agents to continue in the same way', async () => {
+  const { USAGE_PROVIDERS, EXPIRED_LOGIN, DEFAULT_WARN } = await import('../js/handoff.js');
+  const usage = rust('src/usage.rs');
+  const providers = [...usage.match(/pub const PROVIDERS: \[AgentKind; \d+\] = \[([^\]]+)\]/)[1].matchAll(/AgentKind::(\w+)/g)].map((match) => match[1].toLowerCase());
+  assert.deepEqual([...USAGE_PROVIDERS].sort(), providers.sort(), 'the same providers have a usage to read');
+  assert.match(usage, new RegExp(`Problem::Expired => "${EXPIRED_LOGIN}"`));
+  assert.match(rust('src/config.rs'), new RegExp(`DEFAULT_PLAN_WARN_PERCENT: u8 = ${DEFAULT_WARN};`));
+  const core = rust('src/pwa/protocol.rs');
+  assert.match(core, /Continue \{\n\s+agent: AgentId,\n\s+#\[serde\(default\)\]\n\s+kind: Option<AgentKind>,/, 'the phone can ask for it too');
+  assert.match(core, /pub plan_warn: u8,/, 'the overview carries the threshold');
 });

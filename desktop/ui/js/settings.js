@@ -1,6 +1,7 @@
 import { ACCENT_DEFAULT, ACCENT_PRESETS, HUE_MAX, hexToRgb, hueOf, normalizeHex, rgbToHex, withHue } from './accent.js';
 import { $, floating, h, storage, svg } from './dom.js';
 import { confirm } from './dialogs.js';
+import { DEFAULT_WARN } from './handoff.js';
 import { alive, installKind, joinArgs, kindColor, label, soundFlip, soundOn, splitArgs, volumeChanges } from './format.js';
 import { LANGUAGES, language, setLanguage, t } from './i18n.js';
 import { ICON_BELL, ICON_BELL_OFF } from './icons.js';
@@ -564,6 +565,8 @@ function alertsSection() {
       t('Falling tone when an agent waits for you, rising when it finishes. Off plays no sound.'),
       h('div', { class: 'setting-controls' }, h('button', { class: 'link-button', type: 'button', onclick: playChimes }, t('Play')), toggle(config.notify_sound, (on) => save({ notify_sound: on }), t('Octo chime'))),
     ),
+    row(t('Warn when a plan is running out'), t('An agent shows a warning, with a way to continue its task in another agent, once its plan passes this percent.'), field(String(config.plan_warn_percent), '80', (value) => save({ plan_warn_percent: Number(value) || DEFAULT_WARN }), 'narrow')),
+    row(t('Continue by itself when a plan is full'), t('When the plan of a working agent reaches 100%, an agent of another plan takes over in the same folder. Once per agent.'), toggle(config.plan_auto_continue, (on) => save({ plan_auto_continue: on }), t('Continue by itself when a plan is full'))),
     row(t('Volume'), soundOn(config) ? t('How loud the chime plays. The volume of the system stays as it is.') : t('The sound is off. Moving this turns it back on.'), volumeControl()),
     h(
       'div',

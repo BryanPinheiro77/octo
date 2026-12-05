@@ -6,6 +6,7 @@ use std::thread;
 use crate::chat::{self, ChatPage};
 use crate::cli::DEFAULT_SIZE;
 use crate::client;
+use crate::handoff::{self, Handoff};
 use crate::launch;
 use crate::launch::LaunchMode;
 use crate::model::{AgentId, AgentKind, AgentRecord, AgentState, ModelChoice, NewAgent, validate_agent_name};
@@ -79,6 +80,10 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         PhoneMsg::Details { agent } => details(hub, agent, reply),
         PhoneMsg::Chat { agent, session, from } => chat(hub, agent, session, from, reply),
         PhoneMsg::Restart { agent } => restart(hub, agent, reply),
+        PhoneMsg::Continue { agent, kind } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-pwa-continue", move || continue_agent(&hub, agent, kind, &reply));
+        }
         PhoneMsg::CrossReview { agent, reviewer } => cross_review(hub, agent, &reviewer, reply),
         PhoneMsg::Tests { agent } => tests(hub, agent, reply),
         PhoneMsg::Skills { kind, cwd } => list_skills(kind, &cwd, reply),
@@ -364,6 +369,81 @@ fn restart(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {
     }
     notice(reply, Tone::Info, format!("restarting {}…", record.name));
     relaunch(hub, vec![record], reply);
+}
+
+pub(crate) struct Continuation {
+    pub draft: NewAgent,
+    pub bypass: bool,
+}
+
+pub(crate) fn continuation(hub: &Hub, record: &AgentRecord, kind: AgentKind) -> Continuation {
+    let (branch, files) = match &record.worktree {
+        Some(worktree) => (Some(worktree.branch.clone()), worktree::files(worktree).unwrap_or_default()),
+        None => match worktree::folder(&record.cwd) {
+            Ok(folder) => (Some(folder.branch.clone()), worktree::pending(&folder).unwrap_or_default()),
+            Err(_) => (None, Vec::new()),
+        },
+    };
+    let screen = preview(hub.store(), record.id, handoff::SCREEN_LINES)
+        .map(|preview| {
+            let lines: Vec<String> =
+                preview.lines.iter().map(|runs| runs.iter().map(|run| run.0.as_str()).collect()).collect();
+            lines.join("\n")
+        })
+        .unwrap_or_default();
+    let task = handoff::brief(&Handoff {
+        from_id: record.id,
+        from_name: &record.name,
+        from_kind: record.kind,
+        task: &record.task,
+        branch: branch.as_deref(),
+        files: &files,
+        screen: &screen,
+    });
+    let name = default_agent_name(kind, &task, |name| hub.name_taken(&record.session, name));
+    Continuation {
+        draft: NewAgent { session: record.session.clone(), name, kind, cwd: record.cwd.clone(), task },
+        bypass: record.bypass,
+    }
+}
+
+pub(crate) fn continue_agent(hub: &Arc<Hub>, agent: AgentId, kind: Option<AgentKind>, reply: &Sender<Event>) {
+    let Some(record) = hub.record(agent) else { return };
+    if !record.kind.is_ai() {
+        return notice(reply, Tone::Error, format!("{} is not an AI agent", record.name));
+    }
+    let kind = match kind {
+        Some(kind) if kind.is_ai() && kind != record.kind && hub.kinds().contains(&kind) => kind,
+        Some(kind) => return notice(reply, Tone::Error, format!("{} cannot take over {}", kind.label(), record.name)),
+        None => match hub.handoff_choices(record.kind).first() {
+            Some(choice) => choice.kind,
+            None => return notice(reply, Tone::Error, "no other agent has room in its plan"),
+        },
+    };
+    notice(reply, Tone::Info, format!("continuing {} in {}…", record.name, kind.label()));
+    let Continuation { draft, bypass } = continuation(hub, &record, kind);
+    let name = draft.name.clone();
+    match hub.launcher().create_continuing(draft, DEFAULT_SIZE, bypass && kind.is_ai(), false, agent) {
+        Ok(started) => {
+            mark_continued(hub.store(), agent, started.id);
+            notice(
+                reply,
+                Tone::Success,
+                format!("{} {name} continues {} in the same folder", kind.label(), record.name),
+            );
+        }
+        Err(err) => {
+            notice(reply, Tone::Error, format!("could not continue {} in {}: {err}", record.name, kind.label()))
+        }
+    }
+    hub.nudge();
+}
+
+pub fn mark_continued(store: &Store, from: AgentId, to: AgentId) {
+    if let Ok(mut record) = store.load_agent(from) {
+        record.continued_in = Some(to);
+        let _ = store.save_agent(&record);
+    }
 }
 
 fn relaunch(hub: &Arc<Hub>, records: Vec<AgentRecord>, reply: &Sender<Event>) {

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::{self, Connection};
 use crate::config::Config;
+use crate::handoff::{self, Choice};
 use crate::launch::{self, Launcher};
 use crate::model::{
     AgentId, AgentKind, AgentRecord, AgentState, ExitInfo, RuntimeInfo, Session, StatusReport, UiState, Worktree,
@@ -160,6 +161,8 @@ impl Tracked {
             model: live.and_then(|status| self.running_model(status)),
             race: self.record.race,
             queue: self.queue.items().to_vec(),
+            continued_from: self.record.continued_from,
+            continued_in: self.record.continued_in,
         }
     }
 
@@ -258,6 +261,7 @@ struct Inner {
     scan_at: Option<Instant>,
     scan_busy: bool,
     relaunching: HashSet<AgentId>,
+    continuing: HashSet<AgentId>,
     drained: BTreeMap<AgentId, u64>,
     watching: bool,
     holding: bool,
@@ -609,6 +613,20 @@ impl Hub {
         self.inner().agents.get(&id).map(Tracked::state)
     }
 
+    pub fn plan_warn(&self) -> u8 {
+        self.launcher().config().plan_warn_percent
+    }
+
+    pub fn handoff_choices(&self, from: AgentKind) -> Vec<Choice> {
+        let kinds = self.kinds();
+        let threshold = self.plan_warn();
+        handoff::choices(from, &kinds, &self.inner().limits, threshold, now_ms())
+    }
+
+    pub fn claim_continuation(&self, id: AgentId) -> bool {
+        self.inner().continuing.insert(id)
+    }
+
     pub fn try_relaunch(self: &Arc<Self>, id: AgentId) -> Option<Relaunch> {
         self.inner().relaunching.insert(id).then(|| Relaunch { hub: Arc::clone(self), id })
     }
@@ -723,6 +741,7 @@ impl Hub {
             self.drain_queues();
             self.inner().holding = false;
             self.refresh_usage();
+            self.continue_exhausted();
             self.refresh_scan();
             let inner = self.inner();
             let _ = self
@@ -777,6 +796,46 @@ impl Hub {
         }
     }
 
+    fn continue_exhausted(self: &Arc<Self>) {
+        if !self.launcher().config().plan_auto_continue || !self.drains_queues() {
+            return;
+        }
+        let now = now_ms();
+        let exhausted: Vec<(AgentId, AgentKind)> = {
+            let inner = self.inner();
+            inner
+                .agents
+                .values()
+                .filter(|tracked| {
+                    !inner.continuing.contains(&tracked.record.id)
+                        && handoff::exhausted(
+                            &tracked.record,
+                            tracked.state(),
+                            inner.limits.get(&tracked.record.kind),
+                            now,
+                        )
+                })
+                .map(|tracked| (tracked.record.id, tracked.record.kind))
+                .collect()
+        };
+        for (id, kind) in exhausted {
+            if self.handoff_choices(kind).is_empty() || !self.claim_continuation(id) {
+                continue;
+            }
+            let hub = Arc::clone(self);
+            crate::pwa::actions::spawn("orkai-pwa-handoff", move || {
+                let (tx, heard) = std::sync::mpsc::channel();
+                crate::pwa::actions::continue_agent(&hub, id, None, &tx);
+                drop(tx);
+                for event in heard {
+                    if let Event::Reply(message) = event {
+                        hub.broadcast(&message);
+                    }
+                }
+            });
+        }
+    }
+
     fn follow(&self, rescanned: bool) {
         let changed = {
             let mut follower = lock(&self.follower);
@@ -826,6 +885,7 @@ impl Hub {
             let ids: HashSet<AgentId> = records.iter().map(|record| record.id).collect();
             inner.agents.retain(|id, _| ids.contains(id));
             inner.drained.retain(|id, _| ids.contains(id));
+            inner.continuing.retain(|id| ids.contains(id));
             for record in records {
                 let id = record.id;
                 let fresh = now.saturating_sub(record.created_at_ms) < FRESH_RECORD_MS;
@@ -973,6 +1033,7 @@ impl Hub {
             worktree: ui.worktree,
             kinds: self.kinds(),
             mutes: self.mutes().active(now_ms()),
+            plan_warn: self.plan_warn(),
         }
     }
 
@@ -1190,6 +1251,8 @@ mod tests {
             race: None,
             model: None,
             effort: None,
+            continued_from: None,
+            continued_in: None,
         };
         let status = StatusReport {
             state: AgentState::Working,
@@ -3832,6 +3895,113 @@ mod tests {
         })
         .unwrap();
         assert!(hub.mutes().rules().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn config_without_agents() -> Config {
+        let commands = ["claude", "codex", "kilo", "opencode", "agy", "grok", "qwen", "kimi", "pi", "cursor"];
+        let fields: Vec<String> =
+            commands.iter().map(|name| format!(r#""{name}_command":"orkai-no-such-program""#)).collect();
+        serde_json::from_str(&format!("{{{},\"plan_auto_continue\":true}}", fields.join(","))).unwrap()
+    }
+
+    fn full_plan() -> Usage {
+        let mut usage = Usage::default();
+        let window = Window { used_percent: 100.0, resets_at_ms: Some(now_ms() + 3_600_000) };
+        usage.apply(Ok(Limits { session: Some(window), ..Limits::default() }), now_ms());
+        usage
+    }
+
+    #[test]
+    fn a_continuation_is_claimed_once_per_agent_and_forgotten_with_the_agent() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-claim-{}-{}", std::process::id(), now_ms()));
+        let (store, record) = record_of(&dir, 1, 1);
+        let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::new(launcher, "host".into());
+        assert!(hub.claim_continuation(record.id));
+        assert!(!hub.claim_continuation(record.id), "the second claim for the same agent is refused");
+        assert!(hub.claim_continuation(record.id + 1));
+        store.remove_agent(record.id).unwrap();
+        hub.rescan();
+        assert!(hub.claim_continuation(record.id), "a number that is free again is a new agent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_exhausted_agent_is_only_continued_automatically_when_the_setting_is_on_and_another_agent_has_room() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-auto-{}-{}", std::process::id(), now_ms()));
+        let (store, record) = record_of(&dir, 1, 1);
+        let launcher =
+            Launcher::new(store.clone(), config_without_agents(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::new(launcher, "host".into());
+        let id = record.id;
+        hub.inner()
+            .agents
+            .insert(id, tracked_agent(record, Link::Pending, Some(report_of_a_run(1, AgentState::Working))));
+        hub.inner().limits.insert(AgentKind::Claude, full_plan());
+        hub.continue_exhausted();
+        assert!(!hub.inner().continuing.contains(&id), "nobody else is installed, so nothing is started or claimed");
+        assert!(hub.handoff_choices(AgentKind::Claude).is_empty());
+
+        let off = Launcher::new(store, Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        hub.reconfigure(off.config().clone()).unwrap();
+        hub.continue_exhausted();
+        assert!(!hub.inner().continuing.contains(&id), "the setting is off by default");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_continuation_starts_in_the_folder_of_the_agent_with_its_task_and_session() {
+        use crate::pwa::actions::continuation;
+        let dir = std::env::temp_dir().join(format!("orkai-hub-same-{}-{}", std::process::id(), now_ms()));
+        let (store, mut record) = record_of(&dir, 1, 1);
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        record.cwd = tree.clone();
+        record.bypass = true;
+        record.worktree = Some(Worktree {
+            repo: dir.clone(),
+            path: tree.clone(),
+            branch: "orkai/agent".into(),
+            base: "HEAD".into(),
+            source: dir.clone(),
+        });
+        store.save_agent(&record).unwrap();
+        let launcher = Launcher::new(store, Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::new(launcher, "host".into());
+        let next = continuation(&hub, &record, AgentKind::Codex);
+        assert_eq!(next.draft.cwd, tree, "the same worktree, not a new one");
+        assert_eq!(next.draft.session, record.session);
+        assert_eq!(next.draft.kind, AgentKind::Codex);
+        assert!(next.draft.task.contains("fix the login") && next.draft.task.contains("(#1)"), "{}", next.draft.task);
+        assert!(next.draft.task.contains("- Branch: orkai/agent"));
+        assert!(next.bypass, "it keeps the permission mode");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn both_agents_show_where_the_work_went_and_where_it_came_from() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-link-{}-{}", std::process::id(), now_ms()));
+        let (store, old) = record_of(&dir, 1, 1);
+        let mut next = store
+            .create_agent(crate::model::NewAgent {
+                session: "default".into(),
+                name: "next".into(),
+                kind: AgentKind::Codex,
+                cwd: dir.clone(),
+                task: String::new(),
+            })
+            .unwrap();
+        next.continued_from = Some(old.id);
+        store.save_agent(&next).unwrap();
+        crate::pwa::actions::mark_continued(&store, old.id, next.id);
+        let launcher = Launcher::new(store, Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::new(launcher, "host".into());
+        hub.rescan();
+        let views = hub.agent_views();
+        let of = |id: AgentId| views.iter().find(|view| view.id == id).unwrap();
+        assert_eq!((of(old.id).continued_in, of(old.id).continued_from), (Some(next.id), None));
+        assert_eq!((of(next.id).continued_from, of(next.id).continued_in), (Some(old.id), None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1327,6 +1327,21 @@ impl Launcher {
         self.launch_new(record, size, isolate)
     }
 
+    pub fn create_continuing(
+        &self,
+        draft: NewAgent,
+        size: TermSize,
+        bypass: bool,
+        remote_control: bool,
+        from: AgentId,
+    ) -> io::Result<AgentRecord> {
+        let mut record = self.store.create_agent(draft)?;
+        record.bypass = bypass;
+        record.remote_control = remote_control;
+        record.continued_from = Some(from);
+        self.launch_new(record, size, false)
+    }
+
     pub fn create_in_race(
         &self,
         draft: NewAgent,
@@ -1499,6 +1514,8 @@ mod tests {
             race: None,
             model: None,
             effort: None,
+            continued_from: None,
+            continued_in: None,
         }
     }
 
