@@ -8,7 +8,7 @@ import { renameSession, runCommand } from './commands.js';
 import { activeDevice, agentToReopen, switchDevice } from './device.js';
 import { currentDevice, linkStopped, renderLinkProblem, watchDevices } from './devices.js';
 import { confirm, showCompare, showDiff, showTests } from './dialogs.js';
-import { focusFilterBar, initFilterBar } from './filterbar.js';
+import { focusFilterBar, initFilterBar, renderFilterBar } from './filterbar.js';
 import { showFolderMade, showFolderSearch, showFolders } from './folders.js';
 import { $, svg } from './dom.js';
 import { initAgentDrag } from './drag.js';
@@ -373,6 +373,7 @@ function onMessage(message) {
       state.usageAt = Date.now();
       if (currentFilter().usage.length) render();
       else renderSidebar(onSelect, openAgent);
+      if (state.active === null) renderFilterBar();
       renderStatusBar();
       break;
     case 'orchestrator':

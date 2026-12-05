@@ -576,6 +576,40 @@ test('the filters only Octo has are parsed, formatted and matched', async () => 
   assert.deepEqual(facetCounts(list, parseFilter(''), []).usage, {});
 });
 
+test('usage:80 is read as usage:>80%, and a race counts every session and needs a worktree', async () => {
+  const { facetCounts, filterAgents, formatFilter, moreCount, parseFilter } = await import('../js/filter.js');
+  assert.deepEqual(parseFilter('usage:80').usage, ['>80%']);
+  assert.deepEqual(parseFilter('usage:80% usage:>80').usage, ['>80%']);
+  assert.equal(formatFilter(parseFilter('usage:80')), 'usage:>80%');
+  assert.deepEqual(parseFilter('usage:101 usage:<3').words, ['usage:101', 'usage:<3']);
+  const here = [agent({ id: 1, session: 'a', branch: 'x', race: 5 }), agent({ id: 2, session: 'a', race: 6, branch: 'y' })];
+  const other = [agent({ id: 3, session: 'b', branch: 'z', race: 5 }), agent({ id: 4, session: 'b', race: 6 })];
+  const everyone = [...here, ...other];
+  const race = parseFilter('race:open');
+  assert.deepEqual(filterAgents(here, race).map((a) => a.id), [], 'alone in the session it is not a race');
+  assert.deepEqual(filterAgents(here, race, [], everyone).map((a) => a.id), [1], 'a racer in another session keeps it open, and one without a worktree does not');
+  assert.deepEqual(facetCounts(here, parseFilter(''), [], everyone).race, { open: 1 });
+  const menu = parseFilter('is:waiting has:diff project:octo agent:codex tests:fail usage:80 race:open free');
+  assert.equal(moreCount(menu), 6, 'the state chips and free words are not inside the Filters menu');
+  assert.equal(moreCount(parseFilter('is:done game')), 0);
+});
+
+test('each view keeps its own empty-state node and the filter bar counts once per render', async () => {
+  const filterbar = readFileSync(join(REPO, 'desktop/ui/js/filterbar.js'), 'utf8');
+  assert.match(filterbar, /export function noMatches\(view\)/);
+  assert.equal((filterbar.match(/facetCounts\(/g) || []).length, 2, 'one count for the menu and one for the bar');
+  for (const view of ['board', 'list', 'grid']) {
+    assert.match(readFileSync(join(REPO, `desktop/ui/js/${view}.js`), 'utf8'), new RegExp(`noMatches\\('${view}'\\)`), view);
+  }
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  assert.match(main, /case 'usage':[\s\S]*?if \(state\.active === null\) renderFilterBar\(\);/, 'the Plan chip appears when the numbers arrive');
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.match(css, /\.filterbar \{[^}]*flex-wrap: nowrap/, 'the bar is one line');
+  assert.match(css, /\.filter-chips \{[^}]*flex-wrap: nowrap[^}]*overflow-x: auto/, 'the chips scroll instead of wrapping');
+  const { PT } = await import('../js/i18n.js');
+  assert.ok(Object.hasOwn(PT, 'Filters'));
+});
+
 test('the empty state shows only when a filter hides every agent of a session that has some', async () => {
   const { emptyFilter, parseFilter, showsNoMatch } = await import('../js/filter.js');
   assert.ok(showsNoMatch(parseFilter('is:done'), 3, 0));

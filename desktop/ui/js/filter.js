@@ -6,6 +6,7 @@ export const HAS_WORDS = ['worktree', 'diff'];
 export const TESTS_WORDS = ['fail'];
 export const RACE_WORDS = ['open'];
 export const USAGE_DEFAULT = 80;
+export const MENU_FACETS = FACETS.filter((key) => key !== 'is');
 
 const STATE_ALIASES = { needs: 'waiting' };
 
@@ -17,10 +18,12 @@ export function isFiltered(filter) {
   return filter.words.length > 0 || FACETS.some((key) => filter[key].length > 0);
 }
 
+export const moreCount = (filter) => MENU_FACETS.reduce((total, key) => total + filter[key].length, 0);
+
 export const usageValue = (threshold) => `>${threshold}%`;
 
 function usageThreshold(raw) {
-  const found = /^>(\d{1,3})%?$/.exec(raw);
+  const found = /^>?(\d{1,3})%?$/.exec(raw);
   return found && Number(found[1]) <= 100 ? usageValue(Number(found[1])) : null;
 }
 
@@ -71,9 +74,9 @@ const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 const projectOf = (agent) => agent.project || '';
 const NO_CONTEXT = { racing: new Set(), usage: new Map() };
 
-export function filterContext(agents, usage = []) {
+export function filterContext(agents, usage = [], everyone = agents) {
   const racers = new Map();
-  for (const agent of agents) if (agent.race) racers.set(agent.race, (racers.get(agent.race) || 0) + 1);
+  for (const agent of everyone) if (agent.race && agent.branch) racers.set(agent.race, (racers.get(agent.race) || 0) + 1);
   const peak = new Map();
   for (const entry of usage || []) {
     const used = (entry.windows || []).map((window) => window.used).filter(Number.isFinite);
@@ -84,7 +87,7 @@ export function filterContext(agents, usage = []) {
 
 const thresholdOf = (value) => Number(value.slice(1, -1));
 const hasDiff = (agent) => Boolean(agent.changes && agent.changes.files > 0);
-const racesOpen = (agent, context) => Boolean(agent.race) && context.racing.has(agent.race);
+const racesOpen = (agent, context) => Boolean(agent.race && agent.branch) && context.racing.has(agent.race);
 const overThreshold = (agent, context, threshold) => (context.usage.get(agent.kind) ?? -1) > threshold;
 
 const MATCHERS = {
@@ -126,9 +129,9 @@ export function matchesFilter(agent, filter, context = NO_CONTEXT) {
   return wordsMatch(agent, filter.words) && FACETS.every((key) => facetMatch(agent, filter, key, context));
 }
 
-export function filterAgents(agents, filter, usage = []) {
+export function filterAgents(agents, filter, usage = [], everyone = agents) {
   if (!isFiltered(filter)) return agents;
-  const context = filterContext(agents, usage);
+  const context = filterContext(agents, usage, everyone);
   return agents.filter((agent) => matchesFilter(agent, filter, context));
 }
 
@@ -139,9 +142,9 @@ export function facetOptions(agents) {
   return { agent: [...options.agent], project: [...options.project], device: [...options.device] };
 }
 
-export function facetCounts(agents, filter, usage = []) {
+export function facetCounts(agents, filter, usage = [], everyone = agents) {
   const counts = Object.fromEntries(FACETS.map((key) => [key, {}]));
-  const context = filterContext(agents, usage);
+  const context = filterContext(agents, usage, everyone);
   for (const agent of agents) {
     const failing = FACETS.filter((key) => !facetMatch(agent, filter, key, context));
     if (!wordsMatch(agent, filter.words)) failing.push('words');

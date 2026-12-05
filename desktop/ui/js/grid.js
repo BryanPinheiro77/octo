@@ -160,7 +160,7 @@ export function renderGrid(handlers) {
     else showScreen(node, agent);
     return node;
   });
-  place(grid, nodes.length ? nodes : [inSession().length ? noMatches() : newAgentTile()]);
+  place(grid, nodes.length ? nodes : [inSession().length ? noMatches('grid') : newAgentTile()]);
   if (focused && live.agent !== null) live.terminal.focus();
   const current = list.find((agent) => agent.id === live.agent);
   if (current && alive(current) && !current.starting && live.terminal.stale(current.id)) {

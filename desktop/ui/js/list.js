@@ -96,7 +96,7 @@ export function renderList(handlers) {
       index += 1;
     }
   }
-  place($('list-body'), !nodes.length && inSession().length ? [noMatches()] : nodes);
+  place($('list-body'), !nodes.length && inSession().length ? [noMatches('list')] : nodes);
   const ids = new Set(shown.flatMap((group) => group.agents.map((agent) => agent.id)));
   for (const id of rows.keys()) if (!ids.has(id)) rows.delete(id);
   const projects = new Set(shown.map((group) => group.project));

@@ -1,16 +1,17 @@
 import { $, h, svg } from './dom.js';
+import { closeMenu, menuShown, openMenu } from './dialogs.js';
 import { COLUMNS, SORTS, kindColor, label } from './format.js';
-import { STATE_WORDS, USAGE_DEFAULT, emptyFilter, facetCounts, facetOptions, formatFilter, isFiltered, parseFilter, toggleFacet, usageValue } from './filter.js';
+import { STATE_WORDS, USAGE_DEFAULT, emptyFilter, facetCounts, facetOptions, formatFilter, isFiltered, moreCount, parseFilter, toggleFacet, usageValue } from './filter.js';
 import { t } from './i18n.js';
-import { ICON_SEARCH } from './icons.js';
-import { currentFilter, currentSort, inSession, setFilter, setSort, state } from './state.js';
+import { ICON_CHEVRON_DOWN, ICON_SEARCH } from './icons.js';
+import { agents, currentFilter, currentSort, inSession, setFilter, setSort, state } from './state.js';
 
 const TYPING_DELAY_MS = 150;
 
 let change = () => {};
 let typing = null;
 let shownSession = null;
-let noMatch = null;
+const noMatch = new Map();
 
 const sortTitles = {
   manual: t('Manual'),
@@ -28,43 +29,71 @@ function apply(filter) {
   change();
 }
 
-function chip(key, value, text, count, filter, swatch) {
-  const pressed = filter[key].includes(value);
+function chip(entry, filter) {
+  const { key, value, text, count, swatch } = entry;
   return h(
     'button',
-    { class: 'filter-chip', type: 'button', 'aria-pressed': String(pressed), onclick: () => apply(toggleFacet(currentFilter(), key, value)) },
+    { class: 'filter-chip', type: 'button', 'aria-pressed': String(filter[key].includes(value)), onclick: () => apply(toggleFacet(currentFilter(), key, value)) },
     swatch ? h('span', { class: 'swatch', style: `background:${swatch}` }) : null,
     h('span', null, text),
     h('span', { class: `filter-chip-count${key === 'is' && value === 'waiting' ? ' t-yellow' : ''}` }, String(count)),
   );
 }
 
-function octoChips(filter, found) {
-  const shown = (key, value) => found(key, value) > 0 || filter[key].includes(value);
-  const usages = [usageValue(USAGE_DEFAULT), ...filter.usage].filter((value, at, all) => all.indexOf(value) === at);
-  return [
-    ['has', 'diff', t('Changes')],
-    ['tests', 'fail', t('Tests failing')],
-    ...usages.map((value) => ['usage', value, t('Plan {threshold}', { threshold: `> ${value.slice(1)}` })]),
-    ['race', 'open', t('Race open')],
-  ]
-    .filter(([key, value]) => shown(key, value))
-    .map(([key, value, text]) => chip(key, value, text, found(key, value), filter));
-}
-
-function groups(list, filter) {
-  const counts = facetCounts(list, filter, state.usage || []);
-  const options = facetOptions(list);
+function entries(list, filter, counts, options) {
   const colors = new Map(list.map((agent) => [agent.project, agent.color]));
   const found = (key, value) => counts[key][value] || 0;
   const withSelected = (key) => [...options[key], ...filter[key].filter((value) => !options[key].includes(value))];
+  const usages = [usageValue(USAGE_DEFAULT), ...filter.usage].filter((value, at, all) => all.indexOf(value) === at);
+  const entry = (key, value, text, swatch) => ({ key, value, text, swatch, count: found(key, value) });
   return [
-    Object.keys(STATE_WORDS).map((word) => chip('is', word, stateTitles[STATE_WORDS[word]], found('is', word), filter)),
-    withSelected('agent').map((kind) => chip('agent', kind, label(kind), found('agent', kind), filter, kindColor(kind))),
-    withSelected('project').map((project) => chip('project', project, project, found('project', project), filter, colors.get(project))),
-    withSelected('device').map((device) => chip('device', device, device, found('device', device), filter)),
-    [chip('has', 'worktree', t('Worktree'), found('has', 'worktree'), filter), ...octoChips(filter, found)],
-  ].filter((chips) => chips.length > 0);
+    ...withSelected('agent').map((kind) => entry('agent', kind, label(kind), kindColor(kind))),
+    ...withSelected('project').map((project) => entry('project', project, project, colors.get(project))),
+    ...withSelected('device').map((device) => entry('device', device, device)),
+    entry('has', 'worktree', t('Worktree')),
+    entry('has', 'diff', t('Changes')),
+    entry('tests', 'fail', t('Tests failing')),
+    ...usages.map((value) => entry('usage', value, t('Plan {threshold}', { threshold: `> ${value.slice(1)}` }))),
+    entry('race', 'open', t('Race open')),
+  ].filter(({ key, value, count }) => count > 0 || filter[key].includes(value));
+}
+
+function stateEntries(counts) {
+  return Object.keys(STATE_WORDS).map((word) => ({ key: 'is', value: word, text: stateTitles[STATE_WORDS[word]], count: counts.is[word] || 0 }));
+}
+
+function menuItem(entry, filter, reopen) {
+  const active = filter[entry.key].includes(entry.value);
+  return h(
+    'button',
+    {
+      class: `menu-item${active ? ' active' : ''}`,
+      type: 'button',
+      role: 'menuitemcheckbox',
+      'aria-checked': String(active),
+      onclick: (event) => {
+        event.stopPropagation();
+        apply(toggleFacet(currentFilter(), entry.key, entry.value));
+        reopen();
+      },
+    },
+    entry.swatch ? h('span', { class: 'swatch', style: `background:${entry.swatch}` }) : null,
+    h('span', null, entry.text),
+    h('span', { class: 'check' }, active ? '✓' : String(entry.count)),
+  );
+}
+
+function openFilters() {
+  const list = inSession();
+  const filter = currentFilter();
+  const items = [];
+  for (const entry of entries(list, filter, facetCounts(list, filter, state.usage || [], agents()), facetOptions(list))) {
+    if (items.length && items[items.length - 1].dataset.key !== entry.key) items.push(h('div', { class: 'menu-sep', role: 'separator' }));
+    const item = menuItem(entry, filter, openFilters);
+    item.dataset.key = entry.key;
+    items.push(item);
+  }
+  openMenu($('filter-more'), items, false);
 }
 
 export function renderFilterBar() {
@@ -81,11 +110,19 @@ export function renderFilterBar() {
   shownSession = state.session;
   $('filter-clear').hidden = !isFiltered(filter);
   $('sort-by').value = currentSort();
+  const applied = moreCount(filter);
+  const more = $('filter-more');
+  more.classList.toggle('active', applied > 0);
+  $('filter-more-count').textContent = applied ? String(applied) : '';
+  const counts = facetCounts(list, filter, state.usage || [], agents());
+  const options = facetOptions(list);
   const chips = $('filter-chips');
-  const signature = JSON.stringify([formatFilter(filter), facetCounts(list, filter, state.usage || []), facetOptions(list)]);
+  const signature = JSON.stringify([formatFilter(filter), counts, options]);
   if (chips.dataset.signature === signature) return;
   chips.dataset.signature = signature;
-  chips.replaceChildren(...groups(list, filter).map((members) => h('div', { class: 'filter-group', role: 'group' }, members)));
+  const picked = entries(list, filter, counts, options).filter(({ key, value }) => filter[key].includes(value));
+  more.hidden = entries(list, filter, counts, options).length === 0;
+  chips.replaceChildren(...[stateEntries(counts), picked].filter((group) => group.length).map((group) => h('div', { class: 'filter-group', role: 'group' }, group.map((entry) => chip(entry, filter)))));
 }
 
 export function focusFilterBar() {
@@ -96,14 +133,19 @@ export function focusFilterBar() {
   return true;
 }
 
-export function noMatches() {
-  noMatch = noMatch || h(
-    'div',
-    { class: 'empty filter-empty' },
-    h('span', { class: 'empty-title' }, t('No agents match these filters')),
-    h('button', { class: 'button', type: 'button', onclick: () => apply(emptyFilter()) }, t('Clear')),
-  );
-  return noMatch;
+export function noMatches(view) {
+  if (!noMatch.has(view)) {
+    noMatch.set(
+      view,
+      h(
+        'div',
+        { class: 'empty filter-empty' },
+        h('span', { class: 'empty-title' }, t('No agents match these filters')),
+        h('button', { class: 'button', type: 'button', onclick: () => apply(emptyFilter()) }, t('Clear')),
+      ),
+    );
+  }
+  return noMatch.get(view);
 }
 
 export function initFilterBar(onChange) {
@@ -122,6 +164,13 @@ export function initFilterBar(onChange) {
     event.stopPropagation();
     if (input.value) apply(emptyFilter());
     else input.blur();
+  });
+  const more = $('filter-more');
+  more.replaceChildren(h('span', null, t('Filters')), h('span', { id: 'filter-more-count', class: 'filter-chip-count' }), svg(ICON_CHEVRON_DOWN));
+  more.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (menuShown()) closeMenu();
+    else openFilters();
   });
   $('filter-clear').addEventListener('click', () => apply(emptyFilter()));
   const sort = $('sort-by');

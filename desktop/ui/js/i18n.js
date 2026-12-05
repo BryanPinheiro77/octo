@@ -153,6 +153,7 @@ export const PT = {
   'Filter agents': 'Filtrar agentes',
   'Filter agents · is:waiting agent:codex': 'Filtrar agentes · is:waiting agent:codex',
   'Clear filters': 'Limpar filtros',
+  Filters: 'Filtros',
   Sort: 'Ordenar',
   'Sort agents': 'Ordenar agentes',
   Manual: 'Manual',

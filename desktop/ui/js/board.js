@@ -222,7 +222,7 @@ export function renderBoard(handlers) {
     const unmatched = inSession().length > 0;
     const signature = unmatched ? 'no-match' : `empty:${state.session}:${usesKai()}`;
     if (board.dataset.signature !== signature) {
-      board.replaceChildren(unmatched ? noMatches() : empty(state.session));
+      board.replaceChildren(unmatched ? noMatches('board') : empty(state.session));
       board.dataset.signature = signature;
     }
     cards.clear();
