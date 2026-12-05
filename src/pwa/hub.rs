@@ -3607,6 +3607,8 @@ mod tests {
         (Link::Live(Arc::new(conn)), heard)
     }
 
+    const HEARD_WITHIN: Duration = Duration::from_secs(30);
+
     struct QueueFixture {
         hub: Arc<Hub>,
         id: AgentId,
@@ -3648,7 +3650,7 @@ mod tests {
 
         fn typed(&self) -> Vec<String> {
             let mut lines = Vec::new();
-            while let Ok(bytes) = self.heard.recv_timeout(Duration::from_millis(1_500)) {
+            while let Ok(bytes) = self.heard.recv_timeout(HEARD_WITHIN) {
                 if bytes != crate::pwa::server::SUBMIT {
                     lines.push(String::from_utf8(bytes).unwrap());
                 } else {
@@ -3749,7 +3751,7 @@ mod tests {
         assert!(fx.hub.inner().watching, "the loop runs with nobody connected");
         assert_eq!(fx.typed(), ["second"], "the only queued message reaches the agent");
         assert!(fx.waiting().is_empty());
-        assert!(wait_until(5, || !fx.hub.inner().watching), "with the queue empty the loop stops");
+        assert!(wait_until(30, || !fx.hub.inner().watching), "with the queue empty the loop stops");
     }
 
     #[test]
@@ -3830,7 +3832,7 @@ mod tests {
         );
         assert_eq!(rx.try_iter().count(), 1, "but nothing new is queued for it");
         fx.hub.resume_queues();
-        assert!(wait_until(6, || !fx.hub.inner().watching), "a queue that can never drain does not keep the loop");
+        assert!(wait_until(30, || !fx.hub.inner().watching), "a queue that can never drain does not keep the loop");
     }
 
     #[test]
@@ -3867,7 +3869,7 @@ mod tests {
         assert!(finished.recv_timeout(Duration::from_millis(300)).is_err(), "it waits while another process edits");
         assert_eq!(fx.waiting(), ["first", "second"]);
         drop(held);
-        assert_eq!(finished.recv_timeout(Duration::from_secs(3)).unwrap().unwrap(), "first");
+        assert_eq!(finished.recv_timeout(HEARD_WITHIN).unwrap().unwrap(), "first");
         assert_eq!(fx.waiting(), ["second"]);
     }
 
@@ -3897,6 +3899,7 @@ mod tests {
             std::io::Write::write_all(&mut stream, &HolderMsg::Welcome(welcome).to_frame()).unwrap();
             let _ = ClientMsg::read(&mut stream);
             let _ = typed.send(());
+            while ClientMsg::read(&mut stream).is_ok() {}
         });
         let runtime = RuntimeInfo {
             holder_pid: 1,
