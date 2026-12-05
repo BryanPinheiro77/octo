@@ -4,7 +4,7 @@ use std::sync::mpsc::Sender;
 use serde::{Deserialize, Serialize};
 
 use crate::holder::detect::DONE_GRACE_MS;
-use crate::model::AgentId;
+use crate::model::{AgentId, AgentState};
 use crate::orchestrator::Sight;
 use crate::orchestrator::runner::type_message;
 use crate::pwa::actions::{notice, spawn};
@@ -18,6 +18,7 @@ pub const SETTLE_MS: u64 = DONE_GRACE_MS;
 const NOT_QUEUEABLE: &str = "only running AI agents take queued messages";
 const EMPTY: &str = "write the message first";
 const GONE: &str = "that message is no longer queued";
+const RETRY: &str = "not now";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -102,9 +103,14 @@ impl Queue {
     }
 }
 
-pub fn due(sight: Sight, now: u64, drained: Option<u64>, queued: bool) -> Option<u64> {
+pub fn due(sight: Sight, now: u64, drained: Option<u64>, queued: bool, input_at: u64) -> Option<u64> {
     match sight {
-        Sight::Ended(since) if queued && drained != Some(since) && now.saturating_sub(since) >= SETTLE_MS => {
+        Sight::Ended(since)
+            if queued
+                && drained != Some(since)
+                && now.saturating_sub(since) >= SETTLE_MS
+                && now.saturating_sub(input_at) >= SETTLE_MS =>
+        {
             Some(since)
         }
         _ => None,
@@ -117,33 +123,50 @@ fn running_ai(hub: &Hub, agent: AgentId) -> Result<AgentView, String> {
         .ok_or_else(|| NOT_QUEUEABLE.to_string())
 }
 
-fn typed(hub: &Hub, agent: AgentId, text: &str) -> Result<(), String> {
-    let view = running_ai(hub, agent)?;
-    type_message(hub, &view, text).map_err(|err| format!("the message did not reach {}: {err}", view.name))
+fn holds(view: &AgentView) -> bool {
+    view.starting || matches!(view.state, AgentState::Working | AgentState::Paused)
 }
 
-fn edited<T>(hub: &Hub, agent: AgentId, edit: impl FnOnce(&mut Queue) -> Result<T, String>) -> Result<T, String> {
-    running_ai(hub, agent)?;
+fn reached(view: &AgentView, err: std::io::Error) -> String {
+    format!("the message did not reach {}: {err}", view.name)
+}
+
+fn typed(hub: &Hub, agent: AgentId, text: &str) -> Result<(), String> {
+    let view = running_ai(hub, agent)?;
+    type_message(hub, &view, text).map_err(|err| reached(&view, err))
+}
+
+fn stored<T>(hub: &Hub, agent: AgentId, edit: impl FnOnce(&mut Queue) -> Result<T, String>) -> Result<T, String> {
     let (done, queue) = hub.store().edit_queue(agent, edit)?;
     hub.set_queue(agent, queue);
     Ok(done)
 }
 
+fn edited<T>(hub: &Hub, agent: AgentId, edit: impl FnOnce(&mut Queue) -> Result<T, String>) -> Result<T, String> {
+    running_ai(hub, agent)?;
+    stored(hub, agent, edit)
+}
+
 pub fn send_next(hub: &Hub, agent: AgentId, id: Option<u64>) -> Result<(), String> {
-    let item = edited(hub, agent, |queue| queue.take(id))?;
-    typed(hub, agent, &item.text).inspect_err(|_| {
-        let _ = edited(hub, agent, |queue| {
+    let _draining = hub.draining();
+    let view = running_ai(hub, agent)?;
+    let item = stored(hub, agent, |queue| queue.take(id))?;
+    type_message(hub, &view, &item.text).map_err(|err| reached(&view, err)).inspect_err(|_| {
+        let _ = stored(hub, agent, |queue| {
             queue.put_back(item.clone());
             Ok(())
         });
     })
 }
 
-pub fn drain(hub: &Hub, agent: AgentId, since: u64) {
+pub fn drain(hub: &Hub, agent: AgentId, since: u64) -> Result<(), String> {
     if hub.sight(agent) != Some(Sight::Ended(since)) {
-        return;
+        return Ok(());
     }
-    let _ = send_next(hub, agent, None);
+    if !hub.drains_queues() || now_ms().saturating_sub(hub.input_at(agent)) < SETTLE_MS {
+        return Err(RETRY.to_string());
+    }
+    send_next(hub, agent, None)
 }
 
 fn sending(hub: &Arc<Hub>, reply: &Sender<Event>, send: impl FnOnce(&Hub) -> Result<(), String> + Send + 'static) {
@@ -155,17 +178,22 @@ fn sending(hub: &Arc<Hub>, reply: &Sender<Event>, send: impl FnOnce(&Hub) -> Res
     });
 }
 
+fn enqueue(hub: &Arc<Hub>, reply: &Sender<Event>, agent: AgentId, text: &str, now: bool) -> Result<(), String> {
+    let text = clean(text)?;
+    let view = running_ai(hub, agent)?;
+    if now && !holds(&view) {
+        sending(hub, reply, move |hub| typed(hub, agent, &text));
+        return Ok(());
+    }
+    stored(hub, agent, |queue| queue.add(&text, now_ms()).map(|_| ()))
+}
+
 pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
     let done = match message {
-        PhoneMsg::Enqueue { agent, text, now: true } => clean(&text).map(|text| {
-            sending(hub, reply, move |hub| typed(hub, agent, &text));
-        }),
-        PhoneMsg::Enqueue { agent, text, now: false } => {
-            edited(hub, agent, |queue| queue.add(&text, now_ms()).map(|_| ()))
-        }
+        PhoneMsg::Enqueue { agent, text, now } => enqueue(hub, reply, agent, &text, now),
         PhoneMsg::QueueEdit { agent, id, text } => edited(hub, agent, |queue| queue.edit(id, &text)),
         PhoneMsg::QueueMove { agent, id, by } => edited(hub, agent, |queue| queue.shift(id, by)),
-        PhoneMsg::QueueRemove { agent, id } => edited(hub, agent, |queue| queue.take(Some(id)).map(|_| ())),
+        PhoneMsg::QueueRemove { agent, id } => stored(hub, agent, |queue| queue.take(Some(id)).map(|_| ())),
         PhoneMsg::QueueSendNow { agent, id } => {
             sending(hub, reply, move |hub| send_next(hub, agent, Some(id)));
             Ok(())
@@ -273,14 +301,24 @@ mod tests {
     fn only_a_settled_end_of_turn_that_was_not_drained_yet_is_due() {
         let now = 100_000;
         let ended = now - SETTLE_MS;
-        assert_eq!(due(Sight::Ended(ended), now, None, true), Some(ended));
-        assert_eq!(due(Sight::Ended(ended), now, Some(ended), true), None, "once per end of turn");
-        assert_eq!(due(Sight::Ended(ended), now, Some(ended - 1), true), Some(ended), "a later end is a new one");
-        assert_eq!(due(Sight::Ended(ended + 1), now, None, true), None, "it has only just stopped");
-        assert_eq!(due(Sight::Ended(ended), now, None, false), None, "nothing is queued");
+        assert_eq!(due(Sight::Ended(ended), now, None, true, 0), Some(ended));
+        assert_eq!(due(Sight::Ended(ended), now, Some(ended), true, 0), None, "once per end of turn");
+        assert_eq!(due(Sight::Ended(ended), now, Some(ended - 1), true, 0), Some(ended), "a later end is a new one");
+        assert_eq!(due(Sight::Ended(ended + 1), now, None, true, 0), None, "it has only just stopped");
+        assert_eq!(due(Sight::Ended(ended), now, None, false, 0), None, "nothing is queued");
         for sight in [Sight::Unknown, Sight::Other, Sight::Paused(ended)] {
-            assert_eq!(due(sight, now, None, true), None, "{sight:?}");
+            assert_eq!(due(sight, now, None, true, 0), None, "{sight:?}");
         }
+    }
+
+    #[test]
+    fn nothing_is_due_while_the_user_is_typing() {
+        let now = 100_000;
+        let ended = now - 60_000;
+        assert_eq!(due(Sight::Ended(ended), now, None, true, now - 200), None, "a draft in progress");
+        assert_eq!(due(Sight::Ended(ended), now, None, true, now - SETTLE_MS + 1), None);
+        assert_eq!(due(Sight::Ended(ended), now, None, true, now - SETTLE_MS), Some(ended));
+        assert_eq!(due(Sight::Ended(ended), now, None, true, ended - 1), Some(ended), "typed before the turn ended");
     }
 
     fn temp_store(tag: &str) -> (Store, std::path::PathBuf) {

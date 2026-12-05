@@ -4039,6 +4039,11 @@ test('the queue sits under the terminal of the agent, in the page and in the boa
   const board = readFileSync(join(REPO, 'desktop/ui/js/board.js'), 'utf8');
   assert.match(board, /t\('\{count\} queued', \{ count: queue\.length \}\)/, 'a card says how many wait');
   assert.match(board, /agent\.test, agent\.subagents, agent\.queue,/, 'a card is redrawn when its queue changes');
+  assert.match(board, /const queue = queueable\(agent\) \? queued\(agent\) : \[\];/, 'an agent that is gone does not claim queued messages');
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.match(css, /\.queue \{[^}]*max-height: 40%;/, 'the queue never takes more than 40% of the tab from the terminal');
+  assert.match(css, /\.queue-list \{[^}]*min-height: 0; max-height: 190px; overflow-y: auto;/, 'and its list scrolls');
+  assert.match(css, /\.queue-form \{[^}]*flex-shrink: 0;/, 'with the form always in sight');
   const { PT } = await import('../js/i18n.js');
   assert.equal(PT['Send now'], 'Enviar agora');
   assert.equal(PT['{count} queued'], '{count} na fila');
@@ -4135,5 +4140,5 @@ test('the menus of the card, the row, the tab, the sidebar and the project heade
   assert.match(core, /Mute \{\n\s+target: Target,/);
   assert.match(core, /Unmute \{\n\s+target: Target,/);
   assert.match(core, /pub mutes: Vec<Rule>,/, 'the overview carries the rules');
-  assert.match(rust('src/pwa/bridge.rs'), /pub const VERSION: u32 = 24;/);
+  assert.match(rust('src/pwa/bridge.rs'), /pub const VERSION: u32 = 25;/);
 });

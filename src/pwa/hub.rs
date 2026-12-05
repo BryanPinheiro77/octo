@@ -90,6 +90,11 @@ impl Tracked {
         }
     }
 
+    fn drainable(&self) -> bool {
+        let kind = self.status.as_ref().map_or(self.record.kind, |status| status.running_kind(self.record.kind));
+        !self.is_dead() && kind.is_ai()
+    }
+
     fn launching(&self) -> bool {
         self.record.launches <= 1 && now_ms().saturating_sub(self.record.created_at_ms) < FRESH_RECORD_MS
     }
@@ -237,7 +242,17 @@ struct Inner {
     drained: BTreeMap<AgentId, u64>,
     watching: bool,
     holding: bool,
+    draining: usize,
     due: bool,
+}
+
+pub struct Draining<'a>(&'a Hub);
+
+impl Drop for Draining<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.0.inner();
+        inner.draining = inner.draining.saturating_sub(1);
+    }
 }
 
 pub struct Relaunch {
@@ -452,8 +467,30 @@ impl Hub {
         }
     }
 
-    fn drains_queues(&self) -> bool {
+    pub fn drains_queues(&self) -> bool {
         self.orchestrator.is_some() || !relay::desktop_present(self.store.home())
+    }
+
+    pub fn draining(&self) -> Draining<'_> {
+        self.inner().draining += 1;
+        Draining(self)
+    }
+
+    pub fn input_at(&self, id: AgentId) -> u64 {
+        self.inner().agents.get(&id).and_then(|tracked| tracked.status.as_ref()).map_or(0, |status| status.input_at_ms)
+    }
+
+    pub fn queue_holds(&self, id: AgentId, since: u64) -> bool {
+        let inner = self.inner();
+        inner.drained.get(&id) == Some(&since)
+            || inner.agents.get(&id).is_some_and(|tracked| tracked.drainable() && !tracked.queue.is_empty())
+    }
+
+    fn retry_drain(&self, id: AgentId, since: u64) {
+        let mut inner = self.inner();
+        if inner.drained.get(&id) == Some(&since) {
+            inner.drained.remove(&id);
+        }
     }
 
     pub fn resume_queues(self: &Arc<Self>) {
@@ -645,8 +682,8 @@ impl Hub {
         loop {
             let watched = {
                 let mut inner = self.inner();
-                let waiting = inner.agents.values().any(|tracked| !tracked.queue.is_empty());
-                let kept = inner.holding || (waiting && self.drains_queues());
+                let waiting = inner.agents.values().any(|tracked| !tracked.queue.is_empty() && tracked.drainable());
+                let kept = inner.holding || inner.draining > 0 || (waiting && self.drains_queues());
                 if inner.phones.is_empty() && !kept {
                     inner.watching = false;
                     inner.agents.clear();
@@ -699,7 +736,8 @@ impl Hub {
                 .values()
                 .filter_map(|tracked| {
                     let (id, sight) = tracked.sighting();
-                    queue::due(sight, now, drained.get(&id).copied(), !tracked.queue.is_empty())
+                    let input_at = tracked.status.as_ref().map_or(0, |status| status.input_at_ms);
+                    queue::due(sight, now, drained.get(&id).copied(), !tracked.queue.is_empty(), input_at)
                         .map(|since| (id, since))
                 })
                 .collect();
@@ -708,7 +746,11 @@ impl Hub {
         };
         for (id, since) in due {
             let hub = Arc::clone(self);
-            crate::pwa::actions::spawn("orkai-queue-drain", move || queue::drain(&hub, id, since));
+            crate::pwa::actions::spawn("orkai-queue-drain", move || {
+                if queue::drain(&hub, id, since).is_err() {
+                    hub.retry_drain(id, since);
+                }
+            });
         }
     }
 
@@ -2585,6 +2627,32 @@ mod tests {
             assert_eq!(typed_into(&holder, 2)[0], b"use postgres and go on", "the user spoke: Octo replies again");
         }
 
+        #[test]
+        fn a_turn_end_with_a_queued_message_is_left_to_the_queue_and_reviewed_once_it_is_empty() {
+            let fx = fixture("ended-queued", REPLY);
+            fx.enable(Mode::Bypass);
+            let (id, holder) = fx.agent("alpha", AgentKind::Codex, 100);
+            let since = now_ms() + 1;
+            fx.status(id, AgentState::Working, since);
+            fx.hub.orchestrate(true);
+            let mut queue = Queue::default();
+            queue.add("the user's own next message", 1).unwrap();
+            fx.hub.inner().agents.get_mut(&id).unwrap().queue = queue;
+            fx.ended(id, since + 10);
+            for _ in 0..2 {
+                fx.hub.orchestrate(true);
+            }
+            thread::sleep(SETTLE);
+            assert!(
+                fx.engine.calls().is_empty(),
+                "the queued message of the user goes first, Octo does not answer too"
+            );
+            nothing_typed(&holder);
+            fx.hub.inner().agents.get_mut(&id).unwrap().queue = Queue::default();
+            fx.hub.orchestrate(true);
+            until("octo reviews the turn once nothing is queued", || (!fx.engine.calls().is_empty()).then_some(()));
+        }
+
         const CHAT_PROMPT: &str = "The user is talking to you";
         const SECOND_ROUND: &str = "you cannot ask to read again";
 
@@ -3444,5 +3512,161 @@ mod tests {
         assert_eq!(fx.waiting(), ["first"]);
         assert_eq!(fx.hub.agent_view(fx.id).unwrap().queue.len(), 1);
         assert!(queue::send_next(&fx.hub, fx.id, Some(second)).is_err(), "it is gone now");
+    }
+
+    fn wait_until(secs: u64, done: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            if done() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        done()
+    }
+
+    #[test]
+    fn the_last_queued_message_is_typed_when_no_window_or_phone_is_connected() {
+        let fx = QueueFixture::new("last", AgentKind::Claude);
+        fx.hub.store().edit_queue(fx.id, |queue| queue.take(None).map(|_| ())).unwrap();
+        fx.hub.inner().agents.get_mut(&fx.id).unwrap().queue = fx.hub.store().read_queue(fx.id).unwrap();
+        fx.status(AgentState::Done, now_ms() - 60_000, true);
+        fx.hub.resume_queues();
+        assert!(fx.hub.inner().watching, "the loop runs with nobody connected");
+        assert_eq!(fx.typed(), ["second"], "the only queued message reaches the agent");
+        assert!(fx.waiting().is_empty());
+        assert!(wait_until(5, || !fx.hub.inner().watching), "with the queue empty the loop stops");
+    }
+
+    #[test]
+    fn a_message_that_could_not_be_typed_goes_back_to_the_front_of_the_queue() {
+        let fx = QueueFixture::new("back", AgentKind::Claude);
+        {
+            let mut inner = fx.hub.inner();
+            let tracked = inner.agents.get_mut(&fx.id).unwrap();
+            tracked.link = Link::Pending;
+            tracked.status = None;
+        }
+        assert!(queue::send_next(&fx.hub, fx.id, None).is_err(), "nothing to type into yet");
+        assert_eq!(fx.waiting(), ["first", "second"], "a message is never lost");
+        assert_eq!(fx.hub.inner().draining, 0, "a failed send lets go of the loop");
+    }
+
+    #[test]
+    fn nothing_is_typed_over_what_the_user_is_typing() {
+        let fx = QueueFixture::new("draft", AgentKind::Claude);
+        fx.status(AgentState::Done, now_ms() - 60_000, true);
+        fx.hub.inner().agents.get_mut(&fx.id).unwrap().status.as_mut().unwrap().input_at_ms = now_ms() - 200;
+        fx.hub.drain_queues();
+        assert!(fx.quiet(), "a draft in progress is left alone");
+        assert_eq!(fx.waiting(), ["first", "second"]);
+        assert!(fx.hub.inner().drained.is_empty(), "it is tried again, not given up for this end of turn");
+        assert!(queue::drain(&fx.hub, fx.id, 1).is_ok(), "an end of turn that is over is not drained");
+        let since = fx.hub.inner().agents[&fx.id].status.as_ref().unwrap().state_since_ms;
+        assert!(queue::drain(&fx.hub, fx.id, since).is_err(), "the pop itself checks for a draft again");
+        assert!(fx.quiet());
+        fx.hub.inner().agents.get_mut(&fx.id).unwrap().status.as_mut().unwrap().input_at_ms = now_ms() - 3_000;
+        fx.hub.drain_queues();
+        assert_eq!(fx.typed(), ["first"]);
+    }
+
+    #[test]
+    fn an_end_of_turn_whose_send_failed_is_tried_again() {
+        let fx = QueueFixture::new("retry", AgentKind::Claude);
+        let since = 5_000;
+        fx.hub.inner().drained.insert(fx.id, since);
+        fx.hub.retry_drain(fx.id, since + 1);
+        assert_eq!(fx.hub.inner().drained.get(&fx.id), Some(&since), "another end of turn is left alone");
+        fx.hub.retry_drain(fx.id, since);
+        assert!(fx.hub.inner().drained.is_empty());
+    }
+
+    #[test]
+    fn a_queue_is_never_drained_by_a_second_process_while_a_desktop_is_open() {
+        let fx = QueueFixture::new("presence", AgentKind::Claude);
+        fx.status(AgentState::Done, now_ms() - 60_000, true);
+        let _held = relay::hold(fx.hub.store().home()).unwrap();
+        assert!(!fx.hub.drains_queues());
+        assert!(queue::drain(&fx.hub, fx.id, 1).is_ok(), "another end of turn is not its business");
+        let since = fx.hub.inner().agents[&fx.id].status.as_ref().unwrap().state_since_ms;
+        assert!(queue::drain(&fx.hub, fx.id, since).is_err(), "the desktop that opened since owns the queue");
+        assert!(fx.quiet());
+        assert_eq!(fx.waiting(), ["first", "second"]);
+    }
+
+    #[test]
+    fn the_queue_of_an_agent_that_is_gone_can_be_cleared_and_does_not_keep_the_loop_running() {
+        let fx = QueueFixture::new("dead", AgentKind::Claude);
+        {
+            let mut inner = fx.hub.inner();
+            let tracked = inner.agents.get_mut(&fx.id).unwrap();
+            tracked.link = Link::Exited(ExitInfo { code: Some(0), error: None, at_ms: 1 });
+            tracked.status = None;
+        }
+        let first = fx.hub.store().read_queue(fx.id).unwrap().items()[0].id;
+        let (reply, rx) = std::sync::mpsc::channel();
+        crate::pwa::actions::handle(&fx.hub, PhoneMsg::QueueRemove { agent: fx.id, id: first }, &reply);
+        assert_eq!(rx.try_iter().count(), 0, "nothing refused");
+        assert_eq!(fx.waiting(), ["second"]);
+        assert_eq!(fx.hub.agent_view(fx.id).unwrap().queue.len(), 1);
+        crate::pwa::actions::handle(
+            &fx.hub,
+            PhoneMsg::Enqueue { agent: fx.id, text: "more".into(), now: false },
+            &reply,
+        );
+        assert_eq!(rx.try_iter().count(), 1, "but nothing new is queued for it");
+        fx.hub.resume_queues();
+        assert!(wait_until(6, || !fx.hub.inner().watching), "a queue that can never drain does not keep the loop");
+    }
+
+    #[test]
+    fn a_free_agent_gets_the_message_now_and_a_busy_one_queues_it_even_if_the_sender_thought_otherwise() {
+        let fx = QueueFixture::new("now-state", AgentKind::Claude);
+        let (reply, rx) = std::sync::mpsc::channel();
+        let enqueue = |text: &str| PhoneMsg::Enqueue { agent: fx.id, text: text.into(), now: true };
+        fx.status(AgentState::Working, now_ms() - 60_000, false);
+        crate::pwa::actions::handle(&fx.hub, enqueue("third"), &reply);
+        assert!(fx.quiet(), "a working agent is not typed into");
+        assert_eq!(fx.waiting(), ["first", "second", "third"]);
+        fx.status(AgentState::Paused, now_ms() - 60_000, false);
+        crate::pwa::actions::handle(&fx.hub, enqueue("fourth"), &reply);
+        assert!(fx.quiet(), "neither is one waiting for an answer");
+        assert_eq!(fx.waiting(), ["first", "second", "third", "fourth"]);
+        fx.status(AgentState::Done, now_ms() - 60_000, true);
+        crate::pwa::actions::handle(&fx.hub, enqueue("fifth"), &reply);
+        assert_eq!(fx.typed(), ["fifth"]);
+        assert_eq!(fx.waiting().len(), 4);
+        assert_eq!(rx.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn a_queue_asks_the_other_processes_for_the_file_before_changing_it() {
+        let fx = QueueFixture::new("lock", AgentKind::Claude);
+        let store = fx.hub.store().clone();
+        let id = fx.id;
+        let held = relay::lock_for(&store.home().queue_lock(id), Duration::from_secs(1)).unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let popped = store.edit_queue(id, |queue| queue.take(None)).map(|(item, _)| item.text);
+            let _ = done.send(popped);
+        });
+        assert!(finished.recv_timeout(Duration::from_millis(300)).is_err(), "it waits while another process edits");
+        assert_eq!(fx.waiting(), ["first", "second"]);
+        drop(held);
+        assert_eq!(finished.recv_timeout(Duration::from_secs(3)).unwrap().unwrap(), "first");
+        assert_eq!(fx.waiting(), ["second"]);
+    }
+
+    #[test]
+    fn a_queue_holds_the_orchestrator_back_only_while_it_will_really_be_drained() {
+        let fx = QueueFixture::new("holds", AgentKind::Claude);
+        assert!(fx.hub.queue_holds(fx.id, 9));
+        fx.hub.inner().agents.get_mut(&fx.id).unwrap().queue = Queue::default();
+        assert!(!fx.hub.queue_holds(fx.id, 9), "nothing queued");
+        fx.hub.inner().drained.insert(fx.id, 9);
+        assert!(fx.hub.queue_holds(fx.id, 9), "the queue just typed at this end of turn");
+        assert!(!fx.hub.queue_holds(fx.id, 10));
+        let shell = QueueFixture::new("holds-shell", AgentKind::Terminal);
+        assert!(!shell.hub.queue_holds(shell.id, 9), "a shell never drains");
     }
 }

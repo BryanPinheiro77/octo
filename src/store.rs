@@ -1,16 +1,19 @@
 use std::fs;
 use std::io;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use crate::fsutil;
 use crate::model::{
     AgentId, AgentRecord, DEFAULT_SESSION, ExitInfo, LaunchSpec, NewAgent, RuntimeInfo, SavedNested, Session,
     SessionList, UiState, validate_agent_name, validate_session_name,
 };
+use crate::orchestrator::relay;
 use crate::paths::{Home, create_private_dir};
 use crate::queue::Queue;
 use crate::util::{lock, now_ms};
 
+const QUEUE_LOCK_WAIT: Duration = Duration::from_secs(5);
 static QUEUE_EDITS: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug)]
@@ -250,6 +253,7 @@ impl Store {
         edit: impl FnOnce(&mut Queue) -> Result<T, String>,
     ) -> Result<(T, Queue), String> {
         let _editing = lock(&QUEUE_EDITS);
+        let _shared = relay::lock_for(&self.home.queue_lock(id), QUEUE_LOCK_WAIT).map_err(|err| err.to_string())?;
         let mut queue = self.read_queue(id).map_err(|err| err.to_string())?;
         let done = edit(&mut queue)?;
         if queue.is_empty() {

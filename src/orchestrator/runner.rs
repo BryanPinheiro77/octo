@@ -791,7 +791,9 @@ impl Orchestrator {
         for (agent, sight) in seen {
             let (since, ended) = match *sight {
                 Sight::Paused(since) => (since, false),
-                Sight::Ended(since) if state.is_unreviewed(*agent, since) => (since, true),
+                Sight::Ended(since) if state.is_unreviewed(*agent, since) && !hub.queue_holds(*agent, since) => {
+                    (since, true)
+                }
                 Sight::Ended(_) | Sight::Unknown | Sight::Other => continue,
             };
             if state.decisions.len() >= MAX_DECISIONS || state.decisions.contains_key(agent) {

@@ -94,6 +94,10 @@ impl Home {
         self.agent_dir(id).join("queue.json")
     }
 
+    pub fn queue_lock(&self, id: AgentId) -> PathBuf {
+        self.agent_dir(id).join("queue.lock")
+    }
+
     pub fn output_log(&self, id: AgentId) -> PathBuf {
         self.agent_dir(id).join("output.log")
     }

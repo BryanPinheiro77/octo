@@ -1,9 +1,10 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,7 @@ pub const OFFLINE: &str = "Open Octo on the computer to use the orchestrator";
 const VIEW_FILE: &str = "view.json";
 const INBOX_DIR: &str = "inbox";
 const PRESENCE_FILE: &str = "desktop.lock";
+const LOCK_RETRY: Duration = Duration::from_millis(5);
 const COMMAND_SUFFIX: &str = ".json";
 #[cfg(windows)]
 const SHARING_VIOLATION: i32 = 32;
@@ -75,16 +77,40 @@ fn held_by_another(opened: io::Result<File>) -> bool {
     opened.is_ok_and(|file| unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 })
 }
 
-pub fn hold(home: &Home) -> io::Result<Presence> {
-    create_private_dir(&home.orchestrator_dir())?;
+fn lock_file(path: &Path) -> io::Result<Presence> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false);
     lock_exclusively(&mut options);
-    let file = options.open(presence_file(home))?;
+    let file = options.open(path)?;
     if !claim(&file) {
-        return Err(io::Error::new(io::ErrorKind::WouldBlock, "another Octo already orchestrates here"));
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "another Octo already holds this lock"));
     }
     Ok(Presence { _held: file })
+}
+
+#[cfg(windows)]
+fn is_busy(err: &io::Error) -> bool {
+    err.raw_os_error() == Some(SHARING_VIOLATION)
+}
+
+#[cfg(unix)]
+fn is_busy(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::WouldBlock
+}
+
+pub fn hold(home: &Home) -> io::Result<Presence> {
+    create_private_dir(&home.orchestrator_dir())?;
+    lock_file(&presence_file(home))
+}
+
+pub fn lock_for(path: &Path, wait: Duration) -> io::Result<Presence> {
+    let until = Instant::now() + wait;
+    loop {
+        match lock_file(path) {
+            Err(err) if is_busy(&err) && Instant::now() < until => thread::sleep(LOCK_RETRY),
+            locked => return locked,
+        }
+    }
 }
 
 pub fn desktop_present(home: &Home) -> bool {
