@@ -3,7 +3,7 @@ import { closeMenu, menuShown, openMenu } from './dialogs.js';
 import { COLUMNS, SORTS, kindColor, label } from './format.js';
 import { STATE_WORDS, USAGE_DEFAULT, emptyFilter, facetCounts, facetOptions, formatFilter, isFiltered, moreCount, parseFilter, toggleFacet, usageValue } from './filter.js';
 import { t } from './i18n.js';
-import { ICON_CHEVRON_DOWN, ICON_SEARCH } from './icons.js';
+import { ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_OPTIONS, ICON_SEARCH } from './icons.js';
 import { agents, currentFilter, currentSort, inSession, setFilter, setSort, state } from './state.js';
 
 const TYPING_DELAY_MS = 150;
@@ -120,9 +120,18 @@ export function renderFilterBar() {
   const signature = JSON.stringify([formatFilter(filter), counts, options]);
   if (chips.dataset.signature === signature) return;
   chips.dataset.signature = signature;
-  const picked = entries(list, filter, counts, options).filter(({ key, value }) => filter[key].includes(value));
-  more.hidden = entries(list, filter, counts, options).length === 0;
+  const all = entries(list, filter, counts, options);
+  const picked = all.filter(({ key, value }) => filter[key].includes(value));
+  more.hidden = all.length === 0;
   chips.replaceChildren(...[stateEntries(counts), picked].filter((group) => group.length).map((group) => h('div', { class: 'filter-group', role: 'group' }, group.map((entry) => chip(entry, filter)))));
+  markOverflow();
+}
+
+function markOverflow() {
+  const chips = $('filter-chips');
+  const room = chips.scrollWidth - chips.clientWidth;
+  chips.classList.toggle('fade-end', room > 1 && chips.scrollLeft < room - 1);
+  chips.classList.toggle('fade-start', chips.scrollLeft > 1);
 }
 
 export function focusFilterBar() {
@@ -166,13 +175,19 @@ export function initFilterBar(onChange) {
     else input.blur();
   });
   const more = $('filter-more');
-  more.replaceChildren(h('span', null, t('Filters')), h('span', { id: 'filter-more-count', class: 'filter-chip-count' }), svg(ICON_CHEVRON_DOWN));
+  more.title = t('Filters');
+  more.setAttribute('aria-label', t('Filters'));
+  more.replaceChildren(h('span', { class: 'filter-more-icon' }, svg(ICON_OPTIONS)), h('span', { class: 'filter-more-text' }, t('Filters')), h('span', { id: 'filter-more-count', class: 'filter-chip-count' }), svg(ICON_CHEVRON_DOWN));
   more.addEventListener('click', (event) => {
     event.stopPropagation();
     if (menuShown()) closeMenu();
     else openFilters();
   });
-  $('filter-clear').addEventListener('click', () => apply(emptyFilter()));
+  const clear = $('filter-clear');
+  clear.replaceChildren(svg(ICON_CLOSE), h('span', { class: 'filter-clear-text' }, t('Clear filters')));
+  clear.addEventListener('click', () => apply(emptyFilter()));
+  $('filter-chips').addEventListener('scroll', markOverflow, { passive: true });
+  new ResizeObserver(markOverflow).observe($('filter-chips'));
   const sort = $('sort-by');
   sort.replaceChildren(...SORTS.map((value) => h('option', { value }, sortTitles[value])));
   sort.addEventListener('change', () => {

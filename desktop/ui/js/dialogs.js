@@ -23,6 +23,7 @@ function close() {
 
 const MENU_GAP = 6;
 const MENU_MARGIN = 8;
+const MENU_MIN_HEIGHT = 120;
 
 export function menuShown() {
   return !$('menu').hidden && menuClosing === null;
@@ -57,6 +58,9 @@ export function openMenu(anchor, items, above, onClose = null) {
   menu.replaceChildren(...items);
   menu.hidden = false;
   const box = anchor.getBoundingClientRect();
+  const frame = floating(menu);
+  const room = above ? box.top - MENU_GAP - MENU_MARGIN : frame.view.height - box.bottom - MENU_GAP - MENU_MARGIN;
+  menu.style.maxHeight = `${Math.max(MENU_MIN_HEIGHT, room) / frame.scale}px`;
   const spot = floating(menu);
   const left = Math.min(box.left, spot.view.width - spot.width - MENU_MARGIN);
   spot.moveTo(Math.max(MENU_MARGIN, left), above ? Math.max(MENU_MARGIN, box.top - spot.height - MENU_GAP) : box.bottom + MENU_GAP);

@@ -610,6 +610,21 @@ test('each view keeps its own empty-state node and the filter bar counts once pe
   assert.ok(Object.hasOwn(PT, 'Filters'));
 });
 
+test('the filter bar keeps every control on screen at narrow widths and the menu stays inside the window', () => {
+  const filterbar = readFileSync(join(REPO, 'desktop/ui/js/filterbar.js'), 'utf8');
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  const dialogs = readFileSync(join(REPO, 'desktop/ui/js/dialogs.js'), 'utf8');
+  assert.equal((filterbar.match(/= entries\(list, filter, counts, options\)/g) || []).length, 1, 'the bar computes the entries once');
+  assert.match(css, /\.filterbar \{[^}]*container: filterbar \/ inline-size/, 'the bar answers to its own width');
+  assert.match(css, /@container filterbar \(max-width: 900px\) \{[\s\S]*?\.filter-sort \.caps, \.filter-clear-text \{ display: none; \}/, 'the sort label and the clear text give way');
+  assert.match(css, /@container filterbar \(max-width: 560px\) \{[\s\S]*?\.filter-more-text \{ display: none; \}[\s\S]*?\.filter-chips \{ min-width: \d+px; \}/, 'the chips keep a floor');
+  assert.match(css, /\.filter-chips\.fade-end \{[^}]*mask-image/, 'a fade hints that the chips scroll');
+  assert.match(filterbar, /classList\.toggle\('fade-end', room > 1 && chips\.scrollLeft < room - 1\)/);
+  assert.match(filterbar, /ICON_CLOSE/);
+  assert.match(css, /\.menu \{[^}]*overflow-y: auto/, 'a long menu scrolls');
+  assert.match(dialogs, /menu\.style\.maxHeight = `\$\{Math\.max\(MENU_MIN_HEIGHT, room\) \/ frame\.scale\}px`;/, 'the menu is bounded to the room under or over its anchor');
+});
+
 test('the empty state shows only when a filter hides every agent of a session that has some', async () => {
   const { emptyFilter, parseFilter, showsNoMatch } = await import('../js/filter.js');
   assert.ok(showsNoMatch(parseFilter('is:done'), 3, 0));
