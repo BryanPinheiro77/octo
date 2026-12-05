@@ -1,6 +1,6 @@
 import { $, h, svg } from './dom.js';
 import { COLUMNS, SORTS, kindColor, label } from './format.js';
-import { STATE_WORDS, emptyFilter, facetCounts, facetOptions, formatFilter, isFiltered, parseFilter, toggleFacet } from './filter.js';
+import { STATE_WORDS, USAGE_DEFAULT, emptyFilter, facetCounts, facetOptions, formatFilter, isFiltered, parseFilter, toggleFacet, usageValue } from './filter.js';
 import { t } from './i18n.js';
 import { ICON_SEARCH } from './icons.js';
 import { currentFilter, currentSort, inSession, setFilter, setSort, state } from './state.js';
@@ -39,8 +39,21 @@ function chip(key, value, text, count, filter, swatch) {
   );
 }
 
+function octoChips(filter, found) {
+  const shown = (key, value) => found(key, value) > 0 || filter[key].includes(value);
+  const usages = [usageValue(USAGE_DEFAULT), ...filter.usage].filter((value, at, all) => all.indexOf(value) === at);
+  return [
+    ['has', 'diff', t('Changes')],
+    ['tests', 'fail', t('Tests failing')],
+    ...usages.map((value) => ['usage', value, t('Plan {threshold}', { threshold: `> ${value.slice(1)}` })]),
+    ['race', 'open', t('Race open')],
+  ]
+    .filter(([key, value]) => shown(key, value))
+    .map(([key, value, text]) => chip(key, value, text, found(key, value), filter));
+}
+
 function groups(list, filter) {
-  const counts = facetCounts(list, filter);
+  const counts = facetCounts(list, filter, state.usage || []);
   const options = facetOptions(list);
   const colors = new Map(list.map((agent) => [agent.project, agent.color]));
   const found = (key, value) => counts[key][value] || 0;
@@ -50,7 +63,7 @@ function groups(list, filter) {
     withSelected('agent').map((kind) => chip('agent', kind, label(kind), found('agent', kind), filter, kindColor(kind))),
     withSelected('project').map((project) => chip('project', project, project, found('project', project), filter, colors.get(project))),
     withSelected('device').map((device) => chip('device', device, device, found('device', device), filter)),
-    [chip('has', 'worktree', t('Worktree'), found('has', 'worktree'), filter)],
+    [chip('has', 'worktree', t('Worktree'), found('has', 'worktree'), filter), ...octoChips(filter, found)],
   ].filter((chips) => chips.length > 0);
 }
 
@@ -69,7 +82,7 @@ export function renderFilterBar() {
   $('filter-clear').hidden = !isFiltered(filter);
   $('sort-by').value = currentSort();
   const chips = $('filter-chips');
-  const signature = JSON.stringify([formatFilter(filter), facetCounts(list, filter), facetOptions(list)]);
+  const signature = JSON.stringify([formatFilter(filter), facetCounts(list, filter, state.usage || []), facetOptions(list)]);
   if (chips.dataset.signature === signature) return;
   chips.dataset.signature = signature;
   chips.replaceChildren(...groups(list, filter).map((members) => h('div', { class: 'filter-group', role: 'group' }, members)));

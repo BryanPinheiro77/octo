@@ -478,7 +478,7 @@ test('the project the board used to remember becomes a project filter', async ()
 test('the filter syntax is parsed back into the same filter', async () => {
   const { emptyFilter, formatFilter, parseFilter } = await import('../js/filter.js');
   const filter = parseFilter('fix is:waiting agent:codex project:octo device:"Work PC" has:worktree "login bug" is:needs is:nope agent:');
-  assert.deepEqual(filter, { words: ['fix', 'login bug', 'is:nope'], is: ['waiting'], agent: ['codex'], project: ['octo'], device: ['Work PC'], has: ['worktree'] });
+  assert.deepEqual(filter, { words: ['fix', 'login bug', 'is:nope'], is: ['waiting'], agent: ['codex'], project: ['octo'], device: ['Work PC'], has: ['worktree'], tests: [], usage: [], race: [] });
   const text = formatFilter(filter);
   assert.equal(text, 'is:waiting agent:codex project:octo device:"Work PC" has:worktree fix "login bug" is:nope');
   assert.deepEqual(parseFilter(text), filter);
@@ -536,6 +536,44 @@ test('each chip counts the agents that match the other filters plus that chip', 
   const words = facetCounts(list, parseFilter('game'));
   assert.deepEqual(words.is, { waiting: 1, done: 1 });
   assert.deepEqual(words.project, { 'studio/game': 2 });
+});
+
+test('the filters only Octo has are parsed, formatted and matched', async () => {
+  const { facetCounts, filterAgents, formatFilter, parseFilter } = await import('../js/filter.js');
+  const filter = parseFilter('has:diff tests:fail usage:>80 race:open usage:>5% usage:>101% usage:<3 tests:pass');
+  assert.deepEqual(filter.has, ['diff']);
+  assert.deepEqual(filter.tests, ['fail']);
+  assert.deepEqual(filter.usage, ['>80%', '>5%']);
+  assert.deepEqual(filter.race, ['open']);
+  assert.deepEqual(filter.words, ['usage:>101%', 'usage:<3', 'tests:pass']);
+  assert.deepEqual(parseFilter(formatFilter(filter)), filter);
+  assert.equal(formatFilter(parseFilter('usage:>80')), 'usage:>80%');
+  const list = [
+    agent({ id: 1, kind: 'claude', branch: 'b', changes: { files: 2, insertions: 5, deletions: 1 }, test: 'failed', race: 9 }),
+    agent({ id: 2, kind: 'codex', branch: 'c', changes: { files: 0, insertions: 0, deletions: 0 }, test: 'passed', race: 9 }),
+    agent({ id: 3, kind: 'qwen', race: 4 }),
+    agent({ id: 4, kind: 'claude', test: 'failed' }),
+  ];
+  const usage = [
+    { kind: 'claude', windows: [{ label: '5h', used: 30 }, { label: 'week', used: 85 }] },
+    { kind: 'codex', windows: [{ label: '5h', used: 80 }] },
+    { kind: 'cursor', windows: [] },
+  ];
+  const ids = (text) => filterAgents(list, parseFilter(text), usage).map((a) => a.id);
+  assert.deepEqual(ids('has:diff'), [1]);
+  assert.deepEqual(ids('tests:fail'), [1, 4]);
+  assert.deepEqual(ids('usage:>80'), [1, 4], 'the highest window counts and a kind without usage never matches');
+  assert.deepEqual(ids('usage:>79%'), [1, 2, 4]);
+  assert.deepEqual(ids('usage:>80 usage:>10'), [1, 2, 4], 'two thresholds are alternatives');
+  assert.deepEqual(ids('race:open'), [1, 2], 'a lone racer is not waiting for a pick');
+  assert.deepEqual(ids('tests:fail race:open'), [1]);
+  assert.deepEqual(filterAgents(list, parseFilter('usage:>1')), [], 'without usage numbers nothing matches');
+  const all = facetCounts(list, parseFilter(''), usage);
+  assert.deepEqual([all.has, all.tests, all.usage, all.race], [{ worktree: 2, diff: 1 }, { fail: 2 }, { '>80%': 2 }, { open: 2 }]);
+  const some = facetCounts(list, parseFilter('usage:>10% agent:claude'), usage);
+  assert.deepEqual(some.usage, { '>80%': 2, '>10%': 2 });
+  assert.deepEqual(some.tests, { fail: 2 });
+  assert.deepEqual(facetCounts(list, parseFilter(''), []).usage, {});
 });
 
 test('the empty state shows only when a filter hides every agent of a session that has some', async () => {

@@ -1566,6 +1566,7 @@ mod tests {
             test: None,
             subagents: Vec::new(),
             model: None,
+            race: None,
         }
     }
 

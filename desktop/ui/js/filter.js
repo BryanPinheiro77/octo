@@ -1,21 +1,34 @@
 import { column, label, splitArgs } from './format.js';
 
-export const FACETS = ['is', 'agent', 'project', 'device', 'has'];
+export const FACETS = ['is', 'agent', 'project', 'device', 'has', 'tests', 'usage', 'race'];
 export const STATE_WORDS = { waiting: 'needs', working: 'working', done: 'done', idle: 'idle' };
-export const HAS_WORDS = ['worktree'];
+export const HAS_WORDS = ['worktree', 'diff'];
+export const TESTS_WORDS = ['fail'];
+export const RACE_WORDS = ['open'];
+export const USAGE_DEFAULT = 80;
 
 const STATE_ALIASES = { needs: 'waiting' };
 
 export function emptyFilter() {
-  return { words: [], is: [], agent: [], project: [], device: [], has: [] };
+  return { words: [], is: [], agent: [], project: [], device: [], has: [], tests: [], usage: [], race: [] };
 }
 
 export function isFiltered(filter) {
   return filter.words.length > 0 || FACETS.some((key) => filter[key].length > 0);
 }
 
+export const usageValue = (threshold) => `>${threshold}%`;
+
+function usageThreshold(raw) {
+  const found = /^>(\d{1,3})%?$/.exec(raw);
+  return found && Number(found[1]) <= 100 ? usageValue(Number(found[1])) : null;
+}
+
 function facetValue(key, raw) {
   const value = raw.toLowerCase();
+  if (key === 'usage') return usageThreshold(value);
+  if (key === 'tests') return TESTS_WORDS.includes(value) ? value : null;
+  if (key === 'race') return RACE_WORDS.includes(value) ? value : null;
   if (key === 'is') return Object.hasOwn(STATE_WORDS, value) ? value : STATE_ALIASES[value] || null;
   if (key === 'has') return HAS_WORDS.includes(value) ? value : null;
   return key === 'agent' ? value : raw;
@@ -56,13 +69,33 @@ export function toggleFacet(filter, key, value) {
 
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 const projectOf = (agent) => agent.project || '';
+const NO_CONTEXT = { racing: new Set(), usage: new Map() };
+
+export function filterContext(agents, usage = []) {
+  const racers = new Map();
+  for (const agent of agents) if (agent.race) racers.set(agent.race, (racers.get(agent.race) || 0) + 1);
+  const peak = new Map();
+  for (const entry of usage || []) {
+    const used = (entry.windows || []).map((window) => window.used).filter(Number.isFinite);
+    if (used.length) peak.set(entry.kind, Math.max(...used));
+  }
+  return { racing: new Set([...racers].filter(([, count]) => count > 1).map(([race]) => race)), usage: peak };
+}
+
+const thresholdOf = (value) => Number(value.slice(1, -1));
+const hasDiff = (agent) => Boolean(agent.changes && agent.changes.files > 0);
+const racesOpen = (agent, context) => Boolean(agent.race) && context.racing.has(agent.race);
+const overThreshold = (agent, context, threshold) => (context.usage.get(agent.kind) ?? -1) > threshold;
 
 const MATCHERS = {
   is: (agent, value) => STATE_WORDS[value] === column(agent),
   agent: (agent, value) => agent.kind === value || label(agent.kind) === value,
   project: (agent, value) => same(projectOf(agent), value) || same(projectOf(agent).split('/').pop(), value),
   device: (agent, value) => typeof agent.device === 'string' && same(agent.device, value),
-  has: (agent, value) => value === 'worktree' && Boolean(agent.branch),
+  has: (agent, value) => (value === 'worktree' && Boolean(agent.branch)) || (value === 'diff' && hasDiff(agent)),
+  tests: (agent) => agent.test === 'failed',
+  usage: (agent, value, context) => overThreshold(agent, context, thresholdOf(value)),
+  race: (agent, value, context) => racesOpen(agent, context),
 };
 
 const stateWord = (agent) => Object.keys(STATE_WORDS).find((word) => STATE_WORDS[word] === column(agent));
@@ -72,7 +105,11 @@ const VALUES = {
   agent: (agent) => [agent.kind],
   project: (agent) => (agent.project ? [agent.project] : []),
   device: (agent) => (typeof agent.device === 'string' && agent.device ? [agent.device] : []),
-  has: (agent) => (agent.branch ? ['worktree'] : []),
+  has: (agent) => [...(agent.branch ? ['worktree'] : []), ...(hasDiff(agent) ? ['diff'] : [])],
+  tests: (agent) => (agent.test === 'failed' ? ['fail'] : []),
+  usage: (agent, context, filter) =>
+    [usageValue(USAGE_DEFAULT), ...filter.usage].filter((value, at, all) => all.indexOf(value) === at && overThreshold(agent, context, thresholdOf(value))),
+  race: (agent, context) => (racesOpen(agent, context) ? ['open'] : []),
 };
 
 function wordsMatch(agent, words) {
@@ -81,32 +118,36 @@ function wordsMatch(agent, words) {
   return words.every((word) => text.includes(word.toLowerCase()));
 }
 
-function facetMatch(agent, filter, key) {
-  return filter[key].length === 0 || filter[key].some((value) => MATCHERS[key](agent, value));
+function facetMatch(agent, filter, key, context) {
+  return filter[key].length === 0 || filter[key].some((value) => MATCHERS[key](agent, value, context));
 }
 
-export function matchesFilter(agent, filter) {
-  return wordsMatch(agent, filter.words) && FACETS.every((key) => facetMatch(agent, filter, key));
+export function matchesFilter(agent, filter, context = NO_CONTEXT) {
+  return wordsMatch(agent, filter.words) && FACETS.every((key) => facetMatch(agent, filter, key, context));
 }
 
-export function filterAgents(agents, filter) {
-  return isFiltered(filter) ? agents.filter((agent) => matchesFilter(agent, filter)) : agents;
+export function filterAgents(agents, filter, usage = []) {
+  if (!isFiltered(filter)) return agents;
+  const context = filterContext(agents, usage);
+  return agents.filter((agent) => matchesFilter(agent, filter, context));
 }
 
 export function facetOptions(agents) {
+  const filter = emptyFilter();
   const options = { agent: new Set(), project: new Set(), device: new Set() };
-  for (const agent of agents) for (const key of Object.keys(options)) for (const value of VALUES[key](agent)) options[key].add(value);
+  for (const agent of agents) for (const key of Object.keys(options)) for (const value of VALUES[key](agent, NO_CONTEXT, filter)) options[key].add(value);
   return { agent: [...options.agent], project: [...options.project], device: [...options.device] };
 }
 
-export function facetCounts(agents, filter) {
+export function facetCounts(agents, filter, usage = []) {
   const counts = Object.fromEntries(FACETS.map((key) => [key, {}]));
+  const context = filterContext(agents, usage);
   for (const agent of agents) {
-    const failing = FACETS.filter((key) => !facetMatch(agent, filter, key));
+    const failing = FACETS.filter((key) => !facetMatch(agent, filter, key, context));
     if (!wordsMatch(agent, filter.words)) failing.push('words');
     for (const key of FACETS) {
       if (failing.some((other) => other !== key)) continue;
-      for (const value of VALUES[key](agent)) counts[key][value] = (counts[key][value] || 0) + 1;
+      for (const value of VALUES[key](agent, context, filter)) counts[key][value] = (counts[key][value] || 0) + 1;
     }
   }
   return counts;

@@ -150,6 +150,7 @@ impl Tracked {
                 })
                 .collect(),
             model: live.and_then(|status| self.running_model(status)),
+            race: self.record.race,
         }
     }
 

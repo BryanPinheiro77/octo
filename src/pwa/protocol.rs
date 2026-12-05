@@ -438,6 +438,8 @@ pub struct AgentView {
     pub subagents: Vec<SubagentView>,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub race: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -987,6 +989,15 @@ mod tests {
         assert_eq!(agent.model, None);
         let sent = serde_json::to_value(AgentView { model: Some("gpt-5".into()), ..agent }).unwrap();
         assert_eq!(sent["model"], "gpt-5");
+    }
+
+    #[test]
+    fn an_agent_sent_without_a_race_still_reads_and_a_racer_carries_its_race() {
+        let old = r#"{"id":1,"session":"s","name":"n","kind":"claude","state":"idle","starting":false,"activity":"","task":"","cwd":"/","project":"p","color":"red","startedAt":null,"stateSince":null,"turnStarted":null,"lastTurn":null,"branch":null,"exit":null}"#;
+        let agent: AgentView = serde_json::from_str(old).unwrap();
+        assert_eq!(agent.race, None);
+        let sent = serde_json::to_value(AgentView { race: Some(7), ..agent }).unwrap();
+        assert_eq!(sent["race"], 7);
     }
 
     #[test]

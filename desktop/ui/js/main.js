@@ -26,7 +26,7 @@ import { needsCount, orchestratorView, viewRequest } from './orchestrator.js';
 import { openPairing, watchPhone } from './pair.js';
 import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, watchInstalls } from './settings.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
-import { findAgent, inSession, saveTabs, selectSession, setGridSize, setView, state, visible } from './state.js';
+import { currentFilter, findAgent, inSession, saveTabs, selectSession, setGridSize, setView, state, visible } from './state.js';
 import { initStatusBar, renderStatusBar } from './statusbar.js';
 import { RemoteView } from './remoteterm.js';
 import { initTabs, renderTabs, tabShown } from './tabs.js';
@@ -371,7 +371,8 @@ function onMessage(message) {
     case 'usage':
       state.usage = message.entries;
       state.usageAt = Date.now();
-      renderSidebar(onSelect, openAgent);
+      if (currentFilter().usage.length) render();
+      else renderSidebar(onSelect, openAgent);
       renderStatusBar();
       break;
     case 'orchestrator':

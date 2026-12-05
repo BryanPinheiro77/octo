@@ -152,7 +152,7 @@ export function setSort(sort) {
 }
 
 export function visible() {
-  return sortAgents(filterAgents(inSession(), currentFilter()), currentSort());
+  return sortAgents(filterAgents(inSession(), currentFilter(), state.usage || []), currentSort());
 }
 
 export function setView(view) {
