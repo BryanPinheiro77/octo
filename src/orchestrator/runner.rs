@@ -448,6 +448,24 @@ fn is_still(hub: &Hub, agent: AgentId, sight: Sight) -> bool {
     hub.sight(agent) == Some(sight)
 }
 
+#[derive(Debug)]
+pub struct Failure {
+    pub error: io::Error,
+    pub typed: bool,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        Self { error, typed: false }
+    }
+}
+
 fn type_input(
     hub: &Hub,
     agent: AgentId,
@@ -455,7 +473,7 @@ fn type_input(
     app_cursor: bool,
     bracketed: bool,
     submit: &[u8],
-) -> io::Result<()> {
+) -> Result<(), Failure> {
     match input {
         Input::Keys(names) => {
             let keys = encode_keys(names, app_cursor)
@@ -470,16 +488,21 @@ fn type_input(
         }
         Input::Text(text) => {
             let bytes = if bracketed { keys::encode_paste(text.trim(), true) } else { encode_typed_text(text, false) };
-            if !bytes.is_empty() {
+            let typed = !bytes.is_empty();
+            if typed {
                 hub.send(agent, &ClientMsg::Input(bytes))?;
                 thread::sleep(SUBMIT_DELAY);
             }
-            hub.send(agent, &ClientMsg::Input(submit.to_vec()))
+            let sent = hub.send(agent, &ClientMsg::Input(submit.to_vec())).or_else(|_| {
+                thread::sleep(SUBMIT_DELAY);
+                hub.send(agent, &ClientMsg::Input(submit.to_vec()))
+            });
+            sent.map_err(|error| Failure { error, typed })
         }
     }
 }
 
-pub fn type_message(hub: &Hub, view: &AgentView, text: &str) -> io::Result<()> {
+pub fn type_message(hub: &Hub, view: &AgentView, text: &str) -> Result<(), Failure> {
     let (app_cursor, bracketed) =
         read_screen(hub.store(), view.id).map_or((false, false), |screen| (screen.app_cursor, screen.bracketed));
     let submit = if view.kind == AgentKind::Codex && view.state != AgentState::Paused {

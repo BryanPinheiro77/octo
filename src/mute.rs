@@ -1,14 +1,20 @@
 use std::io;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
 use crate::model::{AgentId, AgentState};
 use crate::notify::Alert;
+use crate::orchestrator::relay;
 use crate::paths::Home;
 
 pub const FILE: &str = "mutes.json";
+const LOCK_FILE: &str = "mutes.lock";
+const LOCK_WAIT: Duration = Duration::from_secs(1);
+
+pub type Stamp = Option<(SystemTime, u64)>;
 pub const MAX_RULES: usize = 200;
 pub const MAX_MUTE_MS: u64 = 31 * 24 * 60 * 60 * 1000;
 const PAST: &str = "that time has already passed";
@@ -122,16 +128,29 @@ pub fn path(home: &Home) -> PathBuf {
     home.root().join(FILE)
 }
 
+pub fn stamp(home: &Home) -> Stamp {
+    let meta = std::fs::metadata(path(home)).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+pub fn edit(home: &Home, change: impl FnOnce(&mut Mutes) -> Result<(), String>) -> Result<Mutes, String> {
+    let _shared = relay::lock_for(&home.root().join(LOCK_FILE), LOCK_WAIT).map_err(|err| err.to_string())?;
+    let mut mutes = load(home);
+    change(&mut mutes)?;
+    save(home, &mutes).map_err(|err| format!("could not keep the muted alerts: {err}"))?;
+    Ok(mutes)
+}
+
 pub fn load(home: &Home) -> Mutes {
     fsutil::read_json_opt::<Mutes>(&path(home)).ok().flatten().unwrap_or_default()
 }
 
-pub fn forget_agent(home: &Home, agent: AgentId) -> io::Result<()> {
-    let mut mutes = load(home);
-    if mutes.forget(agent) {
-        save(home, &mutes)?;
-    }
-    Ok(())
+pub fn forget_agent(home: &Home, agent: AgentId) -> Result<(), String> {
+    edit(home, |mutes| {
+        mutes.forget(agent);
+        Ok(())
+    })
+    .map(|_| ())
 }
 
 pub fn save(home: &Home, mutes: &Mutes) -> io::Result<()> {

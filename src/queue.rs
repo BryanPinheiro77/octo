@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::holder::detect::DONE_GRACE_MS;
 use crate::model::{AgentId, AgentState};
 use crate::orchestrator::Sight;
-use crate::orchestrator::runner::type_message;
+use crate::orchestrator::runner::{Failure, type_message};
 use crate::pwa::actions::{notice, spawn};
 use crate::pwa::hub::{Event, Hub};
 use crate::pwa::protocol::{AgentView, PhoneMsg, Tone};
@@ -18,7 +18,7 @@ pub const SETTLE_MS: u64 = DONE_GRACE_MS;
 const NOT_QUEUEABLE: &str = "only running AI agents take queued messages";
 const EMPTY: &str = "write the message first";
 const GONE: &str = "that message is no longer queued";
-const RETRY: &str = "not now";
+pub const RETRY: &str = "not now";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +33,8 @@ pub struct Queued {
 pub struct Queue {
     next_id: u64,
     items: Vec<Queued>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drained: Option<u64>,
 }
 
 fn clean(text: &str) -> Result<String, String> {
@@ -101,6 +103,19 @@ impl Queue {
     pub fn put_back(&mut self, item: Queued) {
         self.items.insert(0, item);
     }
+
+    pub fn take_for_turn(&mut self, since: u64) -> Result<Option<Queued>, String> {
+        if self.drained == Some(since) {
+            return Ok(None);
+        }
+        let item = self.take(None)?;
+        self.drained = Some(since);
+        Ok(Some(item))
+    }
+
+    fn reopen_turn(&mut self) {
+        self.drained = None;
+    }
 }
 
 pub fn due(sight: Sight, now: u64, drained: Option<u64>, queued: bool, input_at: u64) -> Option<u64> {
@@ -127,13 +142,16 @@ fn holds(view: &AgentView) -> bool {
     view.starting || matches!(view.state, AgentState::Working | AgentState::Paused)
 }
 
-fn reached(view: &AgentView, err: std::io::Error) -> String {
-    format!("the message did not reach {}: {err}", view.name)
+fn reached(view: &AgentView, failure: &Failure) -> String {
+    if failure.typed {
+        return format!("the message reached {} but could not be sent: {}", view.name, failure.error);
+    }
+    format!("the message did not reach {}: {}", view.name, failure.error)
 }
 
 fn typed(hub: &Hub, agent: AgentId, text: &str) -> Result<(), String> {
     let view = running_ai(hub, agent)?;
-    type_message(hub, &view, text).map_err(|err| reached(&view, err))
+    type_message(hub, &view, text).map_err(|failure| reached(&view, &failure))
 }
 
 fn stored<T>(hub: &Hub, agent: AgentId, edit: impl FnOnce(&mut Queue) -> Result<T, String>) -> Result<T, String> {
@@ -151,12 +169,21 @@ pub fn send_next(hub: &Hub, agent: AgentId, id: Option<u64>) -> Result<(), Strin
     let _draining = hub.draining();
     let view = running_ai(hub, agent)?;
     let item = stored(hub, agent, |queue| queue.take(id))?;
-    type_message(hub, &view, &item.text).map_err(|err| reached(&view, err)).inspect_err(|_| {
+    deliver(hub, agent, &view, item, false)
+}
+
+fn deliver(hub: &Hub, agent: AgentId, view: &AgentView, item: Queued, turn: bool) -> Result<(), String> {
+    let Err(failure) = type_message(hub, view, &item.text) else { return Ok(()) };
+    if !failure.typed {
         let _ = stored(hub, agent, |queue| {
-            queue.put_back(item.clone());
+            queue.put_back(item);
+            if turn {
+                queue.reopen_turn();
+            }
             Ok(())
         });
-    })
+    }
+    Err(reached(view, &failure))
 }
 
 pub fn drain(hub: &Hub, agent: AgentId, since: u64) -> Result<(), String> {
@@ -166,7 +193,12 @@ pub fn drain(hub: &Hub, agent: AgentId, since: u64) -> Result<(), String> {
     if !hub.drains_queues() || now_ms().saturating_sub(hub.input_at(agent)) < SETTLE_MS {
         return Err(RETRY.to_string());
     }
-    send_next(hub, agent, None)
+    let _draining = hub.draining();
+    let view = running_ai(hub, agent)?;
+    match stored(hub, agent, |queue| queue.take_for_turn(since))? {
+        Some(item) => deliver(hub, agent, &view, item, true),
+        None => Ok(()),
+    }
 }
 
 fn sending(hub: &Arc<Hub>, reply: &Sender<Event>, send: impl FnOnce(&Hub) -> Result<(), String> + Send + 'static) {
@@ -379,5 +411,32 @@ mod tests {
         let mut queue = store.read_queue(id).unwrap();
         assert_eq!(queue.add("next", 2).unwrap(), 4);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_turn_end_marker_lets_one_message_out_per_end_of_turn_and_survives_the_file() {
+        let (store, dir) = temp_store("turn");
+        let id = agent_in(&store);
+        for text in ["one", "two", "three"] {
+            store.edit_queue(id, |queue| queue.add(text, 1).map(|_| ())).unwrap();
+        }
+        let first = store.edit_queue(id, |queue| queue.take_for_turn(5)).unwrap().0;
+        assert_eq!(first.unwrap().text, "one");
+        let again = store.edit_queue(id, |queue| queue.take_for_turn(5)).unwrap().0;
+        assert!(again.is_none(), "the same end of turn gives nothing more, even to another process");
+        assert_eq!(texts(&store.read_queue(id).unwrap()), ["two", "three"]);
+        let next = store.edit_queue(id, |queue| queue.take_for_turn(6)).unwrap().0;
+        assert_eq!(next.unwrap().text, "two", "a later end of turn is a new one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reopening_a_turn_lets_a_failed_send_be_tried_again() {
+        let mut queue = filled();
+        let item = queue.take_for_turn(5).unwrap().unwrap();
+        assert!(queue.take_for_turn(5).unwrap().is_none());
+        queue.put_back(item);
+        queue.reopen_turn();
+        assert_eq!(queue.take_for_turn(5).unwrap().unwrap().text, "one");
     }
 }

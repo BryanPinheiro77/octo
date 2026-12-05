@@ -190,6 +190,25 @@ impl Tracked {
     }
 }
 
+const DRAIN_BACKOFF: Duration = Duration::from_secs(5);
+
+struct Remembered {
+    mutes: Mutes,
+    stamp: mute::Stamp,
+}
+
+impl Remembered {
+    fn read(home: &Home) -> Self {
+        Self { stamp: mute::stamp(home), mutes: mute::load(home) }
+    }
+
+    fn refresh(&mut self, home: &Home) {
+        if mute::stamp(home) != self.stamp {
+            *self = Self::read(home);
+        }
+    }
+}
+
 struct Scanners {
     changes: ChangeWatcher,
     subagents: SubagentWatcher,
@@ -276,7 +295,7 @@ pub struct Hub {
     wake: Condvar,
     orchestrator: Option<Arc<Orchestrator>>,
     follower: Mutex<Follower>,
-    mutes: Mutex<Mutes>,
+    mutes: Mutex<Remembered>,
     jobs: Jobs,
 }
 
@@ -310,7 +329,7 @@ impl Hub {
 
     fn build(launcher: Launcher, host: String, orchestrator: Option<Arc<Orchestrator>>) -> Arc<Self> {
         Arc::new(Self {
-            mutes: Mutex::new(mute::load(launcher.store().home())),
+            mutes: Mutex::new(Remembered::read(launcher.store().home())),
             store: launcher.store().clone(),
             scanners: Mutex::new(Scanners {
                 changes: ChangeWatcher::default(),
@@ -349,7 +368,9 @@ impl Hub {
     }
 
     pub fn mutes(&self) -> Mutes {
-        lock(&self.mutes).clone()
+        let mut remembered = lock(&self.mutes);
+        remembered.refresh(self.store.home());
+        remembered.mutes.clone()
     }
 
     pub fn mute(&self, target: Target, until: Option<u64>) -> Result<(), String> {
@@ -363,20 +384,12 @@ impl Hub {
         })
     }
 
-    fn forget_mutes_of(&self, agent: AgentId) {
-        let muted = lock(&self.mutes).rules().iter().any(|rule| rule.target == Target::Agent(agent));
-        if muted {
-            let _ = self.unmute(&Target::Agent(agent));
-        }
-    }
-
     fn change_mutes(&self, change: impl FnOnce(&mut Mutes, u64) -> Result<(), String>) -> Result<(), String> {
         {
-            let mut mutes = lock(&self.mutes);
-            let mut next = mutes.clone();
-            change(&mut next, now_ms())?;
-            mute::save(self.store.home(), &next).map_err(|err| format!("could not keep the muted alerts: {err}"))?;
-            *mutes = next;
+            let mut remembered = lock(&self.mutes);
+            let home = self.store.home();
+            remembered.mutes = mute::edit(home, |mutes| change(mutes, now_ms()))?;
+            remembered.stamp = mute::stamp(home);
         }
         self.nudge();
         Ok(())
@@ -754,7 +767,10 @@ impl Hub {
         for (id, since) in due {
             let hub = Arc::clone(self);
             crate::pwa::actions::spawn("orkai-queue-drain", move || {
-                if queue::drain(&hub, id, since).is_err() {
+                if let Err(problem) = queue::drain(&hub, id, since) {
+                    if problem != queue::RETRY {
+                        thread::sleep(DRAIN_BACKOFF);
+                    }
                     hub.retry_drain(id, since);
                 }
             });
@@ -803,13 +819,11 @@ impl Hub {
             records.iter().map(|record| (record.id, self.store.read_queue(record.id).unwrap_or_default())).collect();
         let now = now_ms();
         let mut connect = Vec::new();
-        let gone: Vec<AgentId>;
         {
             let mut inner = self.inner();
             inner.sessions = sessions;
             inner.ui = ui;
             let ids: HashSet<AgentId> = records.iter().map(|record| record.id).collect();
-            gone = inner.agents.keys().filter(|id| !ids.contains(id)).copied().collect();
             inner.agents.retain(|id, _| ids.contains(id));
             inner.drained.retain(|id, _| ids.contains(id));
             for record in records {
@@ -852,9 +866,6 @@ impl Hub {
                     }
                 }
             }
-        }
-        for id in gone {
-            self.forget_mutes_of(id);
         }
         for (id, generation, runtime) in connect {
             let hub = Arc::clone(self);
@@ -961,7 +972,7 @@ impl Hub {
             dirs: ui.session_dirs.iter().map(|(session, dir)| (session.clone(), shown(dir))).collect(),
             worktree: ui.worktree,
             kinds: self.kinds(),
-            mutes: lock(&self.mutes).active(now_ms()),
+            mutes: self.mutes().active(now_ms()),
         }
     }
 
@@ -1458,7 +1469,7 @@ mod tests {
         let reopened = Hub::new(launcher, "host".into());
         assert_eq!(reopened.mutes(), hub.mutes(), "a new run of the app still knows what is muted");
         hub.unmute(&Target::Agent(record.id)).unwrap();
-        assert_eq!(reopened.mutes().rules().len(), 2, "the other hub has not read the change");
+        assert_eq!(reopened.mutes().rules().len(), 1, "the other hub reads the change from the file");
         assert_eq!(hub.overview(&hub.inner()).mutes.len(), 1);
         assert_eq!(mute::load(hub.store().home()).rules().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -3698,5 +3709,129 @@ mod tests {
         assert!(!fx.hub.queue_holds(fx.id, 10));
         let shell = QueueFixture::new("holds-shell", AgentKind::Terminal);
         assert!(!shell.hub.queue_holds(shell.id, 9), "a shell never drains");
+    }
+
+    fn closing_link() -> (Link, Arc<Connection>, std::sync::mpsc::Receiver<()>) {
+        use crate::model::RuntimeInfo;
+        let (typed, text_arrived) = std::sync::mpsc::channel();
+        use crate::protocol::{PROTOCOL_VERSION, Welcome};
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            ClientMsg::read(&mut stream).unwrap();
+            let welcome = Welcome { agent_id: 1, protocol: PROTOCOL_VERSION, version: "test".into(), holder_pid: 1 };
+            std::io::Write::write_all(&mut stream, &HolderMsg::Welcome(welcome).to_frame()).unwrap();
+            let _ = ClientMsg::read(&mut stream);
+            let _ = typed.send(());
+        });
+        let runtime = RuntimeInfo {
+            holder_pid: 1,
+            child_pid: None,
+            port,
+            token: "test".into(),
+            started_at_ms: 1,
+            protocol: PROTOCOL_VERSION,
+            version: "test".into(),
+            exe: None,
+        };
+        let (conn, _, _) = client::connect(&runtime).unwrap();
+        let conn = Arc::new(conn);
+        (Link::Live(Arc::clone(&conn)), conn, text_arrived)
+    }
+
+    #[test]
+    fn a_message_whose_text_arrived_but_whose_enter_failed_is_not_queued_again() {
+        let fx = QueueFixture::new("enterfail", AgentKind::Claude);
+        let (link, conn, text_arrived) = closing_link();
+        fx.hub.inner().agents.get_mut(&fx.id).unwrap().link = link;
+        thread::spawn(move || {
+            let _ = text_arrived.recv();
+            conn.close();
+        });
+        assert!(queue::send_next(&fx.hub, fx.id, None).is_err());
+        assert_eq!(fx.waiting(), ["second"], "typed text is never typed twice");
+    }
+
+    #[test]
+    fn a_message_that_never_reached_the_agent_goes_back_first_in_the_queue() {
+        let fx = QueueFixture::new("textfail", AgentKind::Claude);
+        fx.hub.inner().agents.get_mut(&fx.id).unwrap().link = Link::Lost(None);
+        assert!(queue::send_next(&fx.hub, fx.id, None).is_err());
+        assert_eq!(fx.waiting(), ["first", "second"]);
+    }
+
+    #[test]
+    fn two_processes_at_one_end_of_turn_pop_only_one_message() {
+        let fx = QueueFixture::new("twoprocs", AgentKind::Claude);
+        fx.status(AgentState::Done, now_ms() - 60_000, true);
+        let launcher =
+            Launcher::new(fx.hub.store().clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let other = Hub::new(launcher, "host".into());
+        other.rescan();
+        let (link, heard) = listening_link();
+        {
+            let status = fx.hub.inner().agents[&fx.id].status.clone();
+            let mut inner = other.inner();
+            let tracked = inner.agents.get_mut(&fx.id).unwrap();
+            tracked.link = link;
+            tracked.status = status;
+        }
+        let since = fx.hub.sight(fx.id).and_then(|sight| match sight {
+            Sight::Ended(since) => Some(since),
+            _ => None,
+        });
+        let since = since.unwrap();
+        assert!(queue::drain(&fx.hub, fx.id, since).is_ok());
+        assert!(queue::drain(&other, fx.id, since).is_ok());
+        assert_eq!(fx.typed(), ["first"]);
+        assert!(heard.recv_timeout(Duration::from_millis(800)).is_err(), "the other process typed nothing");
+        assert_eq!(fx.waiting(), ["second"]);
+    }
+
+    #[test]
+    fn a_hub_never_writes_back_rules_another_process_removed_or_drops_ones_it_added() {
+        use crate::mute::Channel;
+        let dir = std::env::temp_dir().join(format!("orkai-hub-stale-{}-{}", std::process::id(), now_ms()));
+        let (store, record) = record_of(&dir, 1, 1);
+        let open = || {
+            Hub::new(
+                Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap(),
+                "host".into(),
+            )
+        };
+        let desktop = open();
+        desktop.mute(Target::Agent(record.id), None).unwrap();
+        let bridge = open();
+        store.remove_agent(record.id).unwrap();
+        desktop.mute(Target::Project("dev/new".into()), None).unwrap();
+        bridge.mute(Target::Channel(Channel::Phone), None).unwrap();
+        let targets: Vec<Target> = mute::load(store.home()).rules().iter().map(|rule| rule.target.clone()).collect();
+        assert_eq!(targets, [Target::Project("dev/new".into()), Target::Channel(Channel::Phone)]);
+        assert_eq!(desktop.mutes(), mute::load(store.home()), "the other hub's rule applies here too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rule_removed_by_another_process_stops_applying_and_an_unreadable_agent_does_not_lose_its_rules() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-fresh-{}-{}", std::process::id(), now_ms()));
+        let (store, record) = record_of(&dir, 1, 1);
+        let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::new(launcher, "host".into());
+        hub.rescan();
+        hub.mute(Target::Agent(record.id), None).unwrap();
+        let agent_file = store.home().agent_file(record.id);
+        let kept = std::fs::read(&agent_file).unwrap();
+        std::fs::write(&agent_file, b"{").unwrap();
+        hub.rescan();
+        assert_eq!(hub.mutes().rules().len(), 1, "an agent.json that cannot be read for a moment keeps its rule");
+        std::fs::write(&agent_file, kept).unwrap();
+        mute::edit(store.home(), |mutes| {
+            mutes.clear(&Target::Agent(record.id), now_ms());
+            Ok(())
+        })
+        .unwrap();
+        assert!(hub.mutes().rules().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

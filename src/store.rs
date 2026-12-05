@@ -14,7 +14,7 @@ use crate::paths::{Home, create_private_dir};
 use crate::queue::Queue;
 use crate::util::{lock, now_ms};
 
-const QUEUE_LOCK_WAIT: Duration = Duration::from_secs(5);
+const QUEUE_LOCK_WAIT: Duration = Duration::from_secs(1);
 static QUEUE_EDITS: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug)]
