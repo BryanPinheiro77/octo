@@ -1,9 +1,9 @@
 import { $, h, svg } from './dom.js';
-import { COLUMNS, kindColor, label } from './format.js';
+import { COLUMNS, SORTS, kindColor, label } from './format.js';
 import { STATE_WORDS, emptyFilter, facetCounts, facetOptions, formatFilter, isFiltered, parseFilter, toggleFacet } from './filter.js';
 import { t } from './i18n.js';
 import { ICON_SEARCH } from './icons.js';
-import { currentFilter, inSession, setFilter, state } from './state.js';
+import { currentFilter, currentSort, inSession, setFilter, setSort, state } from './state.js';
 
 const TYPING_DELAY_MS = 150;
 
@@ -12,6 +12,13 @@ let typing = null;
 let shownSession = null;
 let noMatch = null;
 
+const sortTitles = {
+  manual: t('Manual'),
+  waiting: t('Waiting for you longest'),
+  activity: t('Last activity'),
+  lines: t('Lines changed'),
+  name: t('Name (A-Z)'),
+};
 const stateTitles = Object.fromEntries(COLUMNS.map((column) => [column.key, column.title]));
 
 function apply(filter) {
@@ -60,6 +67,7 @@ export function renderFilterBar() {
   }
   shownSession = state.session;
   $('filter-clear').hidden = !isFiltered(filter);
+  $('sort-by').value = currentSort();
   const chips = $('filter-chips');
   const signature = JSON.stringify([formatFilter(filter), facetCounts(list, filter), facetOptions(list)]);
   if (chips.dataset.signature === signature) return;
@@ -103,4 +111,10 @@ export function initFilterBar(onChange) {
     else input.blur();
   });
   $('filter-clear').addEventListener('click', () => apply(emptyFilter()));
+  const sort = $('sort-by');
+  sort.replaceChildren(...SORTS.map((value) => h('option', { value }, sortTitles[value])));
+  sort.addEventListener('change', () => {
+    setSort(sort.value);
+    change();
+  });
 }

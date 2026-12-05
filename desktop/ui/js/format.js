@@ -129,6 +129,32 @@ export function inOrder(list, order) {
   return [...list].sort((a, b) => rank(a) - rank(b));
 }
 
+export const SORTS = ['manual', 'waiting', 'activity', 'lines', 'name'];
+export const DEFAULT_SORT = 'manual';
+
+const waitingForYou = (agent) => agent.state === 'paused' && !agent.starting;
+const lastActivity = (agent) => agent.stateSince || agent.startedAt || 0;
+const linesChanged = (agent) => (agent.changes ? (agent.changes.insertions || 0) + (agent.changes.deletions || 0) : 0);
+const waitingSince = (agent) => agent.stateSince || Infinity;
+const newest = (a, b) => lastActivity(b) - lastActivity(a);
+
+const COMPARATORS = {
+  waiting: (a, b) => {
+    if (waitingForYou(a) !== waitingForYou(b)) return waitingForYou(a) ? -1 : 1;
+    if (!waitingForYou(a)) return newest(a, b);
+    const [first, second] = [waitingSince(a), waitingSince(b)];
+    return first === second ? 0 : first < second ? -1 : 1;
+  },
+  activity: newest,
+  lines: (a, b) => linesChanged(b) - linesChanged(a),
+  name: (a, b) => String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base', numeric: true }),
+};
+
+export function sortAgents(list, sort) {
+  const compare = COMPARATORS[sort];
+  return compare ? [...list].sort(compare) : list;
+}
+
 export function placeAgent(ids, id, to) {
   const rest = ids.filter((other) => other !== id);
   rest.splice(Math.min(Math.max(to, 0), rest.length), 0, id);

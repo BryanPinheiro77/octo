@@ -424,6 +424,49 @@ test('the filter of a session narrows every view and a vanished project leaves n
   assert.equal(state.filters.default, undefined);
 });
 
+test('every sort puts the agents in its order and keeps the core order for ties', async () => {
+  const { sortAgents, SORTS, DEFAULT_SORT } = await import('../js/format.js');
+  const ids = (list) => list.map((item) => item.id);
+  const list = [
+    agent({ id: 1, name: 'beta', state: 'paused', stateSince: NOW - 60_000, changes: { files: 1, insertions: 5, deletions: 5 } }),
+    agent({ id: 2, name: 'Alpha', state: 'working', stateSince: NOW - 5_000, changes: { files: 2, insertions: 100, deletions: 1 } }),
+    agent({ id: 3, name: 'alpha 10', state: 'paused', stateSince: NOW - 900_000 }),
+    agent({ id: 4, name: 'alpha 2', state: 'idle', stateSince: NOW - 20_000, changes: { files: 1, insertions: 10, deletions: 0 } }),
+    agent({ id: 5, name: 'gamma', state: 'paused', stateSince: null, startedAt: null }),
+    agent({ id: 6, name: 'delta', state: 'paused', starting: true, stateSince: NOW - 1_000_000 }),
+  ];
+  assert.deepEqual(SORTS, ['manual', 'waiting', 'activity', 'lines', 'name']);
+  assert.equal(DEFAULT_SORT, 'manual');
+  assert.equal(sortAgents(list, 'manual'), list, 'manual leaves the list as it came');
+  assert.equal(sortAgents(list, 'junk'), list, 'an unknown sort is manual');
+  assert.deepEqual(ids(sortAgents(list, 'waiting')), [3, 1, 5, 2, 4, 6], 'the longest wait first, an unknown wait last of the waiting, the others by last activity');
+  assert.deepEqual(ids(sortAgents(list, 'activity')), [2, 4, 1, 3, 6, 5], 'a missing time is the oldest');
+  assert.deepEqual(ids(sortAgents(list, 'lines')), [2, 1, 4, 3, 5, 6], 'no changes count as zero and ties keep the core order');
+  assert.deepEqual(ids(sortAgents(list, 'name')), [2, 4, 3, 1, 6, 5], 'case apart, numbers by value');
+  assert.deepEqual(ids(list), [1, 2, 3, 4, 5, 6], 'the list of the core is left as it was');
+});
+
+test('the sort of a session is remembered, defaults to manual and orders what every view shows', async () => {
+  const { state, visible, currentSort, setSort } = await import('../js/state.js');
+  state.session = 'default';
+  state.overview = { agents: [agent({ id: 1, name: 'b', stateSince: NOW - 10_000 }), agent({ id: 2, name: 'a', stateSince: NOW - 20_000 })] };
+  assert.equal(currentSort(), 'manual');
+  assert.deepEqual(visible().map((a) => a.id), [1, 2]);
+  setSort('name');
+  assert.equal(currentSort(), 'name');
+  assert.deepEqual(visible().map((a) => a.id), [2, 1]);
+  state.sorts.default = 'junk';
+  assert.equal(currentSort(), 'manual', 'a saved value that is no sort is manual');
+  setSort('manual');
+  assert.equal(state.sorts.default, undefined);
+  const filterbar = readFileSync(join(REPO, 'desktop/ui/js/filterbar.js'), 'utf8');
+  assert.match(filterbar, /setSort\(sort\.value\);\n\s*change\(\);/, 'a new sort redraws the views');
+  const grid = readFileSync(join(REPO, 'desktop/ui/js/grid.js'), 'utf8');
+  assert.match(grid, /currentSort\(\) === DEFAULT_SORT \?/, 'the grid keeps its own order only in manual');
+  const drag = readFileSync(join(REPO, 'desktop/ui/js/drag.js'), 'utf8');
+  assert.doesNotMatch(drag, /currentSort|sortAgents/, 'the sidebar order the drag edits is not a sort');
+});
+
 test('the project the board used to remember becomes a project filter', async () => {
   const { migrateProjects, parseFilter } = await import('../js/filter.js');
   const migrated = migrateProjects({ weekend: 'is:done' }, { default: 'acme/web', weekend: 'lab/infra', broken: 4 });

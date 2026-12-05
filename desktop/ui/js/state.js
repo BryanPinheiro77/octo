@@ -1,6 +1,6 @@
 import { deviceStorage as storage } from './device.js';
 import { emptyFilter, filterAgents, formatFilter, migrateProjects, parseFilter } from './filter.js';
-import { DEFAULT_GRID_SIZE, GRID_SIZES, OCTO_TAB, OVERVIEW_TAB, arrangeTabs, chosenEffort, chosenModel, effortChoices, inOrder } from './format.js';
+import { DEFAULT_GRID_SIZE, DEFAULT_SORT, GRID_SIZES, OCTO_TAB, OVERVIEW_TAB, SORTS, arrangeTabs, chosenEffort, chosenModel, effortChoices, inOrder, sortAgents } from './format.js';
 
 const SESSION_KEY = 'orkai.session';
 const EXPANDED_KEY = 'orkai.expanded';
@@ -19,6 +19,7 @@ const VIEW_KEY = 'orkai.view';
 const GRID_KEY = 'orkai.grid';
 const PROJECT_KEY = 'orkai.project';
 const FILTER_KEY = 'octo.filter';
+const SORT_KEY = 'octo.sort';
 const USAGE_KEY = 'orkai.usage';
 
 export const VIEWS = ['board', 'list', 'grid'];
@@ -29,6 +30,7 @@ const savedEfforts = storage.json(EFFORT_KEY, {});
 const savedOrder = storage.json(ORDER_KEY, {});
 const savedTabs = storage.json(TABS_KEY, []);
 const savedFilters = storage.json(FILTER_KEY, null);
+const savedSorts = storage.json(SORT_KEY, {});
 const savedProjects = storage.json(PROJECT_KEY, {});
 const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const filterTexts = isRecord(savedFilters) ? savedFilters : migrateProjects({}, isRecord(savedProjects) ? savedProjects : {});
@@ -70,6 +72,7 @@ export const state = {
   view: VIEWS.includes(storage.get(VIEW_KEY)) ? storage.get(VIEW_KEY) : 'board',
   gridSize: GRID_SIZES.includes(storage.get(GRID_KEY)) ? storage.get(GRID_KEY) : DEFAULT_GRID_SIZE,
   filters: filterTexts,
+  sorts: isRecord(savedSorts) ? savedSorts : {},
   previews: new Map(),
   peekAt: 0,
   details: null,
@@ -137,8 +140,19 @@ export function setFilter(filter) {
   storage.set(FILTER_KEY, JSON.stringify(state.filters));
 }
 
+export function currentSort() {
+  const sort = state.sorts[state.session];
+  return SORTS.includes(sort) ? sort : DEFAULT_SORT;
+}
+
+export function setSort(sort) {
+  if (sort === DEFAULT_SORT) delete state.sorts[state.session];
+  else state.sorts[state.session] = sort;
+  storage.set(SORT_KEY, JSON.stringify(state.sorts));
+}
+
 export function visible() {
-  return filterAgents(inSession(), currentFilter());
+  return sortAgents(filterAgents(inSession(), currentFilter()), currentSort());
 }
 
 export function setView(view) {
