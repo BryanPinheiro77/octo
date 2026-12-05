@@ -4043,3 +4043,97 @@ test('the queue sits under the terminal of the agent, in the page and in the boa
   assert.equal(PT['Send now'], 'Enviar agora');
   assert.equal(PT['{count} queued'], '{count} na fila');
 });
+
+test('a mute lasts an hour, until 8:00 or until it is lifted', async () => {
+  const { MUTE_HOUR_MS, muteUntil } = await import('../js/mute.js');
+  const at = (day, hour, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
+  assert.equal(muteUntil('hour', at(5, 10)), at(5, 11));
+  assert.equal(MUTE_HOUR_MS, 3_600_000);
+  assert.equal(muteUntil('tomorrow', at(5, 23, 30)), at(6, 8), 'at night it lasts until the next morning');
+  assert.equal(muteUntil('tomorrow', at(5, 2)), at(5, 8), 'before 8:00 the morning is still today');
+  assert.equal(muteUntil('tomorrow', at(5, 8)), at(6, 8), 'at 8:00 sharp the next morning is tomorrow');
+  assert.equal(muteUntil('always', at(5, 10)), null);
+});
+
+test('the window decides a mute like the core: questions always alert and a rule only counts until it ends', async () => {
+  const { DESKTOP_CHANNEL, PHONE_CHANNEL, alertFires } = await import('../js/mute.js');
+  const core = rust('src/mute.rs');
+  assert.match(core, /alert\.state != AgentState::Done/, 'only a finished agent can be muted');
+  const done = { id: 1, project: 'dev/app', state: 'done' };
+  const asking = { ...done, state: 'paused' };
+  const rules = (...list) => list.map(([kind, value, until]) => ({ target: { kind, value }, ...(until ? { until } : {}) }));
+  assert.equal(alertFires([], done, DESKTOP_CHANNEL, NOW), true);
+  assert.equal(alertFires(rules(['agent', 1]), done, DESKTOP_CHANNEL, NOW), false);
+  assert.equal(alertFires(rules(['agent', 2]), done, DESKTOP_CHANNEL, NOW), true);
+  assert.equal(alertFires(rules(['project', 'dev/app']), done, PHONE_CHANNEL, NOW), false);
+  assert.equal(alertFires(rules(['project', 'dev/other']), done, PHONE_CHANNEL, NOW), true);
+  assert.equal(alertFires(rules(['channel', 'phone']), done, PHONE_CHANNEL, NOW), false);
+  assert.equal(alertFires(rules(['channel', 'phone']), done, DESKTOP_CHANNEL, NOW), true);
+  assert.equal(alertFires(rules(['agent', 1], ['project', 'dev/app'], ['channel', 'desktop'], ['channel', 'phone']), asking, DESKTOP_CHANNEL, NOW), true, 'a question is never muted');
+  const hour = rules(['agent', 1, NOW + 1000]);
+  assert.equal(alertFires(hour, done, DESKTOP_CHANNEL, NOW + 999), false);
+  assert.equal(alertFires(hour, done, DESKTOP_CHANNEL, NOW + 1000), true, 'it ends at the stated millisecond');
+});
+
+test('an agent shows the mute that lasts longer, the project one included, with the time left', async () => {
+  const { agentMute, muteLeft, muteNote, muteSignature } = await import('../js/mute.js');
+  const mute = { id: 3, project: 'dev/app' };
+  const rule = (kind, value, until) => ({ target: { kind, value }, ...(until ? { until } : {}) });
+  assert.equal(agentMute([], mute, NOW), null);
+  assert.equal(agentMute([rule('agent', 9)], mute, NOW), null);
+  assert.equal(agentMute([rule('agent', 3, NOW - 1)], mute, NOW), null, 'an ended mute is gone');
+  assert.deepEqual(agentMute([rule('agent', 3, NOW + 5000)], mute, NOW).scope, 'agent');
+  assert.equal(agentMute([rule('agent', 3, NOW + 5000), rule('project', 'dev/app')], mute, NOW).scope, 'project', 'always outlasts an hour');
+  assert.equal(agentMute([rule('agent', 3, NOW + 9000), rule('project', 'dev/app', NOW + 5000)], mute, NOW).scope, 'agent');
+  assert.equal(muteLeft(rule('agent', 3), NOW), 'until you unmute it');
+  assert.equal(muteLeft(rule('agent', 3, NOW + 125_000), NOW), '2m05s left');
+  assert.equal(muteNote({ rule: rule('agent', 3), scope: 'agent' }, NOW), 'Alerts muted · until you unmute it');
+  assert.equal(muteNote({ rule: rule('project', 'p', NOW + 60_000), scope: 'project' }, NOW), 'Alerts muted for the project · 1m00s left');
+  assert.equal(muteSignature([], mute, NOW), '');
+  assert.notEqual(muteSignature([rule('agent', 3)], mute, NOW), muteSignature([rule('agent', 3, NOW + 5000)], mute, NOW));
+});
+
+test('the menu offers the three durations, or only the way back when the target is already muted', async () => {
+  const { agentTarget, muteChoices, muteMessage, projectTarget } = await import('../js/mute.js');
+  const target = agentTarget({ id: 3 });
+  assert.deepEqual(muteChoices(target, [], NOW).map((entry) => entry.choice), ['hour', 'tomorrow', 'always']);
+  const muted = [{ target }];
+  assert.deepEqual(muteChoices(target, muted, NOW), [{ text: 'Unmute alerts', choice: null }]);
+  assert.deepEqual(muteChoices(projectTarget('dev/app'), muted, NOW).length, 3, 'another target is not muted');
+  assert.deepEqual(muteMessage(target, 'hour', NOW), { type: 'mute', target: { kind: 'agent', value: 3 }, until: NOW + 3_600_000 });
+  assert.deepEqual(muteMessage(projectTarget('dev/app'), 'always', NOW), { type: 'mute', target: { kind: 'project', value: 'dev/app' }, until: null });
+  assert.deepEqual(muteMessage(target, null, NOW), { type: 'unmute', target: { kind: 'agent', value: 3 } });
+});
+
+test('an alert carries its project and the title does not count what a mute silenced', async () => {
+  const { detectAlerts, windowTitle } = await import('../js/alerts.js');
+  const { quietHere } = await import('../js/mute.js');
+  const { alerts } = detectAlerts(new Map([[1, 'working']]), [agent({ id: 1, state: 'done', project: 'dev/app' })], null, NOW, new Map());
+  assert.equal(alerts[0].project, 'dev/app');
+  const agents = [agent({ id: 1, state: 'done', project: 'dev/app' }), agent({ id: 2, state: 'done', project: 'dev/web' }), agent({ id: 3, state: 'paused', project: 'dev/app' })];
+  const rules = [{ target: { kind: 'project', value: 'dev/app' } }];
+  assert.equal(windowTitle(agents, (one) => quietHere(rules, one, NOW)), '‖1 ✔1 · Octo', 'the question still counts');
+  assert.equal(windowTitle(agents, (one) => quietHere([{ target: { kind: 'channel', value: 'desktop' } }], one, NOW)), '‖1 · Octo');
+  assert.equal(windowTitle(agents), '‖1 ✔2 · Octo');
+});
+
+test('the menus of the card, the row, the tab, the sidebar and the project header mute alerts through the protocol', async () => {
+  const source = (file) => readFileSync(join(REPO, 'desktop/ui/js', file), 'utf8');
+  const menu = source('mutemenu.js');
+  assert.match(menu, /export const canMute = \(\) => !activeDevice\(\);/, 'another computer keeps its own rules');
+  assert.match(source('sidebar.js'), /\.\.\.agentMuteItems\(agent\)/);
+  assert.match(source('tabs.js'), /\.\.\.\(findAgent\(id\) \? agentMuteItems\(findAgent\(id\)\) : \[\]\)/);
+  assert.match(source('board.js'), /oncontextmenu: \(event\) => openAgentMuteMenu\(event, agent\)/);
+  assert.match(source('board.js'), /muteSignature\(rulesOf\(state\.overview\), agent, now\(\)\)\]\);/, 'a card is redrawn when its mute changes');
+  assert.match(source('list.js'), /oncontextmenu: \(event\) => openAgentMuteMenu\(event, agent\)/);
+  assert.match(source('list.js'), /openProjectMuteMenu\(event, group\.project\)/, 'the project header offers it too');
+  assert.match(source('island.js'), /muteFlag\(rulesOf\(view\.overview\), agent, now\(\)\)/, 'the island shows the bell');
+  assert.match(source('main.js'), /alertFires\(rules, alert, DESKTOP_CHANNEL, now\(\)\)/, 'a muted agent raises no toast');
+  assert.match(source('pair.js'), /muteMessage\(PHONE_TARGET, muted \? null : 'always', now\(\)\)/, 'the pairing panel mutes the phone push');
+  assert.match(source('mute.js'), /import \{ ICON_BELL_OFF \} from '\.\/icons\.js';/, 'the indicator is the existing bell-off icon');
+  const core = rust('src/pwa/protocol.rs');
+  assert.match(core, /Mute \{\n\s+target: Target,/);
+  assert.match(core, /Unmute \{\n\s+target: Target,/);
+  assert.match(core, /pub mutes: Vec<Rule>,/, 'the overview carries the rules');
+  assert.match(rust('src/pwa/bridge.rs'), /pub const VERSION: u32 = 24;/);
+});

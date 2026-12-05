@@ -29,9 +29,12 @@ use ratatui::layout::Rect;
 use crate::browser;
 use crate::clipboard;
 use crate::launch::Launcher;
+use crate::mute::{self, Channel};
 use crate::notify::{self, Notifier};
+use crate::paths::Home;
 use crate::sound::{Chime, Player};
 use crate::terminal_profile::{self, Switch};
+use crate::util::now_ms;
 use app::{App, AppEvent};
 
 const TICK: Duration = Duration::from_millis(120);
@@ -162,8 +165,8 @@ fn spawn_ticker(tx: mpsc::Sender<AppEvent>) -> io::Result<()> {
         .map(|_| ())
 }
 
-fn deliver_alerts(app: &mut App, notifier: &Notifier, ring: bool, player: Option<&Player>) {
-    let alerts = app.take_alerts();
+fn deliver_alerts(app: &mut App, home: &Home, notifier: &Notifier, ring: bool, player: Option<&Player>) {
+    let alerts = mute::load(home).allowed(&app.take_alerts(), Channel::Desktop, now_ms());
     if alerts.is_empty() {
         return;
     }
@@ -209,6 +212,7 @@ fn drain(app: &mut App, rx: &Receiver<AppEvent>) {
 pub fn run(launcher: Launcher) -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
     let notifier = Notifier::start(launcher.config());
+    let home = launcher.store().home().clone();
     let ring = launcher.config().notify;
     let player = if launcher.config().notify_sound {
         Player::new(launcher.store().home(), launcher.config().notify_volume)
@@ -235,7 +239,7 @@ pub fn run(launcher: Launcher) -> io::Result<()> {
         drain(&mut app, &rx);
         app.flush_input();
         app.sync_attached_size();
-        deliver_alerts(&mut app, &notifier, ring, player.as_ref());
+        deliver_alerts(&mut app, &home, &notifier, ring, player.as_ref());
         deliver_clipboard(&mut app);
         deliver_link(&mut app);
         switch_profile(&mut profile, started);

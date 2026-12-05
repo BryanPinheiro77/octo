@@ -47,6 +47,22 @@ export function closeMenu() {
   }, motionMs('--motion-fast'));
 }
 
+export function menuItem(text, act) {
+  return h(
+    'button',
+    {
+      class: 'menu-item',
+      type: 'button',
+      role: 'menuitem',
+      onclick: () => {
+        closeMenu();
+        act();
+      },
+    },
+    h('span', null, text),
+  );
+}
+
 export function openMenu(anchor, items, above, onClose = null) {
   const menu = $('menu');
   menuEnded();

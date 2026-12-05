@@ -2,7 +2,9 @@ import { $, h, keep, place, svg } from './dom.js';
 import { tools } from './board.js';
 import { activity, alive, changeParts, duration, elapsed, glyph, groupByProject, kindColor, label, nameTone, subagentLine, testMark } from './format.js';
 import { t } from './i18n.js';
-import { ICON_BRANCH } from './icons.js';
+import { ICON_BELL, ICON_BELL_OFF, ICON_BRANCH } from './icons.js';
+import { agentMute, muteFlag, muteNote, muteSignature, rulesOf } from './mute.js';
+import { canMute, openAgentMuteMenu, openProjectMuteMenu } from './mutemenu.js';
 import { noMatches } from './filterbar.js';
 import { inSession, now, state, visible } from './state.js';
 
@@ -32,10 +34,10 @@ function row(agent, index, handlers) {
   const classes = ['row', waiting ? 'waiting' : '', agent.state === 'lost' ? 'lost' : ''].filter(Boolean).join(' ');
   return h(
     'div',
-    { class: classes, role: 'button', tabindex: '0', dataset: { agent: String(agent.id) }, onclick: () => handlers.open(agent) },
+    { class: classes, role: 'button', tabindex: '0', dataset: { agent: String(agent.id) }, onclick: () => handlers.open(agent), oncontextmenu: (event) => openAgentMuteMenu(event, agent) },
     h('span', { class: 'cell-index' }, String(index + 1)),
     h('span', { class: `cell-glyph glyph ${mark.tone}`, dataset: mark.spin ? { spin: '1' } : {} }, mark.text),
-    h('span', { class: `cell-name ${waiting ? 't-yellow' : nameTone(agent)}`, title: agent.name }, agent.name),
+    h('span', { class: `cell-name ${waiting ? 't-yellow' : nameTone(agent)}`, title: agent.name }, agent.name, muteFlag(rulesOf(state.overview), agent, now())),
     h('span', { class: 'cell-kind', style: `color:${kindColor(agent.kind)}` }, label(agent.kind)),
     h('span', { class: `cell-state ${time ? time.tone : ''}` }, time ? time.text : ''),
     h('span', { class: 'cell-alive' }, aliveTime(agent)),
@@ -69,6 +71,12 @@ function subRow(sub) {
   );
 }
 
+function muteButton(group) {
+  const mute = agentMute(rulesOf(state.overview), { id: null, project: group.project }, now());
+  const title = mute ? muteNote(mute, now()) : t('Mute alerts');
+  return h('button', { class: `icon-button list-mute${mute ? ' muted' : ''}`, type: 'button', title, 'aria-label': title, onclick: (event) => openProjectMuteMenu(event, group.project) }, svg(mute ? ICON_BELL_OFF : ICON_BELL));
+}
+
 function groupHead(group) {
   return h(
     'div',
@@ -76,11 +84,12 @@ function groupHead(group) {
     h('span', { class: 'swatch', style: `background:${group.color}` }),
     h('span', { class: 'list-project', style: `--project:${group.color}` }, group.project),
     h('span', { class: 'list-count' }, String(group.agents.length)),
+    canMute() ? muteButton(group) : null,
   );
 }
 
 function rowSignature(agent, index) {
-  return JSON.stringify([index, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.branch, agent.exit, agent.changes, agent.test]);
+  return JSON.stringify([index, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.branch, agent.exit, agent.changes, agent.test, muteSignature(rulesOf(state.overview), agent, now())]);
 }
 
 export function renderList(handlers) {
@@ -88,7 +97,7 @@ export function renderList(handlers) {
   const nodes = [];
   const shown = groupByProject(visible());
   for (const group of shown) {
-    nodes.push(keep(groups, group.project, `${group.color}:${group.agents.length}`, () => groupHead(group)));
+    nodes.push(keep(groups, group.project, `${group.color}:${group.agents.length}:${muteSignature(rulesOf(state.overview), { id: null, project: group.project }, now())}`, () => groupHead(group)));
     for (const agent of group.agents) {
       const at = index;
       nodes.push(keep(rows, agent.id, rowSignature(agent, at), () => row(agent, at, handlers)));

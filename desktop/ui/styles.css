@@ -578,6 +578,12 @@ button.statusbar-item:hover { color: var(--color-text); }
 .list-project { font-family: var(--font-mono); font-size: var(--text-sm); font-weight: 700; color: var(--project); }
 :root[data-theme="light"] .list-project { color: color-mix(in srgb, var(--project) 62%, #000000); }
 .list-count { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-faint); }
+.list-mute { width: 20px; height: 20px; margin-left: auto; opacity: 0; color: var(--color-text-faint); }
+.list-group:hover .list-mute, .list-mute:focus-visible, .list-mute.muted { opacity: 1; }
+.mute-flag { display: inline-flex; align-items: center; flex-shrink: 0; margin-left: 5px; color: var(--color-text-faint); vertical-align: middle; }
+.mute-flag svg { width: 12px; height: 12px; }
+.island-row .mute-flag { margin-left: 0; }
+.pair-mute .button { flex-shrink: 0; }
 .row { position: relative; display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 12px; flex-shrink: 0; border-radius: 8px; cursor: pointer; }
 .row:hover { background: var(--color-surface-raised); }
 .row.waiting { background: color-mix(in srgb, var(--color-waiting) 7%, transparent); }

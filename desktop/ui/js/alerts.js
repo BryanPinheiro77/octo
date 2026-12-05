@@ -24,6 +24,7 @@ export function detectAlerts(previous, agents, viewing, now, lastAlerts) {
       kind: agent.kind,
       state: agent.state,
       session: agent.session,
+      project: agent.project,
       cwd: agent.cwd,
       activity: agent.activity,
     });
@@ -31,9 +32,9 @@ export function detectAlerts(previous, agents, viewing, now, lastAlerts) {
   return { alerts, states };
 }
 
-export function windowTitle(agents) {
+export function windowTitle(agents, quiet = () => false) {
   const waiting = agents.filter((agent) => ai(agent) && agent.state === 'paused').length;
-  const done = agents.filter((agent) => ai(agent) && agent.state === 'done').length;
+  const done = agents.filter((agent) => ai(agent) && agent.state === 'done' && !quiet(agent)).length;
   const parts = [waiting ? `‖${waiting}` : '', done ? `✔${done}` : ''].filter(Boolean);
   return parts.length ? `${parts.join(' ')} · ${APP_TITLE}` : APP_TITLE;
 }

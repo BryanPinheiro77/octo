@@ -15,6 +15,7 @@ use crate::launch::{self, Launcher};
 use crate::model::{
     AgentId, AgentKind, AgentRecord, AgentState, ExitInfo, RuntimeInfo, Session, StatusReport, UiState, Worktree,
 };
+use crate::mute::{self, Mutes, Target};
 use crate::orchestrator::relay::{self, Follower};
 use crate::orchestrator::runner::Jobs;
 use crate::orchestrator::{CliEngine, Engine, Orchestrator, OrchestratorView, Sight, Sighting};
@@ -260,6 +261,7 @@ pub struct Hub {
     wake: Condvar,
     orchestrator: Option<Arc<Orchestrator>>,
     follower: Mutex<Follower>,
+    mutes: Mutex<Mutes>,
     jobs: Jobs,
 }
 
@@ -293,6 +295,7 @@ impl Hub {
 
     fn build(launcher: Launcher, host: String, orchestrator: Option<Arc<Orchestrator>>) -> Arc<Self> {
         Arc::new(Self {
+            mutes: Mutex::new(mute::load(launcher.store().home())),
             store: launcher.store().clone(),
             scanners: Mutex::new(Scanners {
                 changes: ChangeWatcher::default(),
@@ -328,6 +331,33 @@ impl Hub {
 
     pub fn orchestrator(&self) -> Option<&Arc<Orchestrator>> {
         self.orchestrator.as_ref()
+    }
+
+    pub fn mutes(&self) -> Mutes {
+        lock(&self.mutes).clone()
+    }
+
+    pub fn mute(&self, target: Target, until: Option<u64>) -> Result<(), String> {
+        self.change_mutes(|mutes, now| mutes.set(target, until, now))
+    }
+
+    pub fn unmute(&self, target: &Target) -> Result<(), String> {
+        self.change_mutes(|mutes, now| {
+            mutes.clear(target, now);
+            Ok(())
+        })
+    }
+
+    fn change_mutes(&self, change: impl FnOnce(&mut Mutes, u64) -> Result<(), String>) -> Result<(), String> {
+        {
+            let mut mutes = lock(&self.mutes);
+            let mut next = mutes.clone();
+            change(&mut next, now_ms())?;
+            mute::save(self.store.home(), &next).map_err(|err| format!("could not keep the muted alerts: {err}"))?;
+            *mutes = next;
+        }
+        self.nudge();
+        Ok(())
     }
 
     pub fn jobs(&self) -> &Jobs {
@@ -877,6 +907,7 @@ impl Hub {
             dirs: ui.session_dirs.iter().map(|(session, dir)| (session.clone(), shown(dir))).collect(),
             worktree: ui.worktree,
             kinds: self.kinds(),
+            mutes: lock(&self.mutes).active(now_ms()),
         }
     }
 
@@ -1331,6 +1362,33 @@ mod tests {
         hub.inner().agents.get_mut(&id).unwrap().status = None;
         hub.publish();
         assert!(hub.inner().published.is_some(), "only the first overview waits");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn muted_alerts_are_kept_across_hubs_shown_in_the_overview_and_expire_by_themselves() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-mutes-{}-{}", std::process::id(), now_ms()));
+        let (store, record) = record_of(&dir, 1, 1);
+        let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::new(launcher, "host".into());
+        hub.inner().agents.insert(record.id, tracked_agent(record.clone(), Link::Pending, None));
+        let hour = now_ms() + 60 * 60 * 1000;
+        hub.mute(Target::Agent(record.id), Some(hour)).unwrap();
+        hub.mute(Target::Channel(crate::mute::Channel::Phone), None).unwrap();
+        assert!(
+            hub.mute(Target::Agent(record.id), Some(1)).is_err(),
+            "a time in the past is refused and changes nothing"
+        );
+        let shown = hub.overview(&hub.inner()).mutes;
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().any(|rule| rule.target == Target::Agent(record.id) && rule.until == Some(hour)));
+        let launcher = Launcher::new(store, Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let reopened = Hub::new(launcher, "host".into());
+        assert_eq!(reopened.mutes(), hub.mutes(), "a new run of the app still knows what is muted");
+        hub.unmute(&Target::Agent(record.id)).unwrap();
+        assert_eq!(reopened.mutes().rules().len(), 2, "the other hub has not read the change");
+        assert_eq!(hub.overview(&hub.inner()).mutes.len(), 1);
+        assert_eq!(mute::load(hub.store().home()).rules().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

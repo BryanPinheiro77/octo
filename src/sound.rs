@@ -228,6 +228,7 @@ mod tests {
             kind: AgentKind::Claude,
             state,
             session: "default".into(),
+            project: "dev/work".into(),
             cwd: PathBuf::from("/work"),
             activity: String::new(),
         }

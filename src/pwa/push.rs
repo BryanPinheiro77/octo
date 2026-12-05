@@ -8,11 +8,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
 use crate::model::AgentId;
+use crate::mute::{self, Channel};
 use crate::notify::Alert;
 use crate::paths::Home;
 use crate::pwa::bridge;
 use crate::pwa::protocol::Push;
 use crate::pwa::relay;
+use crate::util::now_ms;
 
 pub const FILE: &str = "pwa-push.json";
 pub const EXPO_PUSH_URL: &str = "https://exp.host/--/api/v2/push/send";
@@ -250,10 +252,11 @@ pub fn announce_move(home: &Home, address: &str) {
 }
 
 pub fn notify(home: &Home, alerts: &[Alert]) {
+    let alerts = mute::load(home).allowed(alerts, Channel::Phone, now_ms());
     if alerts.is_empty() || phones(home).is_empty() {
         return;
     }
-    let (home, alerts) = (home.clone(), alerts.to_vec());
+    let home = home.clone();
     let _ = thread::Builder::new().name("orkai-push".into()).spawn(move || deliver_to(&home, EXPO_PUSH_URL, &alerts));
 }
 
@@ -297,6 +300,7 @@ mod tests {
             kind: AgentKind::Claude,
             state,
             session: "default".into(),
+            project: "dev/work".into(),
             cwd: "/work".into(),
             activity: String::new(),
         }
@@ -390,6 +394,21 @@ mod tests {
             (sent[3].to.as_str(), &sent[3].data),
             (OTHER, &Payload::Agent(Target { device: "d2".into(), agent: 7 }))
         );
+    }
+
+    #[test]
+    fn a_muted_alert_is_not_pushed_but_a_question_still_is() {
+        use crate::mute::{Mutes, Target};
+
+        let mut mutes = Mutes::default();
+        mutes.set(Target::Channel(Channel::Phone), None, 1).unwrap();
+        let alerts = [alert(4, "fix-login", AgentState::Paused), alert(7, "docs", AgentState::Done)];
+        let pushed = mutes.allowed(&alerts, Channel::Phone, 2);
+        let sent = messages(&[phone("c1", TOKEN, "d1")], &pushed);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].body, "fix-login is waiting for you");
+        let code = include_str!("push.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(code.contains("mute::load(home).allowed(alerts, Channel::Phone, now_ms())"));
     }
 
     #[test]

@@ -5,6 +5,7 @@ import { applyStatic, language, languageStale, t } from './i18n.js';
 import { providerIcon } from './icons.js';
 import { islandAgents, islandCounts, islandGroups, islandShape } from './islandview.js';
 import { glyph as kai, moodOf } from './kai.js';
+import { muteFlag, muteSignature, rulesOf } from './mute.js';
 import { applyTheme } from './theme.js';
 import { channel, invoke } from './transport.js';
 import { ringTip, systemMeters, usageRing, watchSystemUsage } from './usageview.js';
@@ -106,13 +107,14 @@ function row(agent, index) {
     h('span', { class: `glyph ${sign.tone}`, dataset: sign.spin ? { spin: '1' } : {} }, sign.text),
     icon(agent.kind),
     h('span', { class: `island-name ${nameTone(agent)}` }, agent.name),
+    muteFlag(rulesOf(view.overview), agent, now()),
     h('span', { class: `island-doing ${doing.tone}` }, doing.text || ''),
     time(agent),
   );
 }
 
 function renderList(layout) {
-  const signature = JSON.stringify([layout.more, layout.groups.map((group) => [group.project, group.color, group.agents.map((agent) => [agent.id, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.exit])])]);
+  const signature = JSON.stringify([layout.more, layout.groups.map((group) => [group.project, group.color, group.agents.map((agent) => [agent.id, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.exit, muteSignature(rulesOf(view.overview), agent, now())])])]);
   paint($('island-list'), signature, () => {
     let index = 0;
     const groups = layout.groups.map((group) =>

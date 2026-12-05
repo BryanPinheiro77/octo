@@ -47,6 +47,12 @@ pub(crate) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
     let _ = thread::Builder::new().name(name.to_string()).spawn(work);
 }
 
+fn muted(done: Result<(), String>, reply: &Sender<Event>) {
+    if let Err(problem) = done {
+        notice(reply, Tone::Warn, problem);
+    }
+}
+
 pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
     match message {
         PhoneMsg::Stop { agent } => stop(hub, agent, reply),
@@ -107,6 +113,8 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         | PhoneMsg::QueueMove { .. }
         | PhoneMsg::QueueRemove { .. }
         | PhoneMsg::QueueSendNow { .. }) => queue::handle(hub, queued, reply),
+        PhoneMsg::Mute { target, until } => muted(hub.mute(target, until), reply),
+        PhoneMsg::Unmute { target } => muted(hub.unmute(&target), reply),
         PhoneMsg::Orchestrator => match hub.orchestrator() {
             Some(octo) => octo.show(hub, reply),
             None => {

@@ -5,6 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::chat::ChatItem;
 use crate::folders::{MakeProblem, PlaceKind};
 use crate::model::{AgentId, AgentKind, AgentState, TestState};
+use crate::mute::{Rule, Target};
 use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserAnswer};
 use crate::queue::Queued;
 
@@ -72,6 +73,14 @@ pub enum PhoneMsg {
     QueueSendNow {
         agent: AgentId,
         id: u64,
+    },
+    Mute {
+        target: Target,
+        #[serde(default)]
+        until: Option<u64>,
+    },
+    Unmute {
+        target: Target,
     },
     Paste {
         text: String,
@@ -426,6 +435,8 @@ pub struct Overview {
     pub dirs: BTreeMap<String, String>,
     pub worktree: bool,
     pub kinds: Vec<AgentKind>,
+    #[serde(default)]
+    pub mutes: Vec<Rule>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -598,6 +609,7 @@ pub struct PlaceView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mute::Channel;
 
     #[test]
     fn a_phone_has_no_message_that_installs_an_agent() {
@@ -669,6 +681,18 @@ mod tests {
             (r#"{"type":"queueMove","agent":3,"id":2,"by":-1}"#, PhoneMsg::QueueMove { agent: 3, id: 2, by: -1 }),
             (r#"{"type":"queueRemove","agent":3,"id":2}"#, PhoneMsg::QueueRemove { agent: 3, id: 2 }),
             (r#"{"type":"queueSendNow","agent":3,"id":2}"#, PhoneMsg::QueueSendNow { agent: 3, id: 2 }),
+            (
+                r#"{"type":"mute","target":{"kind":"agent","value":3},"until":1700000000000}"#,
+                PhoneMsg::Mute { target: Target::Agent(3), until: Some(1_700_000_000_000) },
+            ),
+            (
+                r#"{"type":"mute","target":{"kind":"project","value":"dev/app"}}"#,
+                PhoneMsg::Mute { target: Target::Project("dev/app".into()), until: None },
+            ),
+            (
+                r#"{"type":"unmute","target":{"kind":"channel","value":"phone"}}"#,
+                PhoneMsg::Unmute { target: Target::Channel(Channel::Phone) },
+            ),
             (r#"{"type":"scroll","lines":-3}"#, PhoneMsg::Scroll { lines: -3 }),
             (r#"{"type":"peek","agents":[2,5],"rows":6}"#, PhoneMsg::Peek { agents: vec![2, 5], rows: 6 }),
             (r#"{"type":"details","agent":4}"#, PhoneMsg::Details { agent: 4 }),
@@ -1004,6 +1028,18 @@ mod tests {
         assert_eq!(value["type"], "state");
         assert_eq!(value["host"], "pc");
         assert_eq!(value["whereDir"], "/w");
+    }
+
+    #[test]
+    fn an_overview_without_mutes_still_reads_and_one_with_them_carries_the_rules() {
+        let old = r#"{"host":"pc","now":1,"session":"s","sessions":[],"agents":[],"whereDir":"/","dirs":{},"worktree":false,"kinds":[]}"#;
+        let overview: Overview = serde_json::from_str(old).unwrap();
+        assert!(overview.mutes.is_empty());
+        let rule = Rule { target: Target::Agent(2), until: Some(9) };
+        let sent = serde_json::to_value(Overview { mutes: vec![rule.clone()], ..overview }).unwrap();
+        assert_eq!(sent["mutes"], serde_json::json!([{"target": {"kind": "agent", "value": 2}, "until": 9}]));
+        let read: Overview = serde_json::from_value(sent).unwrap();
+        assert_eq!(read.mutes, [rule]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { rename } from './agent.js';
 import { $, h, svg } from './dom.js';
 import { closeMenu, menuShown, openMenu } from './dialogs.js';
+import { agentMuteItems } from './mutemenu.js';
 import { initTabDrag } from './drag.js';
 import { OVERVIEW_TAB, glyph, moveTab, tabRange } from './format.js';
 import { t } from './i18n.js';
@@ -114,6 +115,7 @@ function tabMenu(event, id) {
     item(pinned ? t('Unpin tab') : t('Pin tab'), () => setTabPinned(id, !pinned)),
     at > low ? item(t('Move left'), () => shiftTab(id, -1)) : null,
     at < high ? item(t('Move right'), () => shiftTab(id, 1)) : null,
+    ...(findAgent(id) ? agentMuteItems(findAgent(id)) : []),
     closable(id) ? item(t('Close'), () => actions.close(id)) : null,
   ];
   openMenu(event.currentTarget, items.filter(Boolean), false);

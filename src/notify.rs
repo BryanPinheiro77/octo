@@ -22,6 +22,7 @@ pub struct Alert {
     pub kind: AgentKind,
     pub state: AgentState,
     pub session: String,
+    pub project: String,
     pub cwd: PathBuf,
     pub activity: String,
 }
@@ -125,6 +126,7 @@ mod tests {
             kind: AgentKind::Claude,
             state,
             session: "default".into(),
+            project: "dev/app".into(),
             cwd: PathBuf::from("/work/app"),
             activity: "Allow Bash: npm test".into(),
         }

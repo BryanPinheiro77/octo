@@ -1,6 +1,8 @@
 import { $, h, keep, place, svg } from './dom.js';
 import { merge } from './agent.js';
 import { confirm } from './dialogs.js';
+import { muteFlag, muteSignature, rulesOf } from './mute.js';
+import { openAgentMuteMenu } from './mutemenu.js';
 import {
   COLUMNS,
   SPINNER,
@@ -113,13 +115,14 @@ function card(agent, handlers) {
     : null;
   return h(
     'article',
-    { class: classes, tabindex: '0', dataset: { agent: String(agent.id) }, onclick: handlers.open ? () => handlers.open(agent) : null },
+    { class: classes, tabindex: '0', dataset: { agent: String(agent.id) }, onclick: handlers.open ? () => handlers.open(agent) : null, oncontextmenu: (event) => openAgentMuteMenu(event, agent) },
     tools(agent),
     h(
       'div',
       { class: 'card-top' },
       h('span', { class: `glyph ${mark.tone}`, dataset: mark.spin ? { spin: '1' } : {} }, mark.text),
       h('span', { class: `card-name ${nameTone(agent)}` }, agent.name),
+      muteFlag(rulesOf(state.overview), agent, now()),
       h('span', { class: `card-time ${time ? time.tone : ''}` }, time ? time.text : ''),
     ),
     h(
@@ -215,7 +218,7 @@ function settleCards(board, before) {
 }
 
 function cardSignature(agent, handlers) {
-  return JSON.stringify([agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.project, agent.color, agent.branch, agent.exit, agent.changes, agent.test, agent.subagents, agent.queue, Boolean(handlers.open)]);
+  return JSON.stringify([agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.project, agent.color, agent.branch, agent.exit, agent.changes, agent.test, agent.subagents, agent.queue, Boolean(handlers.open), muteSignature(rulesOf(state.overview), agent, now())]);
 }
 
 export function renderBoard(handlers) {

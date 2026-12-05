@@ -1,6 +1,7 @@
 import { nextAttention, rename, renderAgent, renderAgentHead, renderStatus, restartWhenStopped } from './agent.js';
 import { checkAgentUpdates, watchAgentUpdates } from './agentupdates.js';
 import { detectAlerts, notice, windowTitle } from './alerts.js';
+import { DESKTOP_CHANNEL, alertFires, quietHere, rulesOf } from './mute.js';
 import { renderBoard, renderHead, spinBoard, stopOrRemove, tickBoard } from './board.js';
 import { mark, usesKai } from './brand.js';
 import { initQueue } from './queue.js';
@@ -27,7 +28,7 @@ import { needsCount, orchestratorView, viewRequest } from './orchestrator.js';
 import { openPairing, watchPhone } from './pair.js';
 import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, watchInstalls } from './settings.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
-import { currentFilter, findAgent, inSession, saveTabs, selectSession, setGridSize, setView, state, visible } from './state.js';
+import { currentFilter, findAgent, inSession, now, saveTabs, selectSession, setGridSize, setView, state, visible } from './state.js';
 import { initStatusBar, renderStatusBar } from './statusbar.js';
 import { RemoteView } from './remoteterm.js';
 import { initTabs, renderTabs, tabShown } from './tabs.js';
@@ -287,10 +288,11 @@ function raiseAlerts(agents) {
   const { alerts, states } = detectAlerts(alerting.previous, agents, watching() && document.hasFocus() ? state.active : null, Date.now(), alerting.last);
   alerting.previous = states;
   if (alerts.length) {
-    for (const alert of alerts) toast(notice(alert).text, notice(alert).tone);
+    const rules = rulesOf(state.overview);
+    for (const alert of alerts) if (alertFires(rules, alert, DESKTOP_CHANNEL, now())) toast(notice(alert).text, notice(alert).tone);
     invoke('alert', { alerts, language: language() }).catch((err) => toast(t('could not alert: {error}', { error: err }), 'warn'));
   }
-  const title = windowTitle(agents);
+  const title = windowTitle(agents, (agent) => quietHere(rulesOf(state.overview), agent, now()));
   if (title !== alerting.title) {
     alerting.title = title;
     currentWindow().setTitle(title).catch(() => {});

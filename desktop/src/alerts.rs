@@ -2,9 +2,11 @@ use std::path::PathBuf;
 
 use orkai::config::Config;
 use orkai::model::{AgentId, AgentKind, AgentState};
+use orkai::mute::Channel;
 use orkai::notify::{self, Alert, Notifier};
 use orkai::pwa::push;
 use orkai::sound::{Chime, Player};
+use orkai::util::now_ms;
 use serde::Deserialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_notification::NotificationExt;
@@ -23,6 +25,8 @@ pub struct AlertView {
     pub kind: AgentKind,
     pub state: AgentState,
     pub session: String,
+    #[serde(default)]
+    pub project: String,
     pub cwd: String,
     pub activity: String,
 }
@@ -35,6 +39,7 @@ impl From<AlertView> for Alert {
             kind: view.kind,
             state: view.state,
             session: view.session,
+            project: view.project,
             cwd: PathBuf::from(view.cwd),
             activity: view.activity,
         }
@@ -91,7 +96,8 @@ fn bounce_in_the_dock(_app: &AppHandle) {}
 pub fn alert(app: AppHandle, link: State<'_, Link>, alerts: Vec<AlertView>, language: Option<Language>) {
     let hub = link.hub();
     let launcher = hub.launcher();
-    let alerts: Vec<Alert> = alerts.into_iter().map(Alert::from).collect();
+    let everything: Vec<Alert> = alerts.into_iter().map(Alert::from).collect();
+    let alerts = hub.mutes().allowed(&everything, Channel::Desktop, now_ms());
     let delivery = plan(launcher.config(), &alerts, language.unwrap_or_default());
     if let Some(chime) = delivery.chime
         && let Some(player) = Player::new(hub.store().home(), launcher.config().notify_volume)
@@ -102,7 +108,7 @@ pub fn alert(app: AppHandle, link: State<'_, Link>, alerts: Vec<AlertView>, lang
         let _ = app.notification().builder().title(NOTIFICATION_TITLE).body(body).show();
         bounce_in_the_dock(&app);
     }
-    push::notify(hub.store().home(), &alerts);
+    push::notify(hub.store().home(), &everything);
     let notifier = Notifier::start(launcher.config());
     for alert in alerts {
         notifier.send(alert);
@@ -111,6 +117,8 @@ pub fn alert(app: AppHandle, link: State<'_, Link>, alerts: Vec<AlertView>, lang
 
 #[cfg(test)]
 mod tests {
+    use orkai::mute::{Mutes, Target};
+
     use super::*;
 
     fn alert(name: &str, state: AgentState) -> Alert {
@@ -120,6 +128,7 @@ mod tests {
             kind: AgentKind::Claude,
             state,
             session: "default".into(),
+            project: "dev/work".into(),
             cwd: "/work".into(),
             activity: String::new(),
         }
@@ -169,7 +178,7 @@ mod tests {
     fn every_alert_also_reaches_the_paired_phones_whatever_the_desktop_settings() {
         let code = include_str!("alerts.rs").split("#[cfg(test)]").next().unwrap();
         let command = code.split("pub fn alert(").nth(1).unwrap();
-        assert!(command.contains("push::notify(hub.store().home(), &alerts);"), "the alert command pushes");
+        assert!(command.contains("push::notify(hub.store().home(), &everything);"), "the alert command pushes");
         let notified =
             command.split("if let Some(body) = delivery.notification {").nth(1).unwrap().split('}').next().unwrap();
         assert!(!notified.contains("push::"), "turning the desktop notifications off keeps the phone ones");
@@ -222,5 +231,33 @@ mod tests {
         let language: Language = serde_json::from_str("\"pt-BR\"").unwrap();
         assert_eq!(language, Language::Portuguese);
         assert_eq!(serde_json::from_str::<Language>("\"en\"").unwrap(), Language::English);
+    }
+
+    #[test]
+    fn a_muted_project_stays_quiet_on_this_computer_but_a_question_still_rings() {
+        let mut mutes = Mutes::default();
+        mutes.set(Target::Project("dev/work".into()), None, 1).unwrap();
+        let heard = mutes.allowed(
+            &[alert("done-one", AgentState::Done), alert("asks", AgentState::Paused)],
+            Channel::Desktop,
+            2,
+        );
+        let delivery = plan(&Config::default(), &heard, Language::English);
+        assert_eq!(
+            delivery,
+            Delivery { chime: Some(Chime::Waiting), notification: Some("asks is waiting for you".into()) }
+        );
+        let quiet = mutes.allowed(&[alert("done-one", AgentState::Done)], Channel::Desktop, 2);
+        assert_eq!(plan(&Config::default(), &quiet, Language::English), Delivery { chime: None, notification: None });
+    }
+
+    #[test]
+    fn the_alert_command_filters_this_computer_with_the_rules_and_hands_the_phones_every_alert() {
+        let code = include_str!("alerts.rs").split("#[cfg(test)]").next().unwrap();
+        let command = code.split("pub fn alert(").nth(1).unwrap();
+        assert!(command.contains("hub.mutes().allowed(&everything, Channel::Desktop, now_ms())"));
+        assert!(command.contains("plan(launcher.config(), &alerts,"), "the chime and the toast use the unmuted ones");
+        assert!(command.contains("for alert in alerts"), "so does the notify command");
+        assert!(command.contains("push::notify(hub.store().home(), &everything)"), "the phones apply their own rules");
     }
 }

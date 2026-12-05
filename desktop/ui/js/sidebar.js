@@ -3,6 +3,7 @@ import { stopOrRemove } from './board.js';
 import { deleteSession, renameSession } from './commands.js';
 import { $, floating, h, keep, place, storage, svg } from './dom.js';
 import { ask, closeMenu, openMenu } from './dialogs.js';
+import { agentMuteItems } from './mutemenu.js';
 import { DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN, OCTO_RAIL_DEFAULT, OCTO_RAIL_MAX, OCTO_RAIL_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, SPINNER, USAGE_FOLDED, USAGE_WARN, WEEKLY_USAGE, agentTip, alive, detailsWidth, duration, flyoutPlace, glyph, kindColor, kindMark, label, octoRailWidth, plural, resetMoment, sessionMark, shortModel, sidebarWidth, subagentLine, usageColor, usageOrder, usageShown } from './format.js';
 import { language, t } from './i18n.js';
 import { ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_DETAILS_COLLAPSE, ICON_DETAILS_EXPAND, ICON_PLUS, ICON_SIDEBAR_COLLAPSE, ICON_SIDEBAR_EXPAND, providerIcon } from './icons.js';
@@ -158,7 +159,7 @@ function agentMenu(event, agent) {
   event.preventDefault();
   event.stopPropagation();
   const removeLabel = alive(agent) ? t('Stop') : t('Remove');
-  openMenu(event.currentTarget, [menuItem(t('Rename'), () => rename(agent)), menuItem(removeLabel, () => stopOrRemove(agent))], false);
+  openMenu(event.currentTarget, [menuItem(t('Rename'), () => rename(agent)), ...agentMuteItems(agent), menuItem(removeLabel, () => stopOrRemove(agent))], false);
 }
 
 function sessionItem(session, onSelect, onOpen) {

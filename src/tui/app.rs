@@ -181,6 +181,7 @@ impl AgentEntry {
             kind: self.kind(),
             state,
             session: self.record.session.clone(),
+            project: project_label(self.record.project_dir()),
             cwd: self.record.cwd.clone(),
             activity: self.status.as_ref().map(|s| s.activity.clone()).unwrap_or_default(),
         })
