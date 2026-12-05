@@ -8,6 +8,7 @@ use crate::folders::{MakeProblem, PlaceKind};
 use crate::model::{AgentId, AgentKind, AgentState, TestState};
 use crate::mute::{Rule, Target};
 use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserAnswer};
+use crate::pullrequest::{CheckState, PrState};
 use crate::queue::Queued;
 
 pub const VERSION: u32 = 2;
@@ -166,6 +167,11 @@ pub enum PhoneMsg {
         agent: AgentId,
         #[serde(default)]
         kind: Option<AgentKind>,
+    },
+    OpenPr {
+        agent: AgentId,
+        #[serde(default)]
+        commit: Option<String>,
     },
     CrossReview {
         agent: AgentId,
@@ -376,6 +382,13 @@ pub enum BridgeMsg {
         repo: String,
         command: String,
     },
+    PrCommit {
+        agent: AgentId,
+        message: String,
+    },
+    PrOffer {
+        agent: AgentId,
+    },
     Attached {
         seq: u64,
         path: Option<String>,
@@ -494,6 +507,20 @@ pub struct AgentView {
     pub continued_from: Option<AgentId>,
     #[serde(default)]
     pub continued_in: Option<AgentId>,
+    #[serde(default)]
+    pub pr: Option<PrView>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrView {
+    pub number: u64,
+    pub url: String,
+    pub state: PrState,
+    #[serde(default)]
+    pub checks: Option<CheckState>,
+    #[serde(default)]
+    pub failing: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1113,6 +1140,38 @@ mod tests {
         assert_eq!((agent.continued_from, agent.continued_in), (None, None));
         let sent = serde_json::to_value(AgentView { continued_from: Some(3), continued_in: Some(8), ..agent }).unwrap();
         assert_eq!((&sent["continuedFrom"], &sent["continuedIn"]), (&serde_json::json!(3), &serde_json::json!(8)));
+    }
+
+    #[test]
+    fn an_agent_without_a_pull_request_still_reads_and_one_with_it_carries_its_checks() {
+        let old = r#"{"id":1,"session":"s","name":"n","kind":"claude","state":"idle","starting":false,"activity":"","task":"","cwd":"/","project":"p","color":"red","startedAt":null,"stateSince":null,"turnStarted":null,"lastTurn":null,"branch":null,"exit":null}"#;
+        let agent: AgentView = serde_json::from_str(old).unwrap();
+        assert_eq!(agent.pr, None);
+        let pr = PrView {
+            number: 42,
+            url: "https://github.com/acme/app/pull/42".into(),
+            state: PrState::Open,
+            checks: Some(CheckState::Failing),
+            failing: vec!["build".into()],
+        };
+        let sent = serde_json::to_value(AgentView { pr: Some(pr.clone()), ..agent }).unwrap();
+        assert_eq!(
+            sent["pr"],
+            serde_json::json!({"number":42,"url":"https://github.com/acme/app/pull/42","state":"open","checks":"failing","failing":["build"]})
+        );
+        assert_eq!(serde_json::from_value::<AgentView>(sent).unwrap().pr, Some(pr));
+    }
+
+    #[test]
+    fn the_phone_and_the_desktop_can_ask_for_a_pull_request_with_or_without_a_commit_message() {
+        let plain: PhoneMsg = serde_json::from_str(r#"{"type":"openPr","agent":4}"#).unwrap();
+        assert_eq!(plain, PhoneMsg::OpenPr { agent: 4, commit: None });
+        let committing: PhoneMsg = serde_json::from_str(r#"{"type":"openPr","agent":4,"commit":"Fix it"}"#).unwrap();
+        assert_eq!(committing, PhoneMsg::OpenPr { agent: 4, commit: Some("Fix it".into()) });
+        let ask = serde_json::to_value(BridgeMsg::PrCommit { agent: 4, message: "Fix it".into() }).unwrap();
+        assert_eq!(ask, serde_json::json!({"type":"prCommit","agent":4,"message":"Fix it"}));
+        let offer = serde_json::to_value(BridgeMsg::PrOffer { agent: 4 }).unwrap();
+        assert_eq!(offer, serde_json::json!({"type":"prOffer","agent":4}));
     }
 
     #[test]

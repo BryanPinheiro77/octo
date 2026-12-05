@@ -361,6 +361,7 @@ mod tests {
             queue: Vec::new(),
             continued_from: None,
             continued_in: None,
+            pr: None,
         }
     }
 

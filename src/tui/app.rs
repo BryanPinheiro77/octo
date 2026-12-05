@@ -2873,6 +2873,7 @@ mod tests {
             branch: "orkai/physics-merge".into(),
             base: "0123abcd".into(),
             source: PathBuf::from("/repo"),
+            base_branch: None,
         };
         let task = review_task(&worktree);
         assert!(task.starts_with("Review the work on branch orkai/physics-merge since commit 0123abcd: "), "{task}");

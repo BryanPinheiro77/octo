@@ -929,7 +929,8 @@ test('the composer knows the same slash commands as the TUI, in the same order',
   const list = complete.slice(complete.indexOf('pub const COMMANDS'), complete.indexOf('];', complete.indexOf('pub const COMMANDS')));
   const usages = [...list.matchAll(/"(\/[^"]+)"/g)].map((match) => match[1]);
   assert.ok(usages.length >= 20, 'TUI commands not found');
-  assert.deepEqual(COMMANDS.map(([usage]) => usage), usages);
+  const desktopOnly = ['/pr'];
+  assert.deepEqual(COMMANDS.map(([usage]) => usage).filter((usage) => !desktopOnly.includes(usage)), usages);
 });
 
 test('tab fills the suggestion selected in the palette and the arrows move the selection', async () => {
@@ -4143,7 +4144,7 @@ test('the menus of the card, the row, the tab, the sidebar and the project heade
   assert.match(core, /Mute \{\n\s+target: Target,/);
   assert.match(core, /Unmute \{\n\s+target: Target,/);
   assert.match(core, /pub mutes: Vec<Rule>,/, 'the overview carries the rules');
-  assert.match(rust('src/pwa/bridge.rs'), /pub const VERSION: u32 = 27;/);
+  assert.match(rust('src/pwa/bridge.rs'), /pub const VERSION: u32 = 28;/);
 });
 
 const planEntry = (kind, used, resetsAt = NOW + 3_600_000, extra = {}) => ({ kind, windows: [{ label: '5h', used, resetsAt }], credits: null, problem: null, ...extra });
@@ -4205,7 +4206,7 @@ test('the warning and the way to continue are on the card, the row, the tab, the
   assert.match(source('tabs.js'), /findAgent\(id\) \? planFlag\(findAgent\(id\), true\) : null,/);
   assert.match(source('tabs.js'), /\.\.\.\(findAgent\(id\) \? handoffItems\(findAgent\(id\)\) : \[\]\)/, 'the tab menu offers it');
   assert.match(source('sidebar.js'), /\.\.\.handoffItems\(agent\)/);
-  assert.match(source('mutemenu.js'), /\[\.\.\.agentMuteItems\(agent\), \.\.\.handoffItems\(agent\)\]/, 'the card and the row menus offer it');
+  assert.match(source('mutemenu.js'), /\[\.\.\.agentMuteItems\(agent\), \.\.\.handoffItems\(agent\), \.\.\.prItems\(agent\)\]/, 'the card and the row menus offer it');
   assert.match(source('island.js'), /planChip\(warning, \{ short: true \}\)/, 'the island shows the warning');
   assert.match(source('handoffmenu.js'), /export const canContinue = \(\) => !activeDevice\(\);/, 'another computer keeps its own usage');
   assert.match(source('main.js'), /case 'usage':\n\s+state\.usage = message\.entries;\n\s+state\.usageAt = Date\.now\(\);\n\s+render\(\);/, 'a new usage redraws the warnings');
@@ -4224,4 +4225,112 @@ test('the core and the window rank the agents to continue in the same way', asyn
   const core = rust('src/pwa/protocol.rs');
   assert.match(core, /Continue \{\n\s+agent: AgentId,\n\s+#\[serde\(default\)\]\n\s+kind: Option<AgentKind>,/, 'the phone can ask for it too');
   assert.match(core, /pub plan_warn: u8,/, 'the overview carries the threshold');
+});
+
+const withPr = (pr, overrides) => agent({ branch: 'octo/fix', changes: { files: 2, insertions: 3, deletions: 1 }, pr, ...overrides });
+const PR = { number: 42, url: 'https://github.com/acme/app/pull/42', state: 'open', checks: null, failing: [] };
+
+test('a pull request can be opened from an agent in a worktree with work on its branch, and only once', async () => {
+  const { canOpenPr, hasWork, hasPr, openPrMessage } = await import('../js/pr.js');
+  assert.equal(canOpenPr(withPr(undefined)), true);
+  assert.equal(canOpenPr(withPr(null)), true, 'the hub sends null before there is one');
+  assert.equal(canOpenPr(withPr(PR)), false, 'it already has one');
+  assert.equal(canOpenPr(agent({ branch: null, changes: { files: 2 } })), false, 'not in a worktree');
+  assert.equal(canOpenPr(agent({ branch: 'octo/fix', changes: { files: 0 } })), false, 'nothing on the branch');
+  assert.equal(canOpenPr(agent({ branch: 'octo/fix' })), false, 'changes not read yet');
+  assert.equal(hasWork(null), false);
+  assert.equal(hasPr(withPr(PR)), true);
+  assert.deepEqual(openPrMessage(agent({ id: 7 })), { type: 'openPr', agent: 7 });
+  assert.deepEqual(openPrMessage(agent({ id: 7 }), 'Fix it'), { type: 'openPr', agent: 7, commit: 'Fix it' });
+});
+
+test('the pull request shows its checks as pending, passing, failing, merged or closed', async () => {
+  const { prSignature, prTitle, prTone } = await import('../js/pr.js');
+  assert.equal(prTone(null), null);
+  assert.equal(prTone(PR), 'none', 'no checks reported');
+  assert.equal(prTone({ ...PR, checks: 'pending' }), 'wait');
+  assert.equal(prTone({ ...PR, checks: 'passing' }), 'pass');
+  assert.equal(prTone({ ...PR, checks: 'failing' }), 'fail');
+  assert.equal(prTone({ ...PR, state: 'merged', checks: 'failing' }), 'merged', 'a merged pull request is done, whatever its checks said');
+  assert.equal(prTone({ ...PR, state: 'closed' }), 'closed');
+  assert.equal(prTitle(PR), 'Pull request #42');
+  assert.equal(prTitle({ ...PR, checks: 'failing', failing: ['build', 'lint'] }), 'Pull request #42 · checks failing: build, lint');
+  assert.equal(prTitle({ ...PR, checks: 'failing' }), 'Pull request #42 · checks failing');
+  assert.equal(prTitle({ ...PR, checks: 'pending' }), 'Pull request #42 · checks running');
+  assert.equal(prTitle({ ...PR, state: 'merged' }), 'Pull request #42 · merged');
+  assert.equal(prSignature(agent({})), null);
+  assert.notDeepEqual(prSignature(withPr(PR)), prSignature(withPr({ ...PR, checks: 'failing' })), 'a card is redrawn when the checks change');
+});
+
+test('failing checks alert once per failing state and ask the agent to fix them through the queue', async () => {
+  const { checksAlert, checksNotice, detectChecksAlerts, failingSignature, fixMessage, fixText } = await import('../js/pr.js');
+  const failing = (names) => withPr({ ...PR, checks: 'failing', failing: names }, { state: 'idle' });
+  const passing = withPr({ ...PR, checks: 'passing' }, { state: 'idle' });
+  let seen = detectChecksAlerts(new Map(), [passing]);
+  assert.deepEqual(seen.alerts, [], 'nothing fails');
+  seen = detectChecksAlerts(seen.signatures, [failing(['build'])]);
+  assert.equal(seen.alerts.length, 1, 'the checks start failing');
+  seen = detectChecksAlerts(seen.signatures, [failing(['build'])]);
+  assert.deepEqual(seen.alerts, [], 'the next polls of the same failure are quiet');
+  seen = detectChecksAlerts(seen.signatures, [failing(['build', 'lint'])]);
+  assert.equal(seen.alerts.length, 1, 'another failure is news');
+  seen = detectChecksAlerts(seen.signatures, [passing]);
+  seen = detectChecksAlerts(seen.signatures, [failing(['build'])]);
+  assert.equal(seen.alerts.length, 1, 'failing again after passing alerts again');
+  assert.deepEqual(detectChecksAlerts(new Map(), [failing(['build'])]).alerts, [], 'what already fails when the window opens is not news');
+  assert.deepEqual(detectChecksAlerts(new Map([[1, '']]), [withPr({ ...PR, state: 'merged', checks: 'failing', failing: ['x'] })]).alerts, [], 'a merged pull request alerts nobody');
+  assert.deepEqual(detectChecksAlerts(new Map([[1, '']]), [{ ...failing(['x']), kind: 'terminal' }]).alerts, [], 'a terminal is not asked to fix anything');
+  assert.equal(failingSignature(passing), '');
+  assert.equal(failingSignature(failing([])), 'failing');
+
+  const one = failing(['build', 'lint']);
+  assert.deepEqual(checksAlert(one), { id: 1, name: 'physics-merge', kind: 'claude', state: 'paused', session: 'default', project: undefined, cwd: undefined, activity: 'Checks failing on pull request #42' }, 'the alert goes through the same path as a question, so the mute rules decide');
+  assert.equal(checksNotice(one), 'physics-merge: checks failing on PR #42 · build, lint');
+  assert.equal(fixText(one), 'The checks of pull request #42 are failing: build, lint. Look at why they fail, fix it and push the fix to the same branch.');
+  assert.deepEqual(fixMessage(one), { type: 'enqueue', agent: 1, text: fixText(one), now: true }, 'an idle agent gets it at once');
+  assert.equal(fixMessage({ ...one, state: 'working' }).now, false, 'a working agent gets it after its turn');
+  assert.equal(fixMessage({ ...one, state: 'exited' }), null, 'a stopped agent cannot');
+  assert.equal(fixMessage(agent({})), null);
+});
+
+test('the pull request is on the card, the tab, the menus, the /pr command and the alerts, and the core speaks the same protocol', async () => {
+  const source = (file) => readFileSync(join(REPO, 'desktop/ui/js', file), 'utf8');
+  assert.match(source('board.js'), /prFlag\(agent\),\n\s+text,\n/, 'the card shows it');
+  assert.match(source('board.js'), /planSignature\(agent\), prSignature\(agent\)/, 'and is redrawn when it changes');
+  assert.match(source('tabs.js'), /findAgent\(id\) \? prFlag\(findAgent\(id\), true\) : null,/, 'the tab shows it');
+  assert.match(source('tabs.js'), /\.\.\.\(findAgent\(id\) \? prItems\(findAgent\(id\)\) : \[\]\)/, 'the tab menu offers it');
+  assert.match(source('sidebar.js'), /\.\.\.prItems\(agent\)/);
+  assert.match(source('prmenu.js'), /export const canPr = \(\) => !activeDevice\(\);/, 'another computer opens its own');
+  assert.match(source('prmenu.js'), /invoke\('open_link', \{ url \}\)/, 'the link opens through the existing path');
+  assert.match(source('commands.js'), /\['\/pr', t\('Open a pull request from the agent branch'\)\]/);
+  assert.match(source('commands.js'), /case 'pr':\n\s+agentCommand\(openPullRequest\);/);
+  assert.match(source('main.js'), /case 'prCommit':\n\s+askPrCommit\(message\);/, 'uncommitted changes are asked about');
+  assert.match(source('main.js'), /case 'prOffer':\n\s+offerPr\(message\);/, 'a pick offers it');
+  assert.match(source('main.js'), /label: t\('Ask the agent to fix'\), run: \(\) => askToFix\(agent\)/);
+  assert.match(source('main.js'), /alertFires\(rules, checksAlert\(agent\), DESKTOP_CHANNEL, now\(\)\)/, 'a muted agent raises no toast for its checks either');
+  const core = rust('src/pwa/protocol.rs');
+  assert.match(core, /OpenPr \{\n\s+agent: AgentId,\n\s+#\[serde\(default\)\]\n\s+commit: Option<String>,/);
+  assert.match(core, /PrCommit \{\n\s+agent: AgentId,\n\s+message: String,/);
+  assert.match(core, /PrOffer \{\n\s+agent: AgentId,/);
+  assert.match(core, /pub pr: Option<PrView>,/);
+});
+
+test('the commit question and the fix request use the dialog and the queue of the app', async () => {
+  const menu = readFileSync(join(REPO, 'desktop/ui/js/prmenu.js'), 'utf8');
+  assert.match(menu, /const commit = await ask\(\{/);
+  assert.match(menu, /value: message\.message,/, 'the message starts as the task title the hub proposed');
+  assert.match(menu, /if \(commit\) send\(openPrMessage\(agent, commit\)\);/);
+  assert.match(menu, /const message = fixMessage\(agent\);\n\s+if \(!message\) return toast/);
+  const toast = readFileSync(join(REPO, 'desktop/ui/js/toast.js'), 'utf8');
+  assert.match(toast, /onclick: \(\) => \{ dismiss\(node\); action\.run\(\); \}/, 'the toast offers its action once');
+});
+
+test('the pull request texts read in Portuguese and the hub notices of the flow are translated', async () => {
+  const { translate, translateHub } = await import('../js/i18n.js');
+  assert.equal(translate('pt-BR', 'Ask the agent to fix'), 'Pedir ao agente para corrigir');
+  assert.equal(translate('pt-BR', 'Pull request #{number} · checks failing: {names}', { number: 3, names: 'build' }), 'Pull request #3 · checks falhando: build');
+  assert.equal(translateHub('pt-BR', 'pull request #42 opened for octo/fix'), 'pull request #42 aberto para octo/fix');
+  assert.equal(translateHub('pt-BR', 'octo/fix already has pull request #42'), 'octo/fix já tem o pull request #42');
+  assert.match(translateHub('pt-BR', 'the GitHub CLI is not logged in; run `gh auth login` in a terminal'), /gh auth login/);
+  assert.match(translateHub('pt-BR', 'the GitHub CLI (gh) is not installed; install it from https://cli.github.com and run `gh auth login`'), /não está instalado/);
 });

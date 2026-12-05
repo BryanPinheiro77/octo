@@ -129,6 +129,14 @@ pub struct Worktree {
     pub branch: String,
     pub base: String,
     pub source: PathBuf,
+    #[serde(default)]
+    pub base_branch: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -165,6 +173,8 @@ pub struct AgentRecord {
     pub continued_from: Option<AgentId>,
     #[serde(default)]
     pub continued_in: Option<AgentId>,
+    #[serde(default)]
+    pub pr: Option<PullRequest>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -568,6 +578,7 @@ mod tests {
             branch: "orkai/n".into(),
             base: "abc".into(),
             source: PathBuf::from("/repo/app"),
+            base_branch: None,
         });
         assert_eq!(record.project_dir(), Path::new("/repo/app"));
         let saved = serde_json::to_string(&record).unwrap();

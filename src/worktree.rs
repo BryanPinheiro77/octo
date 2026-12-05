@@ -187,6 +187,7 @@ pub fn create(home: &Home, id: AgentId, name: &str, source: &Path) -> io::Result
     let prefix = run(source, &["rev-parse", "--show-prefix"])?;
     let base = run(&repo, &["rev-parse", "--verify", "HEAD^{commit}"])
         .map_err(|_| invalid("the repository has no commits yet; commit once before starting agents in worktrees"))?;
+    let base_branch = current_branch(&repo).ok();
     let branch = free_branch(&repo, name)?;
     create_private_dir(&home.worktrees_dir())?;
     let path = home.worktree_dir(id);
@@ -199,7 +200,7 @@ pub fn create(home: &Home, id: AgentId, name: &str, source: &Path) -> io::Result
     }
     let relative: PathBuf = prefix.split('/').filter(|part| !part.is_empty()).collect();
     let cwd = Some(path.join(relative)).filter(|dir| dir.is_dir()).unwrap_or_else(|| path.clone());
-    Ok((Worktree { repo, path, branch, base, source: source.to_path_buf() }, cwd))
+    Ok((Worktree { repo, path, branch, base, source: source.to_path_buf(), base_branch }, cwd))
 }
 
 fn ignored(repo: &Path, paths: &[String]) -> Vec<String> {
@@ -645,6 +646,7 @@ mod tests {
         assert_eq!(worktree.path, r.home.worktree_dir(7));
         assert_eq!(worktree.source, source);
         assert_eq!(worktree.base, git_in(&r.repo, &["rev-parse", "HEAD"]));
+        assert_eq!(worktree.base_branch.as_deref(), Some("main"), "the branch it was created from, for pull requests");
         assert!(worktree.repo.join("app").join("lib.txt").is_file());
         assert_eq!(git_in(&worktree.repo, &["branch", "--show-current"]), "main");
         assert_eq!(cwd, worktree.path.join("app"));
@@ -967,6 +969,7 @@ mod tests {
             branch: "orkai/x".into(),
             base: "abc".into(),
             source: PathBuf::from(repo),
+            base_branch: None,
         }
     }
 
@@ -996,6 +999,7 @@ mod tests {
             effort: None,
             continued_from: None,
             continued_in: None,
+            pr: None,
         };
         let web = Worktree { source: PathBuf::from("/src/web/app"), ..tree("/src/web") };
         let records = [record(1, None), record(2, Some(web))];

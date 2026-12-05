@@ -21,6 +21,7 @@ pub mod orchestrator;
 pub mod paths;
 pub mod project;
 pub mod protocol;
+pub mod pullrequest;
 pub mod pwa;
 pub mod queue;
 pub mod skills;

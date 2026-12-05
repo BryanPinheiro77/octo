@@ -711,6 +711,27 @@ export const PT = {
   'An agent shows a warning, with a way to continue its task in another agent, once its plan passes this percent.': 'O agente mostra um aviso, com um jeito de continuar a tarefa em outro agente, quando o plano dele passa dessa porcentagem.',
   'Continue by itself when a plan is full': 'Continuar sozinho quando um plano acaba',
   'When the plan of a working agent reaches 100%, an agent of another plan takes over in the same folder. Once per agent.': 'Quando o plano de um agente que trabalha chega a 100%, um agente de outro plano assume na mesma pasta. Uma vez por agente.',
+  'Open a pull request from the agent branch': 'Abrir um pull request da branch do agente',
+  'Open pull request': 'Abrir pull request',
+  'View pull request #{number}': 'Ver o pull request #{number}',
+  'Commit before opening the pull request?': 'Commitar antes de abrir o pull request?',
+  '{name} has changes that are not committed. They are committed with this message, pushed with the branch and included in the pull request.': '{name} tem mudanças que não foram commitadas. Elas são commitadas com esta mensagem, enviadas com a branch e entram no pull request.',
+  'Commit and open': 'Commitar e abrir',
+  'Open a pull request for {name}?': 'Abrir um pull request de {name}?',
+  '{branch} is merged here. A pull request on GitHub, with the GitHub CLI you are logged in with, shares it with your team.': '{branch} foi mergeada aqui. Um pull request no GitHub, com o GitHub CLI em que você está logado, compartilha o trabalho com o seu time.',
+  '{name} cannot take a message now.': '{name} não pode receber uma mensagem agora.',
+  'Asked {name} to fix the checks': 'Pedi a {name} para corrigir os checks',
+  'Ask the agent to fix': 'Pedir ao agente para corrigir',
+  'Checks failing on pull request #{number}': 'Checks falhando no pull request #{number}',
+  '{name}: checks failing on PR #{number}': '{name}: checks falhando no PR #{number}',
+  'PR #{number}': 'PR #{number}',
+  'Pull request #{number}': 'Pull request #{number}',
+  'Pull request #{number} · merged': 'Pull request #{number} · mergeado',
+  'Pull request #{number} · closed': 'Pull request #{number} · fechado',
+  'Pull request #{number} · checks failing': 'Pull request #{number} · checks falhando',
+  'Pull request #{number} · checks failing: {names}': 'Pull request #{number} · checks falhando: {names}',
+  'Pull request #{number} · checks running': 'Pull request #{number} · checks rodando',
+  'Pull request #{number} · checks passing': 'Pull request #{number} · checks passando',
 };
 
 export const HUB = [
@@ -800,6 +821,14 @@ export const HUB = [
   [/^no other agent has room in its plan$/, () => 'nenhum outro agente tem espaço no plano'],
   [/^(.+) continues (.+) in the same folder$/, (m) => `${m[1]} continua ${m[2]} na mesma pasta`],
   [/^could not continue (.+?) in (.+?): (.*)$/, (m) => `não foi possível continuar ${m[1]} em ${m[2]}: ${m[3]}`],
+  [/^opening a pull request for (.+)…$/, (m) => `abrindo um pull request de ${m[1]}…`],
+  [/^pull request #(\S+) opened for (.+)$/, (m) => `pull request #${m[1]} aberto para ${m[2]}`],
+  [/^(.+) already has pull request #(\S+)$/, (m) => `${m[1]} já tem o pull request #${m[2]}`],
+  [/^wait for (.+) to finish \(or stop it\) before opening a pull request$/, (m) => `espere ${m[1]} terminar (ou pare-o) antes de abrir o pull request`],
+  [/^could not open a pull request: (.*)$/, (m) => `não foi possível abrir o pull request: ${m[1]}`],
+  [/^the pull request #(\S+) was not recorded: (.*)$/, (m) => `o pull request #${m[1]} foi aberto, mas não ficou registrado: ${m[2]}`],
+  [/^the GitHub CLI \(gh\) is not installed; install it from (\S+) and run `gh auth login`$/, (m) => `o GitHub CLI (gh) não está instalado; instale em ${m[1]} e rode \`gh auth login\``],
+  [/^the GitHub CLI is not logged in; run `gh auth login` in a terminal$/, () => 'o GitHub CLI não está logado; rode `gh auth login` num terminal'],
 ];
 
 const current = (() => {

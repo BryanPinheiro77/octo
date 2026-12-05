@@ -15,6 +15,7 @@ use crate::orchestrator::{relay, runner};
 use crate::paths::{expand_tilde, user_home};
 use crate::project;
 use crate::protocol::ClientMsg;
+use crate::pullrequest::{self, Problem, Request};
 use crate::pwa::hub::{Event, Hub};
 use crate::pwa::protocol::{
     BridgeMsg, CommitView, Details, Dir, EffortView, FileView, FolderHit, ModelView, OverlapView, PhoneMsg, PlaceView,
@@ -84,6 +85,7 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
             let (hub, reply) = (Arc::clone(hub), reply.clone());
             spawn("orkai-pwa-continue", move || continue_agent(&hub, agent, kind, &reply));
         }
+        PhoneMsg::OpenPr { agent, commit } => open_pr(hub, agent, commit, reply),
         PhoneMsg::CrossReview { agent, reviewer } => cross_review(hub, agent, &reviewer, reply),
         PhoneMsg::Tests { agent } => tests(hub, agent, reply),
         PhoneMsg::Skills { kind, cwd } => list_skills(kind, &cwd, reply),
@@ -439,6 +441,67 @@ pub(crate) fn continue_agent(hub: &Arc<Hub>, agent: AgentId, kind: Option<AgentK
     hub.nudge();
 }
 
+fn open_pr(hub: &Arc<Hub>, agent: AgentId, commit: Option<String>, reply: &Sender<Event>) {
+    let Some(record) = hub.record(agent) else { return };
+    let Some(worktree) = record.worktree.clone() else {
+        return notice(reply, Tone::Warn, "this agent does not run in its own worktree");
+    };
+    if matches!(hub.state(agent), Some(AgentState::Working | AgentState::Paused)) {
+        return notice(
+            reply,
+            Tone::Warn,
+            format!("wait for {} to finish (or stop it) before opening a pull request", record.name),
+        );
+    }
+    notice(reply, Tone::Info, format!("opening a pull request for {}…", worktree.branch));
+    let (hub, reply) = (Arc::clone(hub), reply.clone());
+    spawn("orkai-pwa-pr", move || {
+        let runner = hub.runner();
+        let title = pullrequest::title(&record);
+        if commit.is_none() {
+            match pullrequest::needs_commit(runner.as_ref(), &worktree) {
+                Ok(true) => {
+                    let _ = reply.send(Event::Reply(BridgeMsg::PrCommit { agent, message: title }));
+                    return;
+                }
+                Ok(false) => {}
+                Err(problem) => return pr_problem(&reply, &problem),
+            }
+        }
+        let body = pullrequest::body(&record.task, &worktree::files(&worktree).unwrap_or_default());
+        let request = Request { title: &title, body: &body, commit: commit.as_deref() };
+        match pullrequest::open(runner.as_ref(), &worktree, &request) {
+            Ok(opened) => {
+                let number = opened.pr.number;
+                if let Err(err) = save_pr(hub.store(), agent, opened.pr) {
+                    return notice(&reply, Tone::Error, format!("the pull request #{number} was not recorded: {err}"));
+                }
+                let text = if opened.created {
+                    format!("pull request #{number} opened for {}", worktree.branch)
+                } else {
+                    format!("{} already has pull request #{number}", worktree.branch)
+                };
+                notice(&reply, Tone::Success, text);
+                hub.check_pull_requests_now();
+            }
+            Err(problem) => pr_problem(&reply, &problem),
+        }
+    });
+}
+
+fn pr_problem(reply: &Sender<Event>, problem: &Problem) {
+    match problem {
+        Problem::Missing | Problem::SignedOut => notice(reply, Tone::Warn, problem.to_string()),
+        Problem::Failed(text) => notice(reply, Tone::Error, format!("could not open a pull request: {text}")),
+    }
+}
+
+pub(crate) fn save_pr(store: &Store, agent: AgentId, pr: crate::model::PullRequest) -> std::io::Result<()> {
+    let mut record = store.load_agent(agent)?;
+    record.pr = Some(pr);
+    store.save_agent(&record)
+}
+
 pub fn mark_continued(store: &Store, from: AgentId, to: AgentId) {
     if let Ok(mut record) = store.load_agent(from) {
         record.continued_in = Some(to);
@@ -735,6 +798,7 @@ fn pick(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {
         for loser in losers {
             discard(hub, loser, reply);
         }
+        let _ = reply.send(Event::Reply(BridgeMsg::PrOffer { agent }));
     });
 }
 

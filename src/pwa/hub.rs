@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 use std::io;
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -22,8 +23,9 @@ use crate::orchestrator::runner::Jobs;
 use crate::orchestrator::{CliEngine, Engine, Orchestrator, OrchestratorView, Sight, Sighting};
 use crate::paths::Home;
 use crate::protocol::{ClientMsg, HolderMsg};
+use crate::pullrequest::{self, PrState, Problem, Runner, Status, System};
 use crate::pwa::protocol::{
-    AgentView, BridgeMsg, ChangeCount, Overview, PhoneMsg, SessionView, SubagentView, UsageEntry, UsageWindow,
+    AgentView, BridgeMsg, ChangeCount, Overview, PhoneMsg, PrView, SessionView, SubagentView, UsageEntry, UsageWindow,
 };
 use crate::queue::{self, Queue};
 use crate::store::Store;
@@ -69,6 +71,7 @@ struct Tracked {
     launch_model: Option<String>,
     child_pid: Option<u32>,
     queue: Queue,
+    pr_status: Option<Status>,
 }
 
 impl Tracked {
@@ -163,7 +166,34 @@ impl Tracked {
             queue: self.queue.items().to_vec(),
             continued_from: self.record.continued_from,
             continued_in: self.record.continued_in,
+            pr: self.pr_view(),
         }
+    }
+
+    fn pr_view(&self) -> Option<PrView> {
+        let pr = self.record.pr.as_ref()?;
+        let known = self.pr_status.as_ref().filter(|status| status.number == pr.number);
+        Some(PrView {
+            number: pr.number,
+            url: pr.url.clone(),
+            state: known.map_or(PrState::Open, |status| status.state),
+            checks: known.and_then(|status| status.checks),
+            failing: known.map(|status| status.failing.clone()).unwrap_or_default(),
+        })
+    }
+
+    fn pr_dir(&self) -> PathBuf {
+        self.record.worktree.as_ref().map_or_else(|| self.record.cwd.clone(), |worktree| worktree.path.clone())
+    }
+
+    fn pr_polled(&self) -> Option<u64> {
+        let pr = self.record.pr.as_ref()?;
+        let open = self
+            .pr_status
+            .as_ref()
+            .filter(|status| status.number == pr.number)
+            .is_none_or(|status| status.state == PrState::Open);
+        open.then_some(pr.number)
     }
 
     fn running_model(&self, status: &StatusReport) -> Option<String> {
@@ -260,6 +290,8 @@ struct Inner {
     usage_busy: bool,
     scan_at: Option<Instant>,
     scan_busy: bool,
+    checks_at: Option<Instant>,
+    checks_busy: bool,
     relaunching: HashSet<AgentId>,
     continuing: HashSet<AgentId>,
     drained: BTreeMap<AgentId, u64>,
@@ -301,6 +333,7 @@ pub struct Hub {
     follower: Mutex<Follower>,
     mutes: Mutex<Remembered>,
     jobs: Jobs,
+    runner: Arc<dyn Runner>,
 }
 
 struct Tools {
@@ -323,15 +356,24 @@ enum Check {
 
 impl Hub {
     pub fn new(launcher: Launcher, host: String) -> Arc<Self> {
-        Self::build(launcher, host, None)
+        Self::build(launcher, host, None, Arc::new(System))
+    }
+
+    pub fn with_runner(launcher: Launcher, host: String, runner: Arc<dyn Runner>) -> Arc<Self> {
+        Self::build(launcher, host, None, runner)
     }
 
     pub fn orchestrating(launcher: Launcher, host: String, engine: Arc<dyn Engine>) -> Arc<Self> {
         let orchestrator = Orchestrator::open(launcher.store().home(), engine);
-        Self::build(launcher, host, Some(orchestrator))
+        Self::build(launcher, host, Some(orchestrator), Arc::new(System))
     }
 
-    fn build(launcher: Launcher, host: String, orchestrator: Option<Arc<Orchestrator>>) -> Arc<Self> {
+    fn build(
+        launcher: Launcher,
+        host: String,
+        orchestrator: Option<Arc<Orchestrator>>,
+        runner: Arc<dyn Runner>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             mutes: Mutex::new(Remembered::read(launcher.store().home())),
             store: launcher.store().clone(),
@@ -346,6 +388,7 @@ impl Hub {
             orchestrator,
             follower: Mutex::new(Follower::default()),
             jobs: Jobs::default(),
+            runner,
         })
     }
 
@@ -741,6 +784,7 @@ impl Hub {
             self.drain_queues();
             self.inner().holding = false;
             self.refresh_usage();
+            self.refresh_checks();
             self.continue_exhausted();
             self.refresh_scan();
             let inner = self.inner();
@@ -900,6 +944,7 @@ impl Hub {
                     launch_model: None,
                     child_pid: None,
                     queue: Queue::default(),
+                    pr_status: None,
                 });
                 tracked.record = record;
                 tracked.queue = queues.remove(&id).unwrap_or_default();
@@ -1098,6 +1143,67 @@ impl Hub {
         }
     }
 
+    pub fn check_pull_requests_now(&self) {
+        let mut inner = self.inner();
+        inner.checks_at = None;
+        inner.due = true;
+        drop(inner);
+        self.wake.notify_all();
+    }
+
+    pub fn runner(&self) -> Arc<dyn Runner> {
+        Arc::clone(&self.runner)
+    }
+
+    fn refresh_checks(self: &Arc<Self>) {
+        let targets: Vec<(AgentId, PathBuf, u64)> = {
+            let mut inner = self.inner();
+            if inner.checks_busy || inner.checks_at.is_some_and(|at| at.elapsed() < pullrequest::CHECKS_EVERY) {
+                return;
+            }
+            inner.checks_at = Some(Instant::now());
+            let targets: Vec<(AgentId, PathBuf, u64)> = inner
+                .agents
+                .values()
+                .filter_map(|tracked| Some((tracked.record.id, tracked.pr_dir(), tracked.pr_polled()?)))
+                .take(pullrequest::MAX_POLLED)
+                .collect();
+            if targets.is_empty() {
+                return;
+            }
+            inner.checks_busy = true;
+            targets
+        };
+        let hub = Arc::clone(self);
+        let spawned = thread::Builder::new().name("orkai-pwa-checks".into()).spawn(move || {
+            let mut found: Vec<(AgentId, Status)> = Vec::new();
+            for (id, dir, number) in targets {
+                match pullrequest::status(hub.runner.as_ref(), &dir, number) {
+                    Ok(status) => found.push((id, status)),
+                    Err(Problem::Missing | Problem::SignedOut) => break,
+                    Err(Problem::Failed(_)) => {}
+                }
+            }
+            let mut inner = hub.inner();
+            let mut changed = false;
+            for (id, status) in found {
+                if let Some(tracked) = inner.agents.get_mut(&id)
+                    && tracked.pr_status.as_ref() != Some(&status)
+                {
+                    tracked.pr_status = Some(status);
+                    changed = true;
+                }
+            }
+            inner.checks_busy = false;
+            inner.due |= changed;
+            drop(inner);
+            hub.wake.notify_all();
+        });
+        if spawned.is_err() {
+            self.inner().checks_busy = false;
+        }
+    }
+
     fn refresh_usage(self: &Arc<Self>) {
         {
             let mut inner = self.inner();
@@ -1253,6 +1359,7 @@ mod tests {
             effort: None,
             continued_from: None,
             continued_in: None,
+            pr: None,
         };
         let status = StatusReport {
             state: AgentState::Working,
@@ -1281,6 +1388,7 @@ mod tests {
             launch_model: None,
             child_pid: None,
             queue: Queue::default(),
+            pr_status: None,
         }
     }
 
@@ -1352,6 +1460,7 @@ mod tests {
             launch_model: None,
             child_pid: None,
             queue: Queue::default(),
+            pr_status: None,
         }
     }
 
@@ -1600,6 +1709,7 @@ mod tests {
                 branch: name.into(),
                 base: "HEAD".into(),
                 source: dir.clone(),
+                base_branch: None,
             });
             store.save_agent(&record).unwrap();
             record
@@ -3965,6 +4075,7 @@ mod tests {
             branch: "orkai/agent".into(),
             base: "HEAD".into(),
             source: dir.clone(),
+            base_branch: None,
         });
         store.save_agent(&record).unwrap();
         let launcher = Launcher::new(store, Config::default(), &std::env::current_exe().unwrap()).unwrap();
@@ -4002,6 +4113,256 @@ mod tests {
         let of = |id: AgentId| views.iter().find(|view| view.id == id).unwrap();
         assert_eq!((of(old.id).continued_in, of(old.id).continued_from), (Some(next.id), None));
         assert_eq!((of(next.id).continued_from, of(next.id).continued_in), (Some(old.id), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct Gh {
+        calls: Mutex<Vec<String>>,
+        reply: Mutex<String>,
+    }
+
+    impl Gh {
+        fn saying(json: &str) -> Arc<Self> {
+            Arc::new(Self { calls: Mutex::new(Vec::new()), reply: Mutex::new(json.to_string()) })
+        }
+
+        fn says(&self, json: &str) {
+            *self.reply.lock().unwrap() = json.to_string();
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.lock().unwrap().len()
+        }
+    }
+
+    impl Runner for Gh {
+        fn run(
+            &self,
+            tool: pullrequest::Tool,
+            _dir: &std::path::Path,
+            args: &[&str],
+            _timeout: Duration,
+        ) -> io::Result<pullrequest::Output> {
+            self.calls.lock().unwrap().push(format!("{tool:?} {}", args.join(" ")));
+            Ok(pullrequest::Output { success: true, stdout: self.reply.lock().unwrap().clone(), stderr: String::new() })
+        }
+    }
+
+    const FAILING: &str =
+        r#"{"state":"OPEN","statusCheckRollup":[{"name":"build","status":"COMPLETED","conclusion":"FAILURE"}]}"#;
+
+    fn hub_with_pr(name: &str, gh: &Arc<Gh>, prs: &[u64]) -> (Arc<Hub>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-{name}-{}-{}", std::process::id(), now_ms()));
+        let (store, first) = record_of(&dir, 1, 1);
+        let mut records = vec![first];
+        for _ in 1..prs.len() {
+            records.push(
+                store
+                    .create_agent(crate::model::NewAgent {
+                        session: "default".into(),
+                        name: format!("agent-{}", records.len()),
+                        kind: AgentKind::Claude,
+                        cwd: dir.clone(),
+                        task: String::new(),
+                    })
+                    .unwrap(),
+            );
+        }
+        for (record, number) in records.iter_mut().zip(prs) {
+            record.pr = Some(crate::model::PullRequest {
+                number: *number,
+                url: format!("https://github.com/acme/app/pull/{number}"),
+            });
+            store.save_agent(record).unwrap();
+        }
+        let launcher = Launcher::new(store, Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let runner: Arc<dyn Runner> = gh.clone();
+        let hub = Hub::with_runner(launcher, "host".into(), runner);
+        hub.rescan();
+        (hub, dir)
+    }
+
+    fn polled(hub: &Arc<Hub>) {
+        hub.refresh_checks();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hub.inner().checks_busy && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn the_checks_of_an_open_pull_request_are_polled_in_the_background_and_shown_on_the_agent() {
+        let gh = Gh::saying(FAILING);
+        let (hub, dir) = hub_with_pr("checks", &gh, &[42]);
+        assert_eq!(hub.agent_views()[0].pr.as_ref().map(|pr| pr.checks), Some(None), "unknown until polled");
+        polled(&hub);
+        let pr = hub.agent_views()[0].pr.clone().unwrap();
+        assert_eq!((pr.number, pr.state, pr.checks), (42, PrState::Open, Some(pullrequest::CheckState::Failing)));
+        assert_eq!(pr.failing, ["build"]);
+        assert_eq!(gh.calls(), 1);
+        polled(&hub);
+        assert_eq!(gh.calls(), 1, "not again before the interval passes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_merged_pull_request_is_no_longer_polled() {
+        let gh = Gh::saying(r#"{"state":"MERGED","statusCheckRollup":[]}"#);
+        let (hub, dir) = hub_with_pr("merged", &gh, &[7]);
+        polled(&hub);
+        assert_eq!(hub.agent_views()[0].pr.as_ref().map(|pr| pr.state), Some(PrState::Merged));
+        hub.check_pull_requests_now();
+        polled(&hub);
+        assert_eq!(gh.calls(), 1, "a closed pull request has nothing more to report");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_checks_are_asked_for_a_bounded_number_of_pull_requests_and_never_for_agents_without_one() {
+        let gh = Gh::saying(FAILING);
+        let numbers: Vec<u64> = (1..=(pullrequest::MAX_POLLED as u64 + 5)).collect();
+        let (hub, dir) = hub_with_pr("bounded", &gh, &numbers);
+        polled(&hub);
+        assert_eq!(gh.calls(), pullrequest::MAX_POLLED);
+        let (idle, other) = hub_with_pr("none", &gh, &[]);
+        let before = gh.calls();
+        polled(&idle);
+        assert_eq!(gh.calls(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn a_new_state_of_the_checks_reaches_the_agent_on_the_next_poll() {
+        let gh = Gh::saying(FAILING);
+        let (hub, dir) = hub_with_pr("again", &gh, &[3]);
+        polled(&hub);
+        gh.says(
+            r#"{"state":"OPEN","statusCheckRollup":[{"name":"build","status":"COMPLETED","conclusion":"SUCCESS"}]}"#,
+        );
+        hub.check_pull_requests_now();
+        polled(&hub);
+        let pr = hub.agent_views()[0].pr.clone().unwrap();
+        assert_eq!((pr.checks, pr.failing.is_empty()), (Some(pullrequest::CheckState::Passing), true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct Scripted {
+        dirty: bool,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Runner for Scripted {
+        fn run(
+            &self,
+            tool: pullrequest::Tool,
+            _dir: &std::path::Path,
+            args: &[&str],
+            _timeout: Duration,
+        ) -> io::Result<pullrequest::Output> {
+            let line = args.join(" ");
+            self.calls.lock().unwrap().push(format!("{tool:?} {line}"));
+            let (success, stdout, stderr) = match line.as_str() {
+                l if l.starts_with("pr view") => (false, "", "no pull requests found for branch"),
+                "status --porcelain" if self.dirty => (
+                    true, " M a.rs
+", "",
+                ),
+                "remote" => (
+                    true, "origin
+", "",
+                ),
+                l if l.starts_with("pr create") => (
+                    true,
+                    "https://github.com/acme/app/pull/17
+",
+                    "",
+                ),
+                _ => (true, "", ""),
+            };
+            Ok(pullrequest::Output { success, stdout: stdout.into(), stderr: stderr.into() })
+        }
+    }
+
+    fn replies(heard: &std::sync::mpsc::Receiver<Event>) -> Vec<BridgeMsg> {
+        let mut out = Vec::new();
+        while let Ok(Event::Reply(message)) = heard.recv_timeout(Duration::from_millis(300)) {
+            out.push(message);
+        }
+        out
+    }
+
+    #[test]
+    fn opening_a_pull_request_asks_before_committing_pending_changes_then_stores_the_pull_request_on_the_agent() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-open-pr-{}-{}", std::process::id(), now_ms()));
+        let (store, mut record) = record_of(&dir, 1, 1);
+        record.task = "Fix the login redirect
+and its tests"
+            .into();
+        record.worktree = Some(Worktree {
+            repo: dir.clone(),
+            path: dir.clone(),
+            branch: "octo/fix-login".into(),
+            base: "HEAD".into(),
+            source: dir.clone(),
+            base_branch: Some("main".into()),
+        });
+        store.save_agent(&record).unwrap();
+        let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let gh = Arc::new(Scripted { dirty: true, calls: Mutex::new(Vec::new()) });
+        let runner: Arc<dyn Runner> = gh.clone();
+        let hub = Hub::with_runner(launcher, "host".into(), runner);
+        hub.rescan();
+        let id = record.id;
+        let (tx, heard) = std::sync::mpsc::channel();
+
+        crate::pwa::actions::handle(&hub, PhoneMsg::OpenPr { agent: id, commit: None }, &tx);
+        let said = replies(&heard);
+        assert!(
+            said.contains(&BridgeMsg::PrCommit { agent: id, message: "Fix the login redirect".into() }),
+            "the default message is the task title: {said:?}"
+        );
+        assert!(
+            !gh.calls.lock().unwrap().iter().any(|call| call.contains("push")),
+            "nothing is pushed before the answer"
+        );
+        assert_eq!(store.load_agent(id).unwrap().pr, None);
+
+        crate::pwa::actions::handle(&hub, PhoneMsg::OpenPr { agent: id, commit: Some("Fix login".into()) }, &tx);
+        let said = replies(&heard);
+        assert!(
+            said.iter()
+                .any(|message| matches!(message, BridgeMsg::Notice { tone: crate::pwa::protocol::Tone::Success, .. })),
+            "{said:?}"
+        );
+        let calls = gh.calls.lock().unwrap().clone();
+        let at = |needle: &str| calls.iter().position(|call| call.contains(needle)).unwrap_or(usize::MAX);
+        assert!(at("commit -m Fix login") < at("push -u origin octo/fix-login"), "{calls:?}");
+        assert!(at("push") < at("pr create"), "{calls:?}");
+        assert!(
+            calls.iter().any(|call| call.contains("--title Fix the login redirect") && call.contains("--base main"))
+        );
+        let saved = store.load_agent(id).unwrap().pr.unwrap();
+        assert_eq!((saved.number, saved.url.as_str()), (17, "https://github.com/acme/app/pull/17"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pull_request_is_only_for_agents_in_a_worktree() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-pr-plain-{}-{}", std::process::id(), now_ms()));
+        let (store, record) = record_of(&dir, 1, 1);
+        let launcher = Launcher::new(store, Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let gh = Arc::new(Scripted { dirty: false, calls: Mutex::new(Vec::new()) });
+        let runner: Arc<dyn Runner> = gh.clone();
+        let hub = Hub::with_runner(launcher, "host".into(), runner);
+        hub.rescan();
+        let (tx, heard) = std::sync::mpsc::channel();
+        crate::pwa::actions::handle(&hub, PhoneMsg::OpenPr { agent: record.id, commit: None }, &tx);
+        assert!(matches!(
+            replies(&heard).as_slice(),
+            [BridgeMsg::Notice { tone: crate::pwa::protocol::Tone::Warn, .. }]
+        ));
+        assert!(gh.calls.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

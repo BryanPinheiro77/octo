@@ -18,6 +18,7 @@ import {
   state,
   worktreeOn,
 } from './state.js';
+import { openPullRequest } from './prmenu.js';
 import { toast } from './toast.js';
 import { send } from './transport.js';
 
@@ -38,6 +39,7 @@ export const COMMANDS = [
   ['/bypass [on|off]', t('New agents skip permission prompts')],
   ['/diff', t('Changes on the agent branch')],
   ['/merge', t('Merge the agent branch')],
+  ['/pr', t('Open a pull request from the agent branch')],
   ['/cross-review [agent]', t('Another agent reviews the work')],
   ['/tests', t('Output of the last test run')],
   ['/trust', t('Run the tests of .orkai.json after each turn')],
@@ -188,6 +190,9 @@ export function runCommand(text, ctx) {
       break;
     case 'merge':
       agentCommand(merge);
+      break;
+    case 'pr':
+      agentCommand(openPullRequest);
       break;
     case 'cross-review':
       agentCommand((agent) => send({ type: 'crossReview', agent: agent.id, reviewer: arg }));

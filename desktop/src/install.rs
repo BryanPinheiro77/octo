@@ -340,6 +340,7 @@ mod tests {
             effort: None,
             continued_from: None,
             continued_in: None,
+            pr: None,
         }
     }
 

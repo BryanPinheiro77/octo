@@ -204,6 +204,7 @@ impl Store {
             effort: None,
             continued_from: None,
             continued_in: None,
+            pr: None,
         };
         self.save_agent(&record)?;
         Ok(record)

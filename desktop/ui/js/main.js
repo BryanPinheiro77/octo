@@ -4,6 +4,8 @@ import { detectAlerts, notice, windowTitle } from './alerts.js';
 import { DESKTOP_CHANNEL, alertFires, quietHere, rulesOf } from './mute.js';
 import { renderBoard, renderHead, spinBoard, stopOrRemove, tickBoard } from './board.js';
 import { mark, usesKai } from './brand.js';
+import { checksAlert, checksNotice, detectChecksAlerts } from './pr.js';
+import { askPrCommit, askToFix, offerPr } from './prmenu.js';
 import { initQueue } from './queue.js';
 import { initComposer, renderComposer, renderPalette, setCommandRunner, toggleWorktree } from './composer.js';
 import { renameSession, runCommand } from './commands.js';
@@ -60,7 +62,7 @@ let terminal = null;
 let watchedState = null;
 let pageAfterReload = null;
 let agentAfterReload = null;
-const alerting = { previous: new Map(), last: new Map(), title: null };
+const alerting = { previous: new Map(), last: new Map(), checks: new Map(), title: null };
 
 function sessionNames() {
   return state.overview ? state.overview.sessions.map((session) => session.name) : [];
@@ -285,11 +287,15 @@ function markSeenWhileWatching() {
 }
 
 function raiseAlerts(agents) {
-  const { alerts, states } = detectAlerts(alerting.previous, agents, watching() && document.hasFocus() ? state.active : null, Date.now(), alerting.last);
+  const { alerts: finished, states } = detectAlerts(alerting.previous, agents, watching() && document.hasFocus() ? state.active : null, Date.now(), alerting.last);
   alerting.previous = states;
+  const failing = detectChecksAlerts(alerting.checks, agents);
+  alerting.checks = failing.signatures;
+  const alerts = [...finished, ...failing.alerts.map(checksAlert)];
   if (alerts.length) {
     const rules = rulesOf(state.overview);
-    for (const alert of alerts) if (alertFires(rules, alert, DESKTOP_CHANNEL, now())) toast(notice(alert).text, notice(alert).tone);
+    for (const alert of finished) if (alertFires(rules, alert, DESKTOP_CHANNEL, now())) toast(notice(alert).text, notice(alert).tone);
+    for (const agent of failing.alerts) if (alertFires(rules, checksAlert(agent), DESKTOP_CHANNEL, now())) toast(checksNotice(agent), 'warn', { label: t('Ask the agent to fix'), run: () => askToFix(agent) });
     invoke('alert', { alerts, language: language(), remote: Boolean(REMOTE) }).catch((err) => toast(t('could not alert: {error}', { error: err }), 'warn'));
   }
   const title = windowTitle(agents, (agent) => quietHere(rulesOf(state.overview), agent, now()));
@@ -426,6 +432,12 @@ function onMessage(message) {
       break;
     case 'trustAsk':
       confirmTrust(message);
+      break;
+    case 'prCommit':
+      askPrCommit(message);
+      break;
+    case 'prOffer':
+      offerPr(message);
       break;
     case 'tests':
       showTests(message);
