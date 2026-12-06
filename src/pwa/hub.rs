@@ -25,7 +25,8 @@ use crate::paths::Home;
 use crate::protocol::{ClientMsg, HolderMsg};
 use crate::pullrequest::{self, PrState, Problem, Runner, Status, System};
 use crate::pwa::protocol::{
-    AgentView, BridgeMsg, ChangeCount, Overview, PhoneMsg, PrView, SessionView, SubagentView, UsageEntry, UsageWindow,
+    AgentView, BridgeMsg, ChangeCount, HandoffView, Overview, PhoneMsg, PrView, SessionView, SubagentView, UsageEntry,
+    UsageWindow,
 };
 use crate::queue::{self, Queue};
 use crate::store::Store;
@@ -855,6 +856,7 @@ impl Hub {
                         && handoff::exhausted(
                             &tracked.record,
                             tracked.state(),
+                            tracked.status.as_ref().map_or(0, |status| status.state_since_ms),
                             inner.limits.get(&tracked.record.kind),
                             now,
                         )
@@ -1079,7 +1081,25 @@ impl Hub {
             kinds: self.kinds(),
             mutes: self.mutes().active(now_ms()),
             plan_warn: self.plan_warn(),
+            handoff: self.handoff_views(inner),
         }
+    }
+
+    fn handoff_views(&self, inner: &Inner) -> BTreeMap<AgentKind, Vec<HandoffView>> {
+        let kinds = self.kinds();
+        let threshold = self.plan_warn();
+        let now = now_ms();
+        kinds
+            .iter()
+            .filter(|kind| kind.is_ai())
+            .map(|kind| {
+                let choices = handoff::choices(*kind, &kinds, &inner.limits, threshold, now)
+                    .into_iter()
+                    .map(|choice| HandoffView { kind: choice.kind, used: choice.used.map(|used| used.round() as u8) })
+                    .collect();
+                (*kind, choices)
+            })
+            .collect()
     }
 
     fn publish(&self) {
@@ -4366,6 +4386,80 @@ and its tests"
             [BridgeMsg::Notice { tone: crate::pwa::protocol::Tone::Warn, .. }]
         ));
         assert!(gh.calls.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    fn hub_with_kinds(dir: &std::path::Path, kinds: Vec<AgentKind>) -> (Store, AgentRecord, Arc<Hub>) {
+        let (store, record) = record_of(dir, 1, 1);
+        let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::new(launcher, "host".into());
+        lock(&hub.tools).kinds = kinds;
+        (store, record, hub)
+    }
+
+    #[test]
+    fn the_overview_carries_the_ranking_of_the_backend_so_every_screen_offers_the_same_agents() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-rank-{}-{}", std::process::id(), now_ms()));
+        let kinds = vec![AgentKind::Claude, AgentKind::Codex, AgentKind::Opencode, AgentKind::Terminal];
+        let (_store, _record, hub) = hub_with_kinds(&dir, kinds);
+        let window = |used: f64| Window { used_percent: used, resets_at_ms: Some(now_ms() + 3_600_000) };
+        let mut codex = Usage::default();
+        codex.apply(Ok(Limits { session: Some(window(42.4)), ..Limits::default() }), now_ms());
+        hub.inner().limits.insert(AgentKind::Codex, codex);
+        hub.inner().limits.insert(AgentKind::Claude, full_plan());
+        let overview = hub.overview(&hub.inner());
+        let from_claude = &overview.handoff[&AgentKind::Claude];
+        let seen: Vec<(AgentKind, Option<u8>)> = from_claude.iter().map(|choice| (choice.kind, choice.used)).collect();
+        assert_eq!(
+            seen,
+            [(AgentKind::Codex, Some(42)), (AgentKind::Opencode, None)],
+            "measured first, then the ones without a usage reading; a kind without a usage entry is still offered"
+        );
+        assert!(!overview.handoff.contains_key(&AgentKind::Terminal), "a terminal has nothing to continue");
+        let backend: Vec<AgentKind> = hub.handoff_choices(AgentKind::Claude).iter().map(|choice| choice.kind).collect();
+        assert_eq!(backend, seen.iter().map(|choice| choice.0).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_continuation_is_refused_while_the_first_one_is_alive() {
+        use crate::model::NewAgent;
+        let dir = std::env::temp_dir().join(format!("orkai-hub-twice-{}-{}", std::process::id(), now_ms()));
+        let (store, mut old, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude, AgentKind::Codex]);
+        let next = store
+            .create_agent(NewAgent {
+                session: "default".into(),
+                name: "next".into(),
+                kind: AgentKind::Codex,
+                cwd: dir.clone(),
+                task: String::new(),
+            })
+            .unwrap();
+        old.continued_in = Some(next.id);
+        store.save_agent(&old).unwrap();
+        hub.inner()
+            .agents
+            .insert(old.id, tracked_agent(old.clone(), Link::Pending, Some(report_of_a_run(1, AgentState::Done))));
+        hub.inner()
+            .agents
+            .insert(next.id, tracked_agent(next.clone(), Link::Pending, Some(report_of_a_run(1, AgentState::Working))));
+        let (tx, heard) = std::sync::mpsc::channel();
+        crate::pwa::actions::continue_agent(&hub, old.id, Some(AgentKind::Codex), &tx);
+        let said: Vec<String> = heard
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Reply(BridgeMsg::Notice { text, .. }) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains(&format!("already continues in #{}", next.id)), "{said:?}");
+        assert_eq!(store.list_agents().unwrap().len(), 2, "no third agent was started");
+        assert_eq!(store.load_agent(old.id).unwrap().continued_in, Some(next.id), "the link was not overwritten");
+
+        assert_eq!(crate::pwa::actions::live_continuation(&hub, &old), Some(next.id));
+        hub.inner().agents.get_mut(&next.id).unwrap().link =
+            Link::Exited(ExitInfo { code: Some(0), error: None, at_ms: 1 });
+        assert_eq!(crate::pwa::actions::live_continuation(&hub, &old), None, "a stopped continuation does not block");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

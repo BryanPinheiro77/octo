@@ -363,6 +363,10 @@ pub fn remove(store: &Store, id: AgentId) -> io::Result<()> {
     store.remove_agent(id)?;
     println!("agent {id} removed");
     if let Some(worktree) = worktree {
+        if let Some(user) = worktree::used_by(&store.list_agents()?, &worktree) {
+            println!("worktree {} kept, agent {user} still uses it", worktree.path.display());
+            return Ok(());
+        }
         worktree::discard(store.home(), &worktree)?;
         println!("worktree {} and branch {} deleted", worktree.path.display(), worktree.branch);
     }

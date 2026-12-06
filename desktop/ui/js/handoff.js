@@ -4,14 +4,20 @@ import { t } from './i18n.js';
 
 export const DEFAULT_WARN = 80;
 export const FULL_PLAN = 100;
-export const USAGE_PROVIDERS = ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'kimi'];
-export const EXPIRED_LOGIN = 'login expired';
+export const MIN_WARN = 1;
+export const MAX_WARN = 100;
 
 const TERMINAL = 'terminal';
 
 export function warnPercent(overview) {
   const percent = Number(overview && overview.planWarn);
-  return percent >= 1 && percent <= 100 ? percent : DEFAULT_WARN;
+  return percent >= MIN_WARN && percent <= MAX_WARN ? percent : DEFAULT_WARN;
+}
+
+export function clampWarn(value) {
+  const percent = Math.round(Number(value));
+  if (String(value).trim() === '' || !Number.isFinite(percent)) return DEFAULT_WARN;
+  return Math.min(MAX_WARN, Math.max(MIN_WARN, percent));
 }
 
 export function planUsed(entry, now) {
@@ -22,8 +28,13 @@ export function planUsed(entry, now) {
 
 const entryOf = (usage, kind) => (Array.isArray(usage) ? usage.find((entry) => entry.kind === kind) : undefined);
 
-export function planWarning(agent, usage, threshold, now) {
-  if (!agent || !alive(agent) || agent.kind === TERMINAL) return null;
+export function liveContinuation(agent, agents) {
+  if (!agent || agent.continuedIn === undefined || agent.continuedIn === null) return false;
+  return alive(agents.find((other) => other.id === agent.continuedIn));
+}
+
+export function planWarning(agent, usage, threshold, now, agents = []) {
+  if (!agent || !alive(agent) || agent.kind === TERMINAL || liveContinuation(agent, agents)) return null;
   const used = planUsed(entryOf(usage, agent.kind), now);
   if (used === null || used < threshold) return null;
   return { kind: agent.kind, used: Math.round(used) };
@@ -33,21 +44,10 @@ export function warningText(warning) {
   return t('{agent} plan at {percent}%', { agent: label(warning.kind), percent: warning.used });
 }
 
-function offered(kind, usage, threshold, now) {
-  const entry = entryOf(usage, kind);
-  if (!USAGE_PROVIDERS.includes(kind)) return { kind, used: null };
-  if (!entry) return Array.isArray(usage) ? null : { kind, used: null };
-  if (entry.problem === EXPIRED_LOGIN && !entry.windows.length) return null;
-  const used = planUsed(entry, now);
-  if (used === null) return { kind, used: null };
-  return used >= threshold ? null : { kind, used };
-}
-
-export function handoffChoices(agent, kinds, usage, threshold, now) {
-  if (!agent || agent.kind === TERMINAL) return [];
-  const found = kinds.filter((kind) => kind !== TERMINAL && kind !== agent.kind).map((kind) => offered(kind, usage, threshold, now)).filter(Boolean);
-  const measured = found.filter((choice) => choice.used !== null).sort((a, b) => a.used - b.used);
-  return [...measured, ...found.filter((choice) => choice.used === null)];
+export function handoffChoices(agent, overview, agents = []) {
+  if (!agent || agent.kind === TERMINAL || liveContinuation(agent, agents)) return [];
+  const ranked = overview && overview.handoff ? overview.handoff[agent.kind] : null;
+  return Array.isArray(ranked) ? ranked.map((choice) => ({ kind: choice.kind, used: choice.used === undefined ? null : choice.used })) : [];
 }
 
 export function choiceText(choice) {
@@ -73,7 +73,7 @@ export function continuedNotes(agent) {
   return notes;
 }
 
-export function handoffSignature(agent, usage, threshold, now) {
-  const warning = planWarning(agent, usage, threshold, now);
-  return [warning ? warning.used : null, agent.continuedIn, agent.continuedFrom];
+export function handoffSignature(agent, usage, threshold, now, agents = []) {
+  const warning = planWarning(agent, usage, threshold, now, agents);
+  return [warning ? warning.used : null, agent.continuedIn, agent.continuedFrom, liveContinuation(agent, agents)];
 }

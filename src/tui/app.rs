@@ -11,6 +11,7 @@ use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseBut
 use ratatui::layout::{Position, Rect};
 
 use crate::client::{self, Connection};
+use crate::handoff;
 use crate::holder::oplog;
 use crate::launch::{self, LaunchMode, Launcher};
 use crate::model::{
@@ -1640,6 +1641,15 @@ impl App {
             self.set_notice(Tone::Error, format!("wait for {name} to finish (or stop it) before merging its worktree"));
             return;
         }
+        let live = handoff::live_continuation(&entry.record, |next| self.agents.get(&next).map(AgentEntry::state));
+        if let Some(next) = live {
+            let name = entry.record.name.clone();
+            self.set_notice(
+                Tone::Error,
+                format!("{name} continues in #{next}, which uses the same folder; merge from #{next} instead"),
+            );
+            return;
+        }
         self.prompt = Some(Prompt::Confirm(Confirm::Merge(id)));
     }
 
@@ -1824,7 +1834,16 @@ impl App {
                 self.persist_ui();
                 self.set_notice(Tone::Info, format!("{name} removed"));
                 if let Some(worktree) = worktree {
-                    self.discard_worktree(name, worktree);
+                    let records = self.launcher.store().list_agents().unwrap_or_default();
+                    match worktree::used_by(&records, &worktree) {
+                        Some(user) => {
+                            self.set_notice(
+                                Tone::Info,
+                                format!("{name} removed; its worktree was kept, #{user} still uses it"),
+                            );
+                        }
+                        None => self.discard_worktree(name, worktree),
+                    }
                 }
             }
             Err(err) => self.set_notice(Tone::Error, format!("could not remove {name}: {err}")),

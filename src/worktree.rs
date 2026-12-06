@@ -553,6 +553,14 @@ pub fn project_of(cwd: &Path, records: &[AgentRecord]) -> Option<PathBuf> {
         .map(|worktree| worktree.source.clone())
 }
 
+pub fn used_by(records: &[AgentRecord], worktree: &Worktree) -> Option<AgentId> {
+    let path = normalize_for_compare(&worktree.path);
+    records
+        .iter()
+        .find(|record| record.worktree.as_ref().is_some_and(|other| normalize_for_compare(&other.path) == path))
+        .map(|record| record.id)
+}
+
 pub fn overlaps(changed: &[(AgentId, &Worktree, &Changes)]) -> BTreeMap<AgentId, Vec<Overlap>> {
     let mut by_repo: BTreeMap<String, Vec<(AgentId, &Changes)>> = BTreeMap::new();
     for (id, worktree, changes) in changed {

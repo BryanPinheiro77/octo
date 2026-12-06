@@ -458,6 +458,15 @@ pub struct Overview {
     pub mutes: Vec<Rule>,
     #[serde(default = "default_plan_warn")]
     pub plan_warn: u8,
+    #[serde(default)]
+    pub handoff: BTreeMap<AgentKind, Vec<HandoffView>>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffView {
+    pub kind: AgentKind,
+    pub used: Option<u8>,
 }
 
 fn default_plan_warn() -> u8 {

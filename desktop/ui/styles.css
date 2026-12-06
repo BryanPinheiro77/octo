@@ -587,7 +587,7 @@ button.statusbar-item:hover { color: var(--color-text); }
 .plan-flag.actionable { cursor: pointer; }
 .plan-flag.actionable:hover { background: color-mix(in srgb, var(--color-waiting) 26%, transparent); }
 .island-row .plan-flag, .card > .plan-flag { margin-left: 0; }
-.card > .plan-flag { align-self: flex-start; }
+.card > .plan-flag { display: block; align-self: flex-start; flex-shrink: 1; min-width: 0; max-width: 100%; line-height: 16px; overflow: hidden; text-overflow: ellipsis; }
 .pr-flag { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; height: 16px; margin-left: 5px; padding: 0 6px; border-radius: 8px; background: var(--color-border); color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 600; white-space: nowrap; vertical-align: middle; }
 button.pr-flag { cursor: pointer; }
 button.pr-flag:hover { background: var(--color-border-strong); color: var(--color-text); }

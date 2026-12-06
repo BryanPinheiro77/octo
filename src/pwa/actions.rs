@@ -180,6 +180,10 @@ pub(crate) fn remove_stopped(hub: &Hub, record: AgentRecord, reply: &Sender<Even
     hub.store().remove_agent(record.id)?;
     hub.nudge();
     if let Some(worktree) = record.worktree {
+        if let Some(user) = worktree::used_by(&hub.store().list_agents().unwrap_or_default(), &worktree) {
+            notice(reply, Tone::Info, format!("the worktree of {} was kept, #{user} still uses it", record.name));
+            return Ok(());
+        }
         let (home, reply, name) = (hub.store().home().clone(), reply.clone(), record.name);
         spawn("orkai-pwa-discard", move || {
             if let Err(err) = worktree::discard(&home, &worktree) {
@@ -402,7 +406,7 @@ pub(crate) fn continuation(hub: &Hub, record: &AgentRecord, kind: AgentKind) -> 
         files: &files,
         screen: &screen,
     });
-    let name = default_agent_name(kind, &task, |name| hub.name_taken(&record.session, name));
+    let name = handoff::continuation_name(&record.name, |name| hub.name_taken(&record.session, name));
     Continuation {
         draft: NewAgent { session: record.session.clone(), name, kind, cwd: record.cwd.clone(), task },
         bypass: record.bypass,
@@ -413,6 +417,9 @@ pub(crate) fn continue_agent(hub: &Arc<Hub>, agent: AgentId, kind: Option<AgentK
     let Some(record) = hub.record(agent) else { return };
     if !record.kind.is_ai() {
         return notice(reply, Tone::Error, format!("{} is not an AI agent", record.name));
+    }
+    if let Some(next) = live_continuation(hub, &record) {
+        return notice(reply, Tone::Warn, format!("{} already continues in #{next}", record.name));
     }
     let kind = match kind {
         Some(kind) if kind.is_ai() && kind != record.kind && hub.kinds().contains(&kind) => kind,
@@ -425,7 +432,7 @@ pub(crate) fn continue_agent(hub: &Arc<Hub>, agent: AgentId, kind: Option<AgentK
     notice(reply, Tone::Info, format!("continuing {} in {}…", record.name, kind.label()));
     let Continuation { draft, bypass } = continuation(hub, &record, kind);
     let name = draft.name.clone();
-    match hub.launcher().create_continuing(draft, DEFAULT_SIZE, bypass && kind.is_ai(), false, agent) {
+    match hub.launcher().create_continuing(draft, DEFAULT_SIZE, bypass && kind.is_ai(), false, &record) {
         Ok(started) => {
             mark_continued(hub.store(), agent, started.id);
             notice(
@@ -446,6 +453,9 @@ fn open_pr(hub: &Arc<Hub>, agent: AgentId, commit: Option<String>, reply: &Sende
     let Some(worktree) = record.worktree.clone() else {
         return notice(reply, Tone::Warn, "this agent does not run in its own worktree");
     };
+    if refuse_while_continued(hub, &record, "open the pull request", reply) {
+        return;
+    }
     if matches!(hub.state(agent), Some(AgentState::Working | AgentState::Paused)) {
         return notice(
             reply,
@@ -500,6 +510,20 @@ pub(crate) fn save_pr(store: &Store, agent: AgentId, pr: crate::model::PullReque
     let mut record = store.load_agent(agent)?;
     record.pr = Some(pr);
     store.save_agent(&record)
+}
+
+pub(crate) fn live_continuation(hub: &Hub, record: &AgentRecord) -> Option<AgentId> {
+    handoff::live_continuation(record, |id| hub.state(id))
+}
+
+fn refuse_while_continued(hub: &Hub, record: &AgentRecord, action: &str, reply: &Sender<Event>) -> bool {
+    let Some(next) = live_continuation(hub, record) else { return false };
+    notice(
+        reply,
+        Tone::Warn,
+        format!("{} continues in #{next}, which uses the same folder; {action} from #{next} instead", record.name),
+    );
+    true
 }
 
 pub fn mark_continued(store: &Store, from: AgentId, to: AgentId) {
@@ -1078,6 +1102,9 @@ fn merge(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {
 }
 
 fn commit(hub: &Hub, record: AgentRecord, reply: &Sender<Event>) {
+    if refuse_while_continued(hub, &record, "commit", reply) {
+        return;
+    }
     if matches!(hub.state(record.id), Some(AgentState::Working | AgentState::Paused)) {
         return notice(reply, Tone::Warn, format!("wait for {} to finish (or stop it) before committing", record.name));
     }
@@ -1102,6 +1129,9 @@ fn merge_then(
     let Some(worktree) = record.worktree.clone() else {
         return notice(reply, Tone::Warn, "this agent does not run in its own worktree");
     };
+    if refuse_while_continued(hub, &record, "merge", reply) {
+        return;
+    }
     if matches!(hub.state(agent), Some(AgentState::Working | AgentState::Paused)) {
         return notice(reply, Tone::Warn, format!("wait for {} to finish (or stop it) before merging", record.name));
     }

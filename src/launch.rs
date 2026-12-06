@@ -1333,12 +1333,14 @@ impl Launcher {
         size: TermSize,
         bypass: bool,
         remote_control: bool,
-        from: AgentId,
+        from: &AgentRecord,
     ) -> io::Result<AgentRecord> {
         let mut record = self.store.create_agent(draft)?;
         record.bypass = bypass;
         record.remote_control = remote_control;
-        record.continued_from = Some(from);
+        record.continued_from = Some(from.id);
+        record.worktree = from.worktree.clone();
+        record.race = from.race;
         self.launch_new(record, size, false)
     }
 
@@ -1365,7 +1367,7 @@ impl Launcher {
         let started =
             self.isolate(&mut record, isolate).and_then(|()| self.start(&mut record, LaunchMode::Fresh, size));
         if let Err(err) = started {
-            if let Some(worktree) = record.worktree.as_ref() {
+            if let Some(worktree) = record.worktree.as_ref().filter(|_| isolate) {
                 let _ = worktree::discard(self.store.home(), worktree);
             }
             let _ = self.store.remove_agent(record.id);

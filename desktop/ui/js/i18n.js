@@ -734,6 +734,8 @@ export const PT = {
   'Pull request #{number} · checks passing': 'Pull request #{number} · checks passando',
 };
 
+const CONTINUED_ACTIONS = { merge: 'faça o merge', commit: 'faça o commit', 'open the pull request': 'abra o pull request' };
+
 export const HUB = [
   [/^choose an engine for Octo in its settings$/, () => 'escolha um motor para o Octo nas configurações dele'],
   [/^Octo's answer did not take; answer it yourself$/, () => 'a resposta do Octo não surtiu efeito; responda você'],
@@ -821,6 +823,9 @@ export const HUB = [
   [/^no other agent has room in its plan$/, () => 'nenhum outro agente tem espaço no plano'],
   [/^(.+) continues (.+) in the same folder$/, (m) => `${m[1]} continua ${m[2]} na mesma pasta`],
   [/^could not continue (.+?) in (.+?): (.*)$/, (m) => `não foi possível continuar ${m[1]} em ${m[2]}: ${m[3]}`],
+  [/^(.+) already continues in (#\S+)$/, (m) => `${m[1]} já continua em ${m[2]}`],
+  [/^the worktree of (.+) was kept, (#\S+) still uses it$/, (m) => `o worktree de ${m[1]} foi mantido, ${m[2]} ainda o usa`],
+  [/^(.+) continues in (#\S+), which uses the same folder; (.+) from (#\S+) instead$/, (m) => `${m[1]} continua em ${m[2]}, que usa a mesma pasta; ${CONTINUED_ACTIONS[m[3]] || m[3]} a partir de ${m[4]}`],
   [/^opening a pull request for (.+)…$/, (m) => `abrindo um pull request de ${m[1]}…`],
   [/^pull request #(\S+) opened for (.+)$/, (m) => `pull request #${m[1]} aberto para ${m[2]}`],
   [/^(.+) already has pull request #(\S+)$/, (m) => `${m[1]} já tem o pull request #${m[2]}`],

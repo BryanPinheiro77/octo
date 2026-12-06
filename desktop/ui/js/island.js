@@ -99,8 +99,10 @@ function time(agent) {
   return h('span', { class: `island-time ${spent ? spent.tone : ''}`, dataset: { agent: String(agent.id) } }, spent ? spent.text : '');
 }
 
+const planOf = (agent) => planWarning(agent, view.usage, warnPercent(view.overview), now(), view.overview ? view.overview.agents : []);
+
 function planMark(agent) {
-  const warning = planWarning(agent, view.usage, warnPercent(view.overview), now());
+  const warning = planOf(agent);
   return warning ? planChip(warning, { short: true }) : null;
 }
 
@@ -121,7 +123,7 @@ function row(agent, index) {
 }
 
 function renderList(layout) {
-  const signature = JSON.stringify([layout.more, layout.groups.map((group) => [group.project, group.color, group.agents.map((agent) => [agent.id, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.exit, planWarning(agent, view.usage, warnPercent(view.overview), now()), muteSignature(rulesOf(view.overview), agent, now())])])]);
+  const signature = JSON.stringify([layout.more, layout.groups.map((group) => [group.project, group.color, group.agents.map((agent) => [agent.id, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.exit, planOf(agent), muteSignature(rulesOf(view.overview), agent, now())])])]);
   paint($('island-list'), signature, () => {
     let index = 0;
     const groups = layout.groups.map((group) =>

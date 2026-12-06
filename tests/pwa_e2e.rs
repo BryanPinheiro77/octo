@@ -588,7 +588,8 @@ fn a_continuation_starts_in_the_same_folder_without_a_new_worktree_and_points_ba
         task: String::new(),
     };
     let size = TermSize { rows: 24, cols: 80 };
-    let started = fx.hub.launcher().create_continuing(draft, size, false, false, from).unwrap();
+    let started =
+        fx.hub.launcher().create_continuing(draft, size, false, false, &fx.store.load_agent(from).unwrap()).unwrap();
     assert_eq!(started.cwd, cwd, "the folder of the first agent");
     assert!(started.worktree.is_none(), "no worktree is created for the continuation");
     assert_eq!(started.continued_from, Some(from));
@@ -601,6 +602,145 @@ fn a_continuation_starts_in_the_same_folder_without_a_new_worktree_and_points_ba
     assert_eq!(agent(&shown, started.id).unwrap().continued_from, Some(from));
     assert_eq!(agent(&shown, from).unwrap().continued_in, Some(started.id));
     assert_eq!(agent(&shown, started.id).unwrap().cwd, cwd.to_string_lossy());
+}
+
+struct Continued {
+    fx: Fixture,
+    phone: Phone,
+    repo: PathBuf,
+    old: AgentId,
+    new: AgentId,
+}
+
+fn a_terminal_continued_in_the_same_worktree() -> Continued {
+    let fx = fixture();
+    let mut phone = Phone::pair(fx.port, &fx.secret);
+    phone.overview_where(|_| true);
+    let repo = fx.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "test@orkai.dev"]);
+    git(&repo, &["config", "user.name", "orkai test"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(
+        repo.join("readme.txt"),
+        "hello
+",
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "start"]);
+    let size = TermSize { rows: 24, cols: 80 };
+    let draft = |name: &str| NewAgent {
+        session: "default".into(),
+        name: name.into(),
+        kind: AgentKind::Terminal,
+        cwd: repo.clone(),
+        task: String::new(),
+    };
+    let old = fx.hub.launcher().create(draft("old"), size, true, false, false, Default::default()).unwrap();
+    let tree = old.worktree.clone().expect("the first agent has its own worktree");
+    std::fs::write(
+        tree.path.join("work.txt"),
+        "uncommitted work
+",
+    )
+    .unwrap();
+    let mut next_draft = draft("next");
+    next_draft.cwd = old.cwd.clone();
+    let next = fx.hub.launcher().create_continuing(next_draft, size, false, false, &old).unwrap();
+    orkai::pwa::actions::mark_continued(&fx.store, old.id, next.id);
+    assert_eq!(next.worktree.as_ref().map(|w| &w.path), Some(&tree.path), "the continuation shares the worktree");
+    let (old_id, next_id) = (old.id, next.id);
+    phone.overview_where(|o| agent(o, old_id).is_some_and(running) && agent(o, next_id).is_some_and(running));
+    Continued { fx, phone, repo, old: old_id, new: next_id }
+}
+
+fn notice_with(phone: &mut Phone, words: &[&str]) -> String {
+    phone.until(|message| match message {
+        BridgeMsg::Notice { text, .. } if words.iter().any(|word| text.contains(word)) => Some(text),
+        _ => None,
+    })
+}
+
+fn stop_and_remove(pair: &mut Continued, id: AgentId) -> String {
+    pair.phone.send(&PhoneMsg::Stop { agent: id });
+    pair.phone.overview_where(|o| agent(o, id).is_some_and(|a| a.state == AgentState::Exited));
+    pair.phone.send(&PhoneMsg::Remove { agent: id });
+    notice_with(&mut pair.phone, &["kept", "could not", "removed"])
+}
+
+#[test]
+fn removing_the_agent_that_was_continued_keeps_the_worktree_the_continuation_still_uses() {
+    let mut pair = a_terminal_continued_in_the_same_worktree();
+    let tree = pair.fx.store.load_agent(pair.old).unwrap().worktree.unwrap();
+    git(&tree.path, &["add", "work.txt"]);
+    git(&tree.path, &["-c", "user.email=t@x", "-c", "user.name=t", "commit", "-q", "-m", "kept work"]);
+    std::fs::write(
+        tree.path.join("loose.txt"),
+        "never committed
+",
+    )
+    .unwrap();
+
+    let old = pair.old;
+    let said = stop_and_remove(&mut pair, old);
+    assert!(said.contains(&format!("#{}", pair.new)) && said.contains("kept"), "{said}");
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(tree.path.join("work.txt").exists() && tree.path.join("loose.txt").exists(), "the work is still there");
+    assert!(git_output(&pair.repo, &["branch", "--list", &tree.branch]).contains(&tree.branch), "the branch is kept");
+    assert!(pair.fx.store.load_agent(pair.old).is_err(), "the old record is gone");
+    pair.phone.overview_where(|o| agent(o, pair.new).is_some_and(running));
+
+    pair.phone.send(&PhoneMsg::Stop { agent: pair.new });
+    pair.phone.overview_where(|o| agent(o, pair.new).is_some_and(|a| a.state == AgentState::Exited));
+    pair.phone.send(&PhoneMsg::Remove { agent: pair.new });
+    let deadline = Instant::now() + TIMEOUT;
+    let kept = |repo: &Path| !git_output(repo, &["branch", "--list", &tree.branch]).is_empty();
+    while (tree.path.exists() || kept(&pair.repo)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(!tree.path.exists(), "the last agent that uses the worktree deletes it as before");
+    assert!(!kept(&pair.repo), "and its branch");
+}
+
+#[test]
+fn removing_the_continuation_first_keeps_the_worktree_of_the_old_agent() {
+    let mut pair = a_terminal_continued_in_the_same_worktree();
+    let tree = pair.fx.store.load_agent(pair.old).unwrap().worktree.unwrap();
+    let new = pair.new;
+    let said = stop_and_remove(&mut pair, new);
+    assert!(said.contains("kept") && said.contains(&format!("#{}", pair.old)), "{said}");
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(tree.path.join("work.txt").exists());
+}
+
+#[test]
+fn the_old_agent_cannot_merge_commit_or_open_a_pull_request_while_its_continuation_lives() {
+    let mut pair = a_terminal_continued_in_the_same_worktree();
+    let tree = pair.fx.store.load_agent(pair.old).unwrap().worktree.unwrap();
+    let main_before = git_output(&pair.repo, &["rev-parse", "main"]);
+    let branch_before = git_output(&tree.path, &["rev-parse", "HEAD"]);
+    let pointing_at_new = format!("continues in #{}", pair.new);
+    for message in [
+        PhoneMsg::Merge { agent: pair.old },
+        PhoneMsg::OpenPr { agent: pair.old, commit: None },
+        PhoneMsg::OpenPr { agent: pair.old, commit: Some("commit it".into()) },
+    ] {
+        pair.phone.send(&message);
+        let said = notice_with(&mut pair.phone, &["continues in"]);
+        assert!(said.contains(&pointing_at_new), "{said}");
+    }
+    assert_eq!(git_output(&pair.repo, &["rev-parse", "main"]), main_before, "nothing was merged");
+    assert_eq!(git_output(&tree.path, &["rev-parse", "HEAD"]), branch_before, "nothing was committed");
+
+    pair.phone.send(&PhoneMsg::Stop { agent: pair.new });
+    pair.phone.overview_where(|o| agent(o, pair.new).is_some_and(|a| a.state == AgentState::Exited));
+    pair.phone.send(&PhoneMsg::Stop { agent: pair.old });
+    pair.phone.overview_where(|o| agent(o, pair.old).is_some_and(|a| a.state == AgentState::Exited));
+    pair.phone.send(&PhoneMsg::Merge { agent: pair.old });
+    let said = notice_with(&mut pair.phone, &["merged into", "nothing new", "failed", "continues in"]);
+    assert!(!said.contains("continues in"), "a continuation that stopped no longer blocks the merge: {said}");
 }
 
 #[test]
