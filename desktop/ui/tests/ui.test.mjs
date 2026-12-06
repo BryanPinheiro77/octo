@@ -3508,6 +3508,31 @@ test('the island counts every agent that is still around and puts who needs you 
   assert.deepEqual(islandGroups([]), { groups: [], more: 0, projects: 0 });
 });
 
+test('the island counts what is done the way the window title does, leaving out what the focus or a mute silences', async () => {
+  const { islandCounts } = await import('../js/islandview.js');
+  const { windowTitle } = await import('../js/alerts.js');
+  const { focusScope, outsideFocus } = await import('../js/focus.js');
+  const { quietHere } = await import('../js/mute.js');
+  const agents = [
+    agent({ id: 1, state: 'done', project: 'acme/web' }),
+    agent({ id: 2, state: 'done', project: 'acme/web' }),
+    agent({ id: 3, state: 'done', project: 'lab/infra' }),
+    agent({ id: 4, state: 'paused', project: 'lab/infra' }),
+  ];
+  const overview = { agents, views: [], focus: { on: { kind: 'filter', value: 'project:acme/web' } } };
+  const scope = focusScope(overview, agents, [], NOW);
+  const quiet = (one) => quietHere([], one, NOW) || outsideFocus(scope, one);
+  assert.equal(islandCounts(agents, quiet).done, 2, 'the done agent outside the focus is not counted');
+  assert.equal(islandCounts(agents, quiet).needs, 1, 'a question always counts');
+  assert.equal(islandCounts(agents, quiet).total, 4);
+  assert.equal(islandCounts(agents).done, 3, 'without a focus everything counts');
+  assert.equal(windowTitle(agents, quiet), '‖1 ✔2 · Octo', 'the window title counts the same');
+  const muted = [{ target: { kind: 'project', value: 'acme/web' } }];
+  assert.equal(islandCounts(agents, (one) => quietHere(muted, one, NOW)).done, 1, 'a muted project is left out too');
+  const island = readFileSync(join(REPO, 'desktop/ui/js/island.js'), 'utf8');
+  assert.match(island, /islandCounts\(agents, \(agent\) => quietHere\(rulesOf\(view\.overview\), agent, now\(\)\) \|\| outsideFocus\(scope, agent\)\)/);
+});
+
 test('the island grows from the pill to the panel, and under a notch it keeps the pill on top', async () => {
   const { islandShape } = await import('../js/islandview.js');
   const [pill, panel] = [{ width: 132, height: 30 }, { width: 360, height: 331 }];
@@ -4613,7 +4638,7 @@ test('outside the focus a finished agent raises no toast and no count in the tit
 
 test('the alerts sent to the core carry the facts the core needs to apply the focus', () => {
   const main = rust('desktop/ui/js/main.js');
-  assert.match(main, /const facts = \(alert\) => \(\{ \.\.\.alert, facts: focusFacts\(byId\.get\(alert\.id\), context\) \}\);/);
+  assert.match(main, /const facts = \(alert\) => \(\{ \.\.\.alert, facts: focusFacts\(byId\.get\(alert\.id\) \|\| alert, context\) \}\);/);
   assert.match(main, /outsideFocus\(scope, agent\)\);/, 'the title leaves out what the focus silences');
   const core = rust('desktop/src/alerts.rs');
   assert.match(core, /pub facts: Facts,/);
@@ -4726,7 +4751,79 @@ test('the routine list shows when it runs next and how the last run went', async
   assert.equal(scheduleText({ kind: 'every', hours: 1 }), 'Every hour');
   assert.equal(scheduleText({ kind: 'every', hours: 6 }), 'Every 6 hours');
   assert.equal(scheduleText({ kind: 'weekdays', days: [0, 3, 1], at: 75 }), 'Mon, Wed, Sun at 01:15');
-  assert.deepEqual(['testsFailed', 'failed', 'passed', 'done', 'running', 'skippedRunning'].map(resultTone), ['bad', 'bad', 'good', 'good', 'busy', 'quiet']);
+  assert.deepEqual(['testsFailed', 'failed', 'passed', 'done', 'running', 'skippedRunning'].map((result) => resultTone(result)), ['bad', 'bad', 'good', 'good', 'busy', 'quiet']);
+  assert.equal(resultTone('running', true), 'waiting');
+});
+
+test('the routine list reads the short summary of the overview and says when a run waits for you', async () => {
+  const { fieldToFocus, lastResultText, resultText, routinesOf, summaryStamp, waitingForYou } = await import('../js/routines.js');
+  const at = (hour) => new Date(2026, 11, 5, hour).getTime();
+  const summary = { id: 1, name: 'Nightly', agent: 'claude', enabled: true, schedule: { kind: 'daily', at: 540 }, nextDue: at(23), last: { at: at(8), agent: 4, result: 'testsFailed' }, running: false };
+  assert.equal(lastResultText(summary, at(10)), 'Tests failed · Today at 08:00');
+  assert.equal(lastResultText({ ...summary, last: null }, at(10)), 'Never ran');
+  assert.equal(lastResultText({ ...summary, last: { at: at(8), agent: 4, result: 'running' } }, at(10)), 'Running · Today at 08:00');
+  assert.equal(lastResultText({ ...summary, last: { at: at(8), agent: 4, result: 'running' } }, at(10), true), 'Waiting for you · Today at 08:00');
+  assert.equal(resultText('running', true), 'Waiting for you');
+  assert.equal(resultText('failed', true), 'Failed');
+  const run = { at: at(8), agent: 4, result: 'running' };
+  assert.equal(waitingForYou(run, { state: 'paused' }), true);
+  assert.equal(waitingForYou(run, { state: 'working' }), false);
+  assert.equal(waitingForYou(run, null), false, 'an agent that is gone is not waiting');
+  assert.equal(waitingForYou({ ...run, result: 'failed' }, { state: 'paused' }), false, 'only a run in progress waits');
+  assert.notEqual(summaryStamp(summary), summaryStamp({ ...summary, last: { ...summary.last, result: 'passed' } }));
+  assert.notEqual(summaryStamp(summary), summaryStamp({ ...summary, running: true }));
+  assert.equal(summaryStamp(summary), summaryStamp({ ...summary, name: 'Renamed' }), 'a rename does not change the history');
+  assert.deepEqual(routinesOf({ routines: [summary] }), [summary]);
+  const first = { focused: false, focus() { this.focused = true; } };
+  const group = { querySelector: (selector) => (selector === 'button' ? first : null) };
+  const input = { querySelector: () => null };
+  const dialog = { querySelector: (selector) => ({ '[data-field="days"]': group, '[data-field="name"]': input }[selector] || null) };
+  assert.equal(fieldToFocus(dialog, 'days'), first, 'the group of weekdays focuses its first day');
+  assert.equal(fieldToFocus(dialog, 'name'), input, 'a plain control is focused itself');
+  assert.equal(fieldToFocus(dialog, 'nothing'), null);
+});
+
+test('the routine editor focuses the first weekday when no day is chosen and the list fetches a routine only when it needs it', async () => {
+  const { validateForm } = await import('../js/routines.js');
+  const view = readFileSync(join(REPO, 'desktop/ui/js/routinesview.js'), 'utf8');
+  assert.match(view, /const control = fieldToFocus\(\$\('dialog'\), found\.field\);/);
+  assert.match(view, /if \(open\) wantDetails\(routine\);/, 'only an open history asks for the runs');
+  assert.match(view, /send\(routineMessage\(routine\.id\)\)/);
+  assert.match(view, /t\('Loading…'\)/);
+  assert.deepEqual(validateForm({ name: 'a', folder: '/w', agent: 'claude', instruction: 'go', kind: 'weekdays', time: '09:00', days: [], hours: 6, missed: 'skip' }), { field: 'days', message: 'Choose at least one day' });
+});
+
+test('a view that was just saved becomes the active one and the previous view is no longer offered for an update', async () => {
+  const { SAVE_WAIT_MS, savedViewOf } = await import('../js/views.js');
+  const { applyViewSetup, currentView, expectSavedView, setFilter, setSort, state } = await import('../js/state.js');
+  const { emptyFilter, parseFilter } = await import('../js/filter.js');
+  const waiting = { id: 1, name: 'Waiting', filter: 'is:waiting', sort: 'manual' };
+  const claude = { id: 2, name: 'Claude', filter: 'agent:claude', sort: 'manual' };
+  assert.equal(savedViewOf([waiting, claude], { name: 'claude', at: 1000, before: [1] }, 2000), claude);
+  assert.equal(savedViewOf([waiting, claude], { name: 'claude', at: 1000, before: [1, 2] }, 2000), null, 'a view that already existed is not the new one');
+  assert.equal(savedViewOf([waiting, claude], { name: 'claude', at: 1000, before: [1] }, 1000 + SAVE_WAIT_MS + 1), null, 'it stops waiting after a while');
+  assert.equal(savedViewOf([waiting], { name: 'claude', at: 1000, before: [1] }, 2000), null, 'the core has not answered yet');
+  assert.equal(savedViewOf([waiting, claude], null, 1), null);
+  state.session = 'saving';
+  state.overview = { agents: [], views: [waiting] };
+  applyViewSetup(waiting);
+  setFilter(parseFilter('agent:claude'));
+  assert.deepEqual(currentView(), { view: waiting, modified: true }, 'before saving, the applied view is modified');
+  expectSavedView('Claude');
+  assert.deepEqual(currentView(), { view: waiting, modified: true }, 'until the core answers nothing changes');
+  state.overview = { agents: [], views: [waiting, { ...claude, filter: 'agent:claude' }] };
+  assert.deepEqual(currentView(), { view: claude, modified: false }, 'the new view is the active one');
+  assert.equal(state.savingViews.saving, undefined);
+  assert.deepEqual(currentView(), { view: claude, modified: false });
+  const twin = { id: 3, name: 'Claude too', filter: 'agent:claude', sort: 'manual' };
+  expectSavedView('Claude too');
+  state.overview = { agents: [], views: [waiting, claude, twin] };
+  assert.equal(currentView().view, twin, 'two views with the same setup: the saved one wins');
+  setFilter(emptyFilter());
+  setSort('manual');
+  delete state.appliedViews.saving;
+  const viewmenu = readFileSync(join(REPO, 'desktop/ui/js/viewmenu.js'), 'utf8');
+  assert.match(viewmenu, /expectSavedView\(name\);\n  send\(saveMessage\(name, filter, sort\)\);/);
 });
 
 test('a routine run raises one done alert, a failed one an alert that mutes and focus cannot hide', async () => {
@@ -4743,15 +4840,34 @@ test('a routine run raises one done alert, a failed one an alert that mutes and 
   assert.equal(detectRoutineAlerts(working.results, [agent('running')]).alerts.length, 0, 'still running');
   const passed = detectRoutineAlerts(working.results, [agent('passed')]);
   assert.equal(passed.alerts.length, 1);
-  assert.equal(passed.alerts[0].failed, false);
   assert.equal(routineAlert(passed.alerts[0]).cause, undefined);
   assert.equal(detectRoutineAlerts(passed.results, [agent('passed')]).alerts.length, 0, 'it is raised once');
   const failed = detectRoutineAlerts(working.results, [agent('testsFailed')]);
-  const alert = routineAlert(failed.alerts[0]);
+  assert.equal(failed.alerts.length, 0, 'a failure comes from the core, so the window raises none of its own');
+  assert.equal(detectRoutineAlerts(working.results, [agent('failed')]).alerts.length, 0);
+  const { failedRoutineAlert, failedRoutineNotice, freshRoutineFailures } = await import('../js/routines.js');
+  const item = { seq: 4, id: 9, name: 'nightly 2026-12-05', kind: 'claude', session: 'default', project: 'dev/app', cwd: '/w', activity: 'the tests failed' };
+  const alert = failedRoutineAlert(item, (text) => text.toUpperCase());
   assert.equal(alert.cause, 'routine');
+  assert.equal(alert.state, 'done');
+  assert.equal(alert.activity, 'THE TESTS FAILED');
+  assert.equal(failedRoutineAlert({ ...item, activity: '' }, (text) => text).activity, 'Routine failed');
+  assert.equal(failedRoutineNotice(item).text, 'nightly 2026-12-05: routine failed · alt+n opens it');
+  assert.equal(failedRoutineNotice({ ...item, id: 0 }).text, 'nightly 2026-12-05: routine failed', 'a run that never got an agent has nothing to open');
+  assert.equal(failedRoutineNotice(item).tone, 'error');
   const everything = [{ target: { kind: 'agent', value: 9 } }, { target: { kind: 'project', value: 'dev/app' } }, { target: { kind: 'channel', value: DESKTOP_CHANNEL } }];
   assert.equal(alertFires(everything, alert, DESKTOP_CHANNEL, 1, () => true), true, 'a failed routine is never muted');
   assert.equal(alertFires(everything, routineAlert(passed.alerts[0]), DESKTOP_CHANNEL, 1), false, 'a passing one can be');
+  const overview = (...seqs) => ({ routineAlerts: seqs.map((seq) => ({ ...item, seq })) });
+  const first = freshRoutineFailures(null, overview(1, 2), false);
+  assert.deepEqual(first.fresh.map((one) => one.seq), [1, 2], 'this computer raises what its core raised since it started');
+  assert.equal(first.seen, 2);
+  assert.deepEqual(freshRoutineFailures(first.seen, overview(1, 2), false).fresh, [], 'each alert is shown once');
+  assert.deepEqual(freshRoutineFailures(first.seen, overview(1, 2, 3), false).fresh.map((one) => one.seq), [3]);
+  const other = freshRoutineFailures(null, overview(7, 8), true);
+  assert.deepEqual(other.fresh, [], 'another computer does not replay what it raised before this window opened');
+  assert.deepEqual(freshRoutineFailures(other.seen, overview(7, 8, 9), true).fresh.map((one) => one.seq), [9]);
+  assert.deepEqual(freshRoutineFailures(null, {}, false), { fresh: [], seen: 0 });
   const generic = detectAlerts(new Map([[9, 'working']]), [agent('running')], null, 1, new Map());
   assert.equal(generic.alerts.length, 0, 'the generic finished alert waits for the routine verdict');
 });
@@ -4766,11 +4882,17 @@ test('the routine limits, messages and words match the core and have pt-BR texts
   assert.equal(number('MAX_INSTRUCTION_CHARS'), limits.MAX_ROUTINE_INSTRUCTION);
   assert.equal(number('MAX_EVERY_HOURS'), limits.MAX_EVERY_HOURS);
   assert.equal(number('MAX_HISTORY'), limits.MAX_ROUTINE_HISTORY);
+  assert.equal(number('KEEP_AGENTS'), limits.KEEP_ROUTINE_AGENTS);
   const { PT, translateHub } = await import('../js/i18n.js');
   const messages = [...core.matchAll(/^(?:pub )?const (?!LOCK_FILE|FILE)[A-Z_]+: &str = "([^"]+)";$/gm)].map((found) => found[1]);
   assert.ok(messages.length >= 20, 'the messages of the core were found');
   for (const message of messages) assert.notEqual(translateHub('pt-BR', message), message, message);
   assert.match(translateHub('pt-BR', 'could not keep the routines: disk full'), /disk full/);
+  assert.equal(translateHub('pt-BR', 'that routine is still running'), 'essa rotina ainda está rodando', 'the specific rule comes before the generic one');
+  assert.equal(translateHub('pt-BR', 'nightly is still running'), 'nightly ainda está rodando');
+  assert.equal(translateHub('pt-BR', 'could not start the agent: /work/app is not inside a git repository'), 'não foi possível iniciar o agente: /work/app não está dentro de um repositório git');
+  assert.equal(translateHub('pt-BR', 'could not start the agent: /work/app is not a folder'), 'não foi possível iniciar o agente: /work/app não é uma pasta');
+  assert.equal(translateHub('pt-BR', 'still running after 6h'), 'ainda rodando após 6 h');
   for (const text of ['Routines', 'New routine', 'Run now', 'Never ran', 'Routine failed', 'Starting soon', 'Tests failed']) assert.ok(Object.hasOwn(PT, text), text);
 });
 
@@ -4778,6 +4900,7 @@ test('the routines have their own section in the settings and the overview redra
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
   assert.match(main, /if \(state\.active === 'settings'\) showRoutines\(\);/);
   assert.match(main, /for \(const item of ended\.alerts\)/);
+  assert.match(main, /case 'routine':\n      onRoutine\(message\);\n      showRoutines\(true\);/);
   const protocol = rust('src/pwa/protocol.rs');
-  for (const kind of ['SaveRoutine', 'UpdateRoutine', 'DeleteRoutine', 'ToggleRoutine', 'RunRoutine']) assert.match(protocol, new RegExp(`${kind} \\{`), kind);
+  for (const kind of ['SaveRoutine', 'UpdateRoutine', 'DeleteRoutine', 'ToggleRoutine', 'RunRoutine', 'Routine']) assert.match(protocol, new RegExp(`${kind} \\{`), kind);
 });
