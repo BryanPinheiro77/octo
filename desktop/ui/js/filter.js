@@ -85,6 +85,11 @@ export function filterContext(agents, usage = [], everyone = agents) {
   return { racing: new Set([...racers].filter(([, count]) => count > 1).map(([race]) => race)), usage: peak };
 }
 
+export function focusFacts(agent, context) {
+  const used = context.usage.get(agent.kind);
+  return { worktree: Boolean(agent.branch), diff: hasDiff(agent), testFailed: agent.test === 'failed', raceOpen: racesOpen(agent, context), usage: Number.isFinite(used) ? Math.ceil(used) : null };
+}
+
 const thresholdOf = (value) => Number(value.slice(1, -1));
 const hasDiff = (agent) => Boolean(agent.changes && agent.changes.files > 0);
 const racesOpen = (agent, context) => Boolean(agent.race && agent.branch) && context.racing.has(agent.race);

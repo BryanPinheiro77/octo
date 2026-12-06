@@ -253,11 +253,7 @@ pub fn announce_move(home: &Home, address: &str) {
 
 pub fn notify(home: &Home, alerts: &[Alert], remote: bool) {
     let mutes = mute::load(home);
-    let alerts = if remote {
-        mutes.allowed_remote(alerts, Channel::Phone, now_ms())
-    } else {
-        mutes.allowed(alerts, Channel::Phone, now_ms())
-    };
+    let alerts = mutes.deliver(home, alerts, Channel::Phone, remote, now_ms());
     if alerts.is_empty() || phones(home).is_empty() {
         return;
     }
@@ -273,7 +269,7 @@ mod tests {
 
     use super::*;
     use crate::model::{AgentKind, AgentState};
-    use crate::notify::Cause;
+    use crate::notify::{Cause, Facts};
     use crate::util::now_ms;
 
     const TOKEN: &str = "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]";
@@ -310,6 +306,7 @@ mod tests {
             project: "dev/work".into(),
             cwd: "/work".into(),
             activity: String::new(),
+            facts: Facts::default(),
         }
     }
 
@@ -427,11 +424,7 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].body, "fix-login is waiting for you");
         let code = include_str!("push.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(code.contains("mutes.allowed(alerts, Channel::Phone, now_ms())"));
-        assert!(
-            code.contains("mutes.allowed_remote(alerts, Channel::Phone, now_ms())"),
-            "the agents of another computer only follow the channel rules"
-        );
+        assert!(code.contains("mutes.deliver(home, alerts, Channel::Phone, remote, now_ms())"));
     }
 
     #[test]

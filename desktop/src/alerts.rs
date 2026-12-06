@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use orkai::config::Config;
 use orkai::model::{AgentId, AgentKind, AgentState};
 use orkai::mute::Channel;
-use orkai::notify::{self, Alert, Cause, Notifier};
+use orkai::notify::{self, Alert, Cause, Facts, Notifier};
 use orkai::pwa::push;
 use orkai::sound::{Chime, Player};
 use orkai::util::now_ms;
@@ -31,6 +31,8 @@ pub struct AlertView {
     pub project: String,
     pub cwd: String,
     pub activity: String,
+    #[serde(default)]
+    pub facts: Facts,
 }
 
 impl From<AlertView> for Alert {
@@ -45,6 +47,7 @@ impl From<AlertView> for Alert {
             project: view.project,
             cwd: PathBuf::from(view.cwd),
             activity: view.activity,
+            facts: view.facts,
         }
     }
 }
@@ -109,11 +112,7 @@ pub fn alert(
     let everything: Vec<Alert> = alerts.into_iter().map(Alert::from).collect();
     let remote = remote.unwrap_or(false);
     let mutes = hub.mutes();
-    let alerts = if remote {
-        mutes.allowed_remote(&everything, Channel::Desktop, now_ms())
-    } else {
-        mutes.allowed(&everything, Channel::Desktop, now_ms())
-    };
+    let alerts = mutes.deliver(hub.store().home(), &everything, Channel::Desktop, remote, now_ms());
     let delivery = plan(launcher.config(), &alerts, language.unwrap_or_default());
     if let Some(chime) = delivery.chime
         && let Some(player) = Player::new(hub.store().home(), launcher.config().notify_volume)
@@ -148,6 +147,7 @@ mod tests {
             project: "dev/work".into(),
             cwd: "/work".into(),
             activity: String::new(),
+            facts: Facts::default(),
         }
         .into()
     }
@@ -182,6 +182,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(Alert::from(old).cause, Cause::Agent, "a window without the field still works");
+    }
+
+    #[test]
+    fn the_facts_of_an_agent_come_from_the_window_and_an_old_window_sends_none() {
+        let view: AlertView = serde_json::from_str(
+            r#"{"id":4,"name":"a","kind":"claude","state":"done","session":"s","cwd":"/w","activity":"x","facts":{"worktree":true,"testFailed":true,"usage":86}}"#,
+        )
+        .unwrap();
+        let facts = Alert::from(view).facts;
+        assert_eq!(facts, Facts { worktree: true, test_failed: true, usage: Some(86), ..Facts::default() });
+        let old: AlertView = serde_json::from_str(
+            r#"{"id":4,"name":"a","kind":"claude","state":"done","session":"s","cwd":"/w","activity":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(Alert::from(old).facts, Facts::default());
     }
 
     #[test]
@@ -289,13 +304,31 @@ mod tests {
     }
 
     #[test]
+    fn outside_the_focus_there_is_no_chime_and_no_notification_but_a_question_still_rings() {
+        use orkai::mute::FocusOn;
+        use orkai::paths::Home;
+
+        let dir = std::env::temp_dir().join(format!("orkai-alerts-focus-{}-{}", std::process::id(), now_ms()));
+        let home = Home::at(&dir);
+        home.ensure().unwrap();
+        let mut mutes = Mutes::default();
+        mutes.set_focus(FocusOn::Filter("project:dev/other".into()), None, 1, &[]).unwrap();
+        let finished = [alert("done-one", AgentState::Done)];
+        let quiet = mutes.deliver(&home, &finished, Channel::Desktop, false, 2);
+        assert_eq!(plan(&Config::default(), &quiet, Language::English), Delivery { chime: None, notification: None });
+        let asking = [alert("asks", AgentState::Paused)];
+        let rings = mutes.deliver(&home, &asking, Channel::Desktop, false, 2);
+        assert_eq!(plan(&Config::default(), &rings, Language::English).chime, Some(Chime::Waiting));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_alert_command_filters_this_computer_with_the_rules_and_hands_the_phones_every_alert() {
         let code = include_str!("alerts.rs").split("#[cfg(test)]").next().unwrap();
         let command = code.split("pub fn alert(").nth(1).unwrap();
-        assert!(command.contains("mutes.allowed(&everything, Channel::Desktop, now_ms())"));
         assert!(
-            command.contains("mutes.allowed_remote(&everything, Channel::Desktop, now_ms())"),
-            "the agents of another computer only follow the channel rules"
+            command.contains("mutes.deliver(hub.store().home(), &everything, Channel::Desktop, remote, now_ms())"),
+            "the rules and the focus decide, and the agents of another computer only follow the channel rules"
         );
         assert!(command.contains("plan(launcher.config(), &alerts,"), "the chime and the toast use the unmuted ones");
         assert!(command.contains("for alert in alerts"), "so does the notify command");

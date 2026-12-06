@@ -45,8 +45,9 @@ export function channelMuted(rules, channel, now) {
   return Boolean(ruleFor(rules, { kind: 'channel', value: channel }, now));
 }
 
-export function alertFires(rules, alert, channel, now) {
+export function alertFires(rules, alert, channel, now, outsideFocus = () => false) {
   if (alert.state !== DONE && !(alert.cause && alert.cause.checks)) return true;
+  if (outsideFocus(alert)) return false;
   return !rules.some((rule) => {
     if (!live(rule, now)) return false;
     if (rule.target.kind === 'agent') return rule.target.value === alert.id;

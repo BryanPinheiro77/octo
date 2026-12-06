@@ -17,7 +17,7 @@ use crate::launch::{self, Launcher};
 use crate::model::{
     AgentId, AgentKind, AgentRecord, AgentState, ExitInfo, RuntimeInfo, Session, StatusReport, UiState, Worktree,
 };
-use crate::mute::{self, Mutes, Target};
+use crate::mute::{self, FocusOn, Mutes, Target};
 use crate::orchestrator::relay::{self, Follower};
 use crate::orchestrator::runner::Jobs;
 use crate::orchestrator::{CliEngine, Engine, Orchestrator, OrchestratorView, Sight, Sighting};
@@ -450,6 +450,18 @@ impl Hub {
     pub fn unmute(&self, target: &Target) -> Result<(), String> {
         self.change_mutes(|mutes, now| {
             mutes.clear(target, now);
+            Ok(())
+        })
+    }
+
+    pub fn set_focus(&self, on: FocusOn, until: Option<u64>) -> Result<(), String> {
+        let views = self.views();
+        self.change_mutes(|mutes, now| mutes.set_focus(on, until, now, views.views()))
+    }
+
+    pub fn clear_focus(&self) -> Result<(), String> {
+        self.change_mutes(|mutes, _| {
+            mutes.clear_focus();
             Ok(())
         })
     }
@@ -1123,6 +1135,7 @@ impl Hub {
         } else {
             inner.sessions.first().map_or_else(|| ui.session.clone(), |session| session.name.clone())
         };
+        let (mutes, now) = (self.mutes(), now_ms());
         Overview {
             host: self.host.clone(),
             now: 0,
@@ -1138,7 +1151,8 @@ impl Hub {
             dirs: ui.session_dirs.iter().map(|(session, dir)| (session.clone(), shown(dir))).collect(),
             worktree: ui.worktree,
             kinds: self.kinds(),
-            mutes: self.mutes().active(now_ms()),
+            mutes: mutes.active(now),
+            focus: mutes.focus(now),
             views: self.views().views().to_vec(),
             plan_warn: self.plan_warn(),
             handoff: self.handoff_views(inner),
@@ -1757,6 +1771,30 @@ mod tests {
         assert_eq!(reopened.mutes().rules().len(), 1, "the other hub reads the change from the file");
         assert_eq!(hub.overview(&hub.inner()).mutes.len(), 1);
         assert_eq!(mute::load(hub.store().home()).rules().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_focus_is_kept_across_hubs_shown_in_the_overview_and_refused_for_a_view_that_is_gone() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-focus-{}-{}", std::process::id(), now_ms()));
+        let (store, _) = record_of(&dir, 1, 1);
+        let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::new(launcher, "host".into());
+        assert!(hub.overview(&hub.inner()).focus.is_none());
+        assert!(hub.set_focus(FocusOn::View(9), None).is_err(), "a view that does not exist");
+        assert!(hub.set_focus(FocusOn::Filter("is:waiting".into()), Some(1)).is_err(), "a time in the past");
+        hub.save_view("Work", "project:dev/app", "manual").unwrap();
+        let view = hub.views().views()[0].id;
+        hub.set_focus(FocusOn::View(view), None).unwrap();
+        assert_eq!(hub.overview(&hub.inner()).focus.map(|focus| focus.on), Some(FocusOn::View(view)));
+        let launcher = Launcher::new(store, Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let reopened = Hub::new(launcher, "host".into());
+        assert_eq!(reopened.mutes().focus(now_ms()).map(|focus| focus.on), Some(FocusOn::View(view)));
+        hub.set_focus(FocusOn::Filter("is:done".into()), None).unwrap();
+        assert_eq!(reopened.mutes().focus(now_ms()).map(|focus| focus.on), Some(FocusOn::Filter("is:done".into())));
+        hub.clear_focus().unwrap();
+        assert!(hub.overview(&hub.inner()).focus.is_none());
+        assert!(!mute::path(hub.store().home()).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,0 +1,424 @@
+{
+ "agents": [
+  {
+   "id": "a1",
+   "agent": {
+    "name": "fix-login",
+    "kind": "claude",
+    "state": "paused",
+    "session": "default",
+    "project": "dev/app",
+    "branch": "fix-login",
+    "changes": {
+     "files": 2
+    },
+    "test": "failed",
+    "race": 7
+   },
+   "context": {
+    "racing": true,
+    "usage": 85.2
+   },
+   "alert": {
+    "name": "fix-login",
+    "kind": "claude",
+    "state": "paused",
+    "session": "default",
+    "project": "dev/app",
+    "facts": {
+     "worktree": true,
+     "diff": true,
+     "testFailed": true,
+     "raceOpen": true,
+     "usage": 86
+    }
+   }
+  },
+  {
+   "id": "a2",
+   "agent": {
+    "name": "docs",
+    "kind": "codex",
+    "state": "done",
+    "session": "default",
+    "project": "dev/site",
+    "branch": null,
+    "changes": null,
+    "test": null,
+    "race": null
+   },
+   "context": {
+    "racing": false,
+    "usage": 40
+   },
+   "alert": {
+    "name": "docs",
+    "kind": "codex",
+    "state": "done",
+    "session": "default",
+    "project": "dev/site",
+    "facts": {
+     "worktree": false,
+     "diff": false,
+     "testFailed": false,
+     "raceOpen": false,
+     "usage": 40
+    }
+   }
+  },
+  {
+   "id": "a3",
+   "agent": {
+    "name": "Refactor API",
+    "kind": "claude",
+    "state": "done",
+    "session": "weekend",
+    "project": "acme/web",
+    "branch": "refactor",
+    "changes": {
+     "files": 0
+    },
+    "test": "passed",
+    "race": 7
+   },
+   "context": {
+    "racing": false,
+    "usage": null
+   },
+   "alert": {
+    "name": "Refactor API",
+    "kind": "claude",
+    "state": "done",
+    "session": "weekend",
+    "project": "acme/web",
+    "facts": {
+     "worktree": true,
+     "diff": false,
+     "testFailed": false,
+     "raceOpen": false,
+     "usage": null
+    }
+   }
+  },
+  {
+   "id": "a4",
+   "agent": {
+    "name": "agy-run",
+    "kind": "antigravity",
+    "state": "working",
+    "session": "default",
+    "project": "dev/app",
+    "branch": null,
+    "changes": null,
+    "test": null,
+    "race": 9
+   },
+   "context": {
+    "racing": true,
+    "usage": 90
+   },
+   "alert": {
+    "name": "agy-run",
+    "kind": "antigravity",
+    "state": "working",
+    "session": "default",
+    "project": "dev/app",
+    "facts": {
+     "worktree": false,
+     "diff": false,
+     "testFailed": false,
+     "raceOpen": false,
+     "usage": 90
+    }
+   }
+  },
+  {
+   "id": "a5",
+   "agent": {
+    "name": "scratch",
+    "kind": "kimi",
+    "state": "idle",
+    "session": "default",
+    "project": "",
+    "branch": null,
+    "changes": null,
+    "test": null,
+    "race": null
+   },
+   "context": {
+    "racing": false,
+    "usage": null
+   },
+   "alert": {
+    "name": "scratch",
+    "kind": "kimi",
+    "state": "idle",
+    "session": "default",
+    "project": "",
+    "facts": {
+     "worktree": false,
+     "diff": false,
+     "testFailed": false,
+     "raceOpen": false,
+     "usage": null
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "filter": "",
+   "matches": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ]
+  },
+  {
+   "filter": "   ",
+   "matches": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ]
+  },
+  {
+   "filter": "agent:",
+   "matches": [
+    "a1",
+    "a2",
+    "a3",
+    "a4",
+    "a5"
+   ]
+  },
+  {
+   "filter": "is:waiting",
+   "matches": [
+    "a1"
+   ]
+  },
+  {
+   "filter": "is:needs",
+   "matches": [
+    "a1"
+   ]
+  },
+  {
+   "filter": "is:done",
+   "matches": [
+    "a2",
+    "a3"
+   ]
+  },
+  {
+   "filter": "is:done is:waiting",
+   "matches": [
+    "a1",
+    "a2",
+    "a3"
+   ]
+  },
+  {
+   "filter": "is:idle",
+   "matches": [
+    "a5"
+   ]
+  },
+  {
+   "filter": "is:working",
+   "matches": [
+    "a4"
+   ]
+  },
+  {
+   "filter": "is:nope",
+   "matches": []
+  },
+  {
+   "filter": "agent:claude",
+   "matches": [
+    "a1",
+    "a3"
+   ]
+  },
+  {
+   "filter": "agent:agy",
+   "matches": [
+    "a4"
+   ]
+  },
+  {
+   "filter": "agent:antigravity",
+   "matches": [
+    "a4"
+   ]
+  },
+  {
+   "filter": "agent:codex agent:kimi",
+   "matches": [
+    "a2",
+    "a5"
+   ]
+  },
+  {
+   "filter": "project:dev/app",
+   "matches": [
+    "a1",
+    "a4"
+   ]
+  },
+  {
+   "filter": "project:app",
+   "matches": [
+    "a1",
+    "a4"
+   ]
+  },
+  {
+   "filter": "project:web",
+   "matches": [
+    "a3"
+   ]
+  },
+  {
+   "filter": "project:DEV/SITE",
+   "matches": [
+    "a2"
+   ]
+  },
+  {
+   "filter": "has:worktree",
+   "matches": [
+    "a1",
+    "a3"
+   ]
+  },
+  {
+   "filter": "has:diff",
+   "matches": [
+    "a1"
+   ]
+  },
+  {
+   "filter": "has:worktree has:diff",
+   "matches": [
+    "a1",
+    "a3"
+   ]
+  },
+  {
+   "filter": "tests:fail",
+   "matches": [
+    "a1"
+   ]
+  },
+  {
+   "filter": "tests:pass",
+   "matches": []
+  },
+  {
+   "filter": "race:open",
+   "matches": [
+    "a1"
+   ]
+  },
+  {
+   "filter": "usage:>80",
+   "matches": [
+    "a1",
+    "a4"
+   ]
+  },
+  {
+   "filter": "usage:>80%",
+   "matches": [
+    "a1",
+    "a4"
+   ]
+  },
+  {
+   "filter": "usage:>85",
+   "matches": [
+    "a1",
+    "a4"
+   ]
+  },
+  {
+   "filter": "usage:>86",
+   "matches": [
+    "a4"
+   ]
+  },
+  {
+   "filter": "usage:>101",
+   "matches": []
+  },
+  {
+   "filter": "usage:>95",
+   "matches": []
+  },
+  {
+   "filter": "fix",
+   "matches": [
+    "a1"
+   ]
+  },
+  {
+   "filter": "FIX login",
+   "matches": [
+    "a1"
+   ]
+  },
+  {
+   "filter": "weekend",
+   "matches": [
+    "a3"
+   ]
+  },
+  {
+   "filter": "acme",
+   "matches": [
+    "a3"
+   ]
+  },
+  {
+   "filter": "\"refactor api\"",
+   "matches": [
+    "a3"
+   ]
+  },
+  {
+   "filter": "is:done agent:claude",
+   "matches": [
+    "a3"
+   ]
+  },
+  {
+   "filter": "is:done has:worktree",
+   "matches": [
+    "a3"
+   ]
+  },
+  {
+   "filter": "is:waiting fix",
+   "matches": [
+    "a1"
+   ]
+  },
+  {
+   "filter": "project:\"dev/app\" is:working",
+   "matches": [
+    "a4"
+   ]
+  },
+  {
+   "filter": "device:work",
+   "matches": []
+  }
+ ]
+}

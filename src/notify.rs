@@ -25,6 +25,16 @@ pub enum Cause {
     Checks(u64),
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Facts {
+    pub worktree: bool,
+    pub diff: bool,
+    pub test_failed: bool,
+    pub race_open: bool,
+    pub usage: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Alert {
     pub id: AgentId,
@@ -36,6 +46,7 @@ pub struct Alert {
     pub project: String,
     pub cwd: PathBuf,
     pub activity: String,
+    pub facts: Facts,
 }
 
 impl Alert {
@@ -142,6 +153,7 @@ mod tests {
             project: "dev/app".into(),
             cwd: PathBuf::from("/work/app"),
             activity: "Allow Bash: npm test".into(),
+            facts: Facts::default(),
         }
     }
 

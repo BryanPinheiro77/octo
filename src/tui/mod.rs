@@ -170,7 +170,7 @@ fn deliver_alerts(app: &mut App, home: &Home, notifier: &Notifier, ring: bool, p
     if raised.is_empty() {
         return;
     }
-    let alerts = mute::load(home).allowed(&raised, Channel::Desktop, now_ms());
+    let alerts = mute::load(home).deliver(home, &raised, Channel::Desktop, false, now_ms());
     if alerts.is_empty() {
         return;
     }

@@ -4,11 +4,13 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::focus;
 use crate::fsutil;
 use crate::model::{AgentId, AgentState};
 use crate::notify::{Alert, Cause};
 use crate::orchestrator::relay;
 use crate::paths::Home;
+use crate::views::{self, SavedView};
 
 pub const FILE: &str = "mutes.json";
 const LOCK_FILE: &str = "mutes.lock";
@@ -20,6 +22,9 @@ pub const MAX_MUTE_MS: u64 = 31 * 24 * 60 * 60 * 1000;
 const PAST: &str = "that time has already passed";
 const TOO_FAR: &str = "alerts can be muted for up to 31 days, or until unmuted";
 const TOO_MANY: &str = "too many muted agents and projects; unmute some first";
+const FOCUS_EMPTY: &str = "set a filter before turning focus on";
+const FOCUS_UNKNOWN: &str = "that view no longer exists";
+const FOCUS_TOO_LONG: &str = "that filter is too long to focus on";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +63,35 @@ impl Rule {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum FocusOn {
+    Filter(String),
+    View(u64),
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Focus {
+    pub on: FocusOn,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+}
+
+impl Focus {
+    pub fn active(&self, now: u64) -> bool {
+        self.until.is_none_or(|until| until > now)
+    }
+
+    fn filter(&self, views: impl FnOnce() -> Vec<SavedView>) -> Option<focus::Filter> {
+        let text = match &self.on {
+            FocusOn::Filter(text) => text.clone(),
+            FocusOn::View(id) => views().into_iter().find(|view| view.id == *id)?.filter,
+        };
+        Some(focus::Filter::parse(&text))
+    }
+}
+
 pub fn asks_for_you(alert: &Alert) -> bool {
     alert.state != AgentState::Done && alert.cause == Cause::Agent
 }
@@ -77,6 +111,8 @@ pub fn fires_remote(rules: &[Rule], alert: &Alert, channel: Channel, now: u64) -
 #[serde(default)]
 pub struct Mutes {
     rules: Vec<Rule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focus: Option<Focus>,
 }
 
 impl Mutes {
@@ -89,14 +125,7 @@ impl Mutes {
     }
 
     pub fn set(&mut self, target: Target, until: Option<u64>, now: u64) -> Result<(), String> {
-        if let Some(until) = until {
-            if until <= now {
-                return Err(PAST.to_string());
-            }
-            if until - now > MAX_MUTE_MS {
-                return Err(TOO_FAR.to_string());
-            }
-        }
+        check_until(until, now)?;
         self.rules.retain(|rule| rule.active(now) && rule.target != target);
         if self.rules.len() >= MAX_RULES {
             return Err(TOO_MANY.to_string());
@@ -117,11 +146,56 @@ impl Mutes {
         alerts.iter().filter(|alert| fires_remote(&self.rules, alert, channel, now)).cloned().collect()
     }
 
+    pub fn focus(&self, now: u64) -> Option<Focus> {
+        self.focus.clone().filter(|focus| focus.active(now))
+    }
+
+    pub fn set_focus(&mut self, on: FocusOn, until: Option<u64>, now: u64, views: &[SavedView]) -> Result<(), String> {
+        check_until(until, now)?;
+        match &on {
+            FocusOn::Filter(text) if text.trim().is_empty() => return Err(FOCUS_EMPTY.to_string()),
+            FocusOn::Filter(text) if text.chars().count() > views::MAX_FILTER_CHARS => {
+                return Err(FOCUS_TOO_LONG.to_string());
+            }
+            FocusOn::View(id) if !views.iter().any(|view| view.id == *id) => return Err(FOCUS_UNKNOWN.to_string()),
+            _ => {}
+        }
+        self.focus = Some(Focus { on, until });
+        Ok(())
+    }
+
+    pub fn clear_focus(&mut self) {
+        self.focus = None;
+    }
+
+    pub fn deliver(&self, home: &Home, alerts: &[Alert], channel: Channel, remote: bool, now: u64) -> Vec<Alert> {
+        if remote {
+            return self.allowed_remote(alerts, channel, now);
+        }
+        let allowed = self.allowed(alerts, channel, now);
+        let focus = self.focus(now).and_then(|focus| focus.filter(|| views::load(home).views().to_vec()));
+        match focus {
+            Some(filter) => allowed.into_iter().filter(|alert| asks_for_you(alert) || filter.matches(alert)).collect(),
+            None => allowed,
+        }
+    }
+
     pub fn forget(&mut self, agent: AgentId) -> bool {
         let before = self.rules.len();
         self.rules.retain(|rule| rule.target != Target::Agent(agent));
         self.rules.len() != before
     }
+}
+
+fn check_until(until: Option<u64>, now: u64) -> Result<(), String> {
+    let Some(until) = until else { return Ok(()) };
+    if until <= now {
+        return Err(PAST.to_string());
+    }
+    if until - now > MAX_MUTE_MS {
+        return Err(TOO_FAR.to_string());
+    }
+    Ok(())
 }
 
 pub fn path(home: &Home) -> PathBuf {
@@ -154,7 +228,7 @@ pub fn forget_agent(home: &Home, agent: AgentId) -> Result<(), String> {
 }
 
 pub fn save(home: &Home, mutes: &Mutes) -> io::Result<()> {
-    if mutes.rules.is_empty() {
+    if mutes.rules.is_empty() && mutes.focus.is_none() {
         return fsutil::remove_file_if_exists(&path(home));
     }
     fsutil::write_json_atomic(&path(home), mutes)
@@ -164,6 +238,7 @@ pub fn save(home: &Home, mutes: &Mutes) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::model::AgentKind;
+    use crate::notify::Facts;
     use crate::util::now_ms;
 
     const NOW: u64 = 1_000_000;
@@ -180,6 +255,7 @@ mod tests {
             project: project.into(),
             cwd: "/work".into(),
             activity: String::new(),
+            facts: Facts::default(),
         }
     }
 
@@ -418,5 +494,147 @@ mod tests {
         std::fs::write(path(&home), "{ not json").unwrap();
         assert_eq!(load(&home), Mutes::default());
         let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    fn focused(text: &str, until: Option<u64>) -> Mutes {
+        let mut mutes = Mutes::default();
+        mutes.set_focus(FocusOn::Filter(text.into()), until, NOW, &[]).unwrap();
+        mutes
+    }
+
+    fn ids(list: Vec<Alert>) -> Vec<AgentId> {
+        list.iter().map(|alert| alert.id).collect()
+    }
+
+    #[test]
+    fn in_focus_only_the_agents_that_match_alert_when_they_finish() {
+        let home = temp_home("focus-match");
+        let mutes = focused("project:dev/app", None);
+        let alerts = [done(1, "dev/app"), done(2, "dev/other")];
+        assert_eq!(ids(mutes.deliver(&home, &alerts, Channel::Desktop, false, NOW)), [1]);
+        assert_eq!(ids(mutes.deliver(&home, &alerts, Channel::Phone, false, NOW)), [1], "every channel");
+        assert_eq!(ids(Mutes::default().deliver(&home, &alerts, Channel::Desktop, false, NOW)), [1, 2]);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_question_or_an_approval_alerts_even_outside_the_focus() {
+        let home = temp_home("focus-question");
+        let mutes = focused("project:dev/app", None);
+        let alerts = [asking(2, "dev/other"), done(3, "dev/other")];
+        assert_eq!(ids(mutes.deliver(&home, &alerts, Channel::Desktop, false, NOW)), [2]);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn failing_checks_outside_the_focus_stay_quiet_and_inside_it_still_alert() {
+        let home = temp_home("focus-checks");
+        let mutes = focused("project:dev/app", None);
+        let inside = Alert { cause: Cause::Checks(5), ..done(1, "dev/app") };
+        let outside = Alert { cause: Cause::Checks(6), ..done(2, "dev/other") };
+        let waiting_outside = Alert { cause: Cause::Checks(6), ..asking(3, "dev/other") };
+        let all = [inside, outside, waiting_outside];
+        assert_eq!(ids(mutes.deliver(&home, &all, Channel::Phone, false, NOW)), [1]);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn the_focus_uses_the_facts_the_window_sent_with_the_alert() {
+        let home = temp_home("focus-facts");
+        let mutes = focused("tests:fail", None);
+        let failing = Alert { facts: Facts { test_failed: true, ..Facts::default() }, ..done(1, "p") };
+        assert_eq!(ids(mutes.deliver(&home, &[failing, done(2, "p")], Channel::Desktop, false, NOW)), [1]);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn muting_still_applies_inside_the_focus() {
+        let home = temp_home("focus-and-mute");
+        let mut mutes = focused("project:dev/app", None);
+        mutes.set(Target::Agent(1), None, NOW).unwrap();
+        let alerts = [done(1, "dev/app"), done(2, "dev/app")];
+        assert_eq!(ids(mutes.deliver(&home, &alerts, Channel::Desktop, false, NOW)), [2]);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_timed_focus_ends_at_the_stated_millisecond() {
+        let home = temp_home("focus-expiry");
+        let mutes = focused("project:dev/app", Some(NOW + HOUR));
+        let alerts = [done(2, "dev/other")];
+        assert!(mutes.deliver(&home, &alerts, Channel::Desktop, false, NOW + HOUR - 1).is_empty());
+        assert_eq!(mutes.deliver(&home, &alerts, Channel::Desktop, false, NOW + HOUR).len(), 1);
+        assert!(mutes.focus(NOW + HOUR - 1).is_some());
+        assert!(mutes.focus(NOW + HOUR).is_none(), "an ended focus is not shown");
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn the_alerts_of_another_computer_ignore_the_focus() {
+        let home = temp_home("focus-remote");
+        let mutes = focused("project:dev/app", None);
+        assert_eq!(mutes.deliver(&home, &[done(2, "dev/other")], Channel::Desktop, true, NOW).len(), 1);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_focus_on_a_view_follows_the_edits_of_the_view_and_a_deleted_view_means_no_focus() {
+        let home = temp_home("focus-view");
+        let id =
+            views::edit(&home, |views| views.add("Work", "project:dev/app", "manual").map(|_| ())).unwrap().views()[0]
+                .id;
+        let mut mutes = Mutes::default();
+        mutes.set_focus(FocusOn::View(id), None, NOW, views::load(&home).views()).unwrap();
+        let alerts = [done(1, "dev/app"), done(2, "dev/other")];
+        assert_eq!(ids(mutes.deliver(&home, &alerts, Channel::Desktop, false, NOW)), [1]);
+        views::edit(&home, |views| views.update(id, "project:dev/other", "manual")).unwrap();
+        assert_eq!(ids(mutes.deliver(&home, &alerts, Channel::Desktop, false, NOW)), [2], "the later edit counts");
+        views::edit(&home, |views| views.remove(id)).unwrap();
+        assert_eq!(ids(mutes.deliver(&home, &alerts, Channel::Desktop, false, NOW)), [1, 2], "nothing to focus on");
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_focus_needs_a_filter_or_a_view_that_exists_and_a_sane_time() {
+        let mut mutes = Mutes::default();
+        let none: &[SavedView] = &[];
+        assert_eq!(mutes.set_focus(FocusOn::Filter("  ".into()), None, NOW, none).unwrap_err(), FOCUS_EMPTY);
+        assert_eq!(mutes.set_focus(FocusOn::View(4), None, NOW, none).unwrap_err(), FOCUS_UNKNOWN);
+        let long = "a".repeat(views::MAX_FILTER_CHARS + 1);
+        assert_eq!(mutes.set_focus(FocusOn::Filter(long), None, NOW, none).unwrap_err(), FOCUS_TOO_LONG);
+        let on = FocusOn::Filter("x".into());
+        assert_eq!(mutes.set_focus(on.clone(), Some(NOW), NOW, none).unwrap_err(), PAST);
+        assert_eq!(mutes.set_focus(on.clone(), Some(NOW + MAX_MUTE_MS + 1), NOW, none).unwrap_err(), TOO_FAR);
+        assert!(mutes.focus(NOW).is_none());
+        assert!(mutes.set_focus(on, Some(NOW + HOUR), NOW, none).is_ok());
+        mutes.clear_focus();
+        assert!(mutes.focus(NOW).is_none());
+    }
+
+    #[test]
+    fn the_focus_survives_a_restart_and_a_file_with_only_rules_still_reads() {
+        let home = temp_home("focus-persist");
+        let mutes = focused("is:done", Some(NOW + HOUR));
+        save(&home, &mutes).unwrap();
+        assert_eq!(load(&home), mutes);
+        assert_eq!(load(&home).focus(NOW).unwrap().on, FocusOn::Filter("is:done".into()));
+        let mut cleared = load(&home);
+        cleared.clear_focus();
+        save(&home, &cleared).unwrap();
+        assert!(!path(&home).exists(), "no rules and no focus leaves no file");
+        std::fs::write(path(&home), r#"{"rules":[{"target":{"kind":"agent","value":1}}]}"#).unwrap();
+        assert!(load(&home).focus(NOW).is_none());
+        assert_eq!(load(&home).rules().len(), 1);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn the_focus_wire_format_is_stable_for_the_phone() {
+        let focus = Focus { on: FocusOn::View(3), until: Some(9) };
+        let text = serde_json::to_string(&focus).unwrap();
+        assert_eq!(text, r#"{"on":{"kind":"view","value":3},"until":9}"#);
+        assert_eq!(serde_json::from_str::<Focus>(&text).unwrap(), focus);
+        let typed = Focus { on: FocusOn::Filter("is:done".into()), until: None };
+        assert_eq!(serde_json::to_string(&typed).unwrap(), r#"{"on":{"kind":"filter","value":"is:done"}}"#);
     }
 }

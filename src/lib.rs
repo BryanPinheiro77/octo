@@ -4,6 +4,7 @@ pub mod cli;
 pub mod client;
 pub mod clipboard;
 pub mod config;
+pub mod focus;
 pub mod folders;
 pub mod fsutil;
 pub mod handoff;

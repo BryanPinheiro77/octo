@@ -130,6 +130,8 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         | PhoneMsg::QueueSendNow { .. }) => queue::handle(hub, queued, reply),
         PhoneMsg::Mute { target, until } => reported(hub.mute(target, until), reply),
         PhoneMsg::Unmute { target } => reported(hub.unmute(&target), reply),
+        PhoneMsg::SetFocus { on, until } => reported(hub.set_focus(on, until), reply),
+        PhoneMsg::ClearFocus => reported(hub.clear_focus(), reply),
         PhoneMsg::SaveView { name, filter, sort } => reported(hub.save_view(&name, &filter, &sort), reply),
         PhoneMsg::UpdateView { id, filter, sort } => reported(hub.update_view(id, &filter, &sort), reply),
         PhoneMsg::RenameView { id, name } => reported(hub.rename_view(id, &name), reply),

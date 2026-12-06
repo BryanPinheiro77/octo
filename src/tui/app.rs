@@ -18,7 +18,7 @@ use crate::model::{
     AgentId, AgentKind, AgentRecord, AgentState, DEFAULT_SESSION, ExitInfo, ModelChoice, NestedAgent, NewAgent,
     Session, StatusReport, TestReport, TestState, UiState, Worktree, validate_agent_name,
 };
-use crate::notify::{Alert, Cause};
+use crate::notify::{Alert, Cause, Facts};
 use crate::paths::{Home, expand_tilde, normalize_for_compare, separator_for, user_home};
 use crate::project::{self, Loaded};
 use crate::protocol::{ClientMsg, HolderMsg, TermSize};
@@ -166,6 +166,19 @@ impl AgentEntry {
         self.nested().map_or(self.record.kind, |nested| nested.kind)
     }
 
+    fn facts(&self) -> Facts {
+        Facts {
+            worktree: self.record.worktree.is_some(),
+            diff: self.changes.as_ref().is_some_and(|changes| changes.files > 0),
+            test_failed: self
+                .status
+                .as_ref()
+                .and_then(|status| status.test.as_deref())
+                .is_some_and(|test| test.state == TestState::Failed),
+            ..Facts::default()
+        }
+    }
+
     fn alert(&mut self, state: AgentState, now: u64) -> Option<Alert> {
         if !self.kind().is_ai() {
             return None;
@@ -186,6 +199,7 @@ impl AgentEntry {
             project: project_label(self.record.project_dir()),
             cwd: self.record.cwd.clone(),
             activity: self.status.as_ref().map(|s| s.activity.clone()).unwrap_or_default(),
+            facts: self.facts(),
         })
     }
 

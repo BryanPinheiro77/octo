@@ -219,7 +219,7 @@ fn play(_chime: Chime, _dir: &Path, _volume: u8) -> bool {
 mod tests {
     use super::*;
     use crate::model::AgentKind;
-    use crate::notify::Cause;
+    use crate::notify::{Cause, Facts};
     use std::collections::HashMap;
 
     fn alert(state: AgentState) -> Alert {
@@ -233,6 +233,7 @@ mod tests {
             project: "dev/work".into(),
             cwd: PathBuf::from("/work"),
             activity: String::new(),
+            facts: Facts::default(),
         }
     }
 

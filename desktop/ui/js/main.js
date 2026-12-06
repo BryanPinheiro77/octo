@@ -1,6 +1,9 @@
 import { nextAttention, rename, renderAgent, renderAgentHead, renderStatus, restartWhenStopped } from './agent.js';
 import { checkAgentUpdates, watchAgentUpdates } from './agentupdates.js';
 import { detectAlerts, notice, windowTitle } from './alerts.js';
+import { filterContext, focusFacts } from './filter.js';
+import { outsideFocus } from './focus.js';
+import { currentScope } from './focusmenu.js';
 import { DESKTOP_CHANNEL, alertFires, quietHere, rulesOf } from './mute.js';
 import { renderBoard, renderHead, spinBoard, stopOrRemove, tickBoard } from './board.js';
 import { mark, usesKai } from './brand.js';
@@ -294,13 +297,18 @@ function raiseAlerts(agents) {
   alerting.remembered = failing.remembered;
   for (const item of failing.remember) send({ type: 'prAlerted', agent: item.agent, signature: item.signature });
   const alerts = [...finished, ...failing.alerts.map(checksAlert)];
+  const scope = currentScope();
   if (alerts.length) {
     const rules = rulesOf(state.overview);
-    for (const alert of finished) if (alertFires(rules, alert, DESKTOP_CHANNEL, now())) toast(notice(alert).text, notice(alert).tone);
-    for (const agent of failing.alerts) if (alertFires(rules, checksAlert(agent), DESKTOP_CHANNEL, now())) toast(checksNotice(agent), 'warn', { label: t('Ask the agent to fix'), run: () => askToFix(agent) });
-    invoke('alert', { alerts, language: language(), remote: Boolean(REMOTE) }).catch((err) => toast(t('could not alert: {error}', { error: err }), 'warn'));
+    const byId = new Map(agents.map((agent) => [agent.id, agent]));
+    const outside = (alert) => outsideFocus(scope, byId.get(alert.id));
+    const context = filterContext(agents, state.usage || [], agents);
+    for (const alert of finished) if (alertFires(rules, alert, DESKTOP_CHANNEL, now(), outside)) toast(notice(alert).text, notice(alert).tone);
+    for (const agent of failing.alerts) if (alertFires(rules, checksAlert(agent), DESKTOP_CHANNEL, now(), outside)) toast(checksNotice(agent), 'warn', { label: t('Ask the agent to fix'), run: () => askToFix(agent) });
+    const facts = (alert) => ({ ...alert, facts: focusFacts(byId.get(alert.id), context) });
+    invoke('alert', { alerts: alerts.map(facts), language: language(), remote: Boolean(REMOTE) }).catch((err) => toast(t('could not alert: {error}', { error: err }), 'warn'));
   }
-  const title = windowTitle(agents, (agent) => quietHere(rulesOf(state.overview), agent, now()));
+  const title = windowTitle(agents, (agent) => quietHere(rulesOf(state.overview), agent, now()) || outsideFocus(scope, agent));
   if (title !== alerting.title) {
     alerting.title = title;
     currentWindow().setTitle(title).catch(() => {});

@@ -616,7 +616,7 @@ test('the filter bar keeps every control on screen at narrow widths and the menu
   const dialogs = readFileSync(join(REPO, 'desktop/ui/js/dialogs.js'), 'utf8');
   assert.equal((filterbar.match(/= entries\(list, filter, counts, options\)/g) || []).length, 1, 'the bar computes the entries once');
   assert.match(css, /\.filterbar \{[^}]*container: filterbar \/ inline-size/, 'the bar answers to its own width');
-  assert.match(css, /@container filterbar \(max-width: 900px\) \{[\s\S]*?\.filter-sort \.caps, \.filter-clear-text \{ display: none; \}/, 'the sort label and the clear text give way');
+  assert.match(css, /@container filterbar \(max-width: 900px\) \{[\s\S]*?\.filter-sort \.caps, \.filter-clear-text, \.focus-toggle-text \{ display: none; \}/, 'the sort label, the clear text and the focus text give way');
   assert.match(css, /@container filterbar \(max-width: 560px\) \{[\s\S]*?\.filter-more-text \{ display: none; \}[\s\S]*?\.filter-chips \{ min-width: \d+px; \}/, 'the chips keep a floor');
   assert.match(css, /\.filter-chips\.fade-end \{[^}]*mask-image/, 'a fade hints that the chips scroll');
   assert.match(filterbar, /classList\.toggle\('fade-end', room > 1 && chips\.scrollLeft < room - 1\)/);
@@ -1395,7 +1395,7 @@ test('Portuguese is chosen once, kept, and reopens the page where it was picked'
   assert.match(settings, /setLanguage\(code, 'settings'\)/, 'settings has the language picker');
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
   assert.match(main, /applyStatic\(\);\n\s*pageAfterReload = pageToReopen\(\);/);
-  assert.match(main, /invoke\('alert', \{ alerts, language: language\(\), remote: Boolean\(REMOTE\) \}\)/, 'desktop notifications follow the language and say when the agents belong to another computer');
+  assert.match(main, /invoke\('alert', \{ alerts: alerts\.map\(facts\), language: language\(\), remote: Boolean\(REMOTE\) \}\)/, 'desktop notifications follow the language and say when the agents belong to another computer');
   assert.match(main, /toast\(hubText\(message\.text\), message\.tone\)/);
 });
 
@@ -3594,6 +3594,7 @@ test('the expanded island keeps only compact usage rings beside its title', () =
     brand: () => 'O',
     summary: () => 'No agents yet',
     chips: () => [],
+    focusPill: () => null,
     usageRings: (entries) => entries.length ? ring : null,
     systemMeters: () => meters,
   });
@@ -4147,7 +4148,7 @@ test('the menus of the card, the row, the tab, the sidebar and the project heade
   assert.match(source('tabs.js'), /agent\.starting, muteSignature\(rulesOf\(state\.overview\), agent, now\(\)\)\] : null/, 'and is redrawn when the mute changes');
   assert.match(source('main.js'), /remote: Boolean\(REMOTE\)/, 'alerts of another computer are told apart');
   assert.match(source('island.js'), /muteFlag\(rulesOf\(view\.overview\), agent, now\(\)\)/, 'the island shows the bell');
-  assert.match(source('main.js'), /alertFires\(rules, alert, DESKTOP_CHANNEL, now\(\)\)/, 'a muted agent raises no toast');
+  assert.match(source('main.js'), /alertFires\(rules, alert, DESKTOP_CHANNEL, now\(\), outside\)/, 'a muted agent raises no toast');
   assert.match(source('pair.js'), /muteMessage\(PHONE_TARGET, muted \? null : 'always', now\(\)\)/, 'the pairing panel mutes the phone push');
   assert.match(source('mute.js'), /import \{ ICON_BELL_OFF \} from '\.\/icons\.js';/, 'the indicator is the existing bell-off icon');
   const core = rust('src/pwa/protocol.rs');
@@ -4381,7 +4382,7 @@ test('the pull request is on the card, the tab, the menus, the /pr command and t
   assert.doesNotMatch(source('main.js'), /prOffer/, 'a pick already merged the work here, so it does not offer a pull request of it');
   assert.doesNotMatch(rust('src/pwa/actions.rs'), /PrOffer/);
   assert.match(source('main.js'), /label: t\('Ask the agent to fix'\), run: \(\) => askToFix\(agent\)/);
-  assert.match(source('main.js'), /alertFires\(rules, checksAlert\(agent\), DESKTOP_CHANNEL, now\(\)\)/, 'a muted agent raises no toast for its checks either');
+  assert.match(source('main.js'), /alertFires\(rules, checksAlert\(agent\), DESKTOP_CHANNEL, now\(\), outside\)/, 'a muted agent raises no toast for its checks either');
   const core = rust('src/pwa/protocol.rs');
   assert.match(core, /OpenPr \{\n\s+agent: AgentId,\n\s+#\[serde\(default\)\]\n\s+commit: Option<String>,/);
   assert.match(core, /PrPreview \{\n\s+agent: AgentId,\n\s+message: String,\n\s+title: String,\n\s+body: String,\n\s+files: Vec<PendingFile>,/);
@@ -4525,4 +4526,140 @@ test('every message of the saved views has a pt-BR text and the new words are tr
   for (const message of messages) assert.notEqual(translateHub('pt-BR', message), message, message);
   assert.match(translateHub('pt-BR', 'could not keep the saved views: disk full'), /disk full/);
   for (const text of ['Views', 'Save view', 'Update view', 'view name', 'Rename the view', 'Delete the view {name}?', 'Changed since it was saved']) assert.ok(Object.hasOwn(PT, text), text);
+});
+
+test('the shared vectors give the same answer in the UI matcher and in the core matcher', async () => {
+  const { filterContext, focusFacts, matchesFilter, parseFilter } = await import('../js/filter.js');
+  const vectors = JSON.parse(rust('tests/focus-vectors.json'));
+  assert.ok(vectors.cases.length >= 20);
+  const agents = vectors.agents.map((entry) => ({ id: entry.id, ...entry.agent }));
+  const contexts = new Map(vectors.agents.map((entry) => {
+    const { racing, usage } = entry.context;
+    const agent = entry.agent;
+    return [entry.id, { racing: new Set(racing ? [agent.race] : []), usage: new Map(usage === null ? [] : [[agent.kind, usage]]) }];
+  }));
+  for (const entry of vectors.agents) {
+    const agent = agents.find((one) => one.id === entry.id);
+    assert.deepEqual(focusFacts(agent, contexts.get(entry.id)), entry.alert.facts, `the facts of ${entry.id}`);
+  }
+  for (const found of vectors.cases) {
+    const filter = parseFilter(found.filter);
+    const matched = agents.filter((agent) => matchesFilter(agent, filter, contexts.get(agent.id))).map((agent) => agent.id);
+    assert.deepEqual(matched, found.matches, `filter "${found.filter}"`);
+  }
+  assert.ok(filterContext([], []).racing instanceof Set);
+});
+
+const focusOverview = (focus, views = []) => ({ focus, views });
+
+test('a focus follows its filter or its view, ends on time and means nothing when its view is gone', async () => {
+  const { focusScope, inFocus, outsideFocus } = await import('../js/focus.js');
+  const mine = agent({ id: 1, project: 'dev/app', state: 'done' });
+  const other = agent({ id: 2, project: 'dev/other', state: 'done' });
+  const filter = { on: { kind: 'filter', value: 'project:dev/app' } };
+  const scope = focusScope(focusOverview(filter), [mine, other], [], NOW);
+  assert.equal(inFocus(scope, mine), true);
+  assert.equal(inFocus(scope, other), false);
+  assert.equal(outsideFocus(scope, other), true);
+  assert.equal(outsideFocus(null, other), false, 'without a focus nothing is outside');
+  assert.equal(focusScope(focusOverview(null), [mine], [], NOW), null);
+  assert.equal(focusScope(null, [mine], [], NOW), null);
+  assert.equal(focusScope(focusOverview({ ...filter, until: NOW + 1000 }), [mine], [], NOW + 999) !== null, true);
+  assert.equal(focusScope(focusOverview({ ...filter, until: NOW + 1000 }), [mine], [], NOW + 1000), null, 'it ends at the stated millisecond');
+  const view = { on: { kind: 'view', value: 5 } };
+  const views = [{ id: 5, name: 'Work', filter: 'project:dev/other', sort: 'manual' }];
+  const followed = focusScope(focusOverview(view, views), [mine, other], [], NOW);
+  assert.equal(followed.text, 'project:dev/other');
+  assert.equal(inFocus(followed, other), true, 'the later edits of the view count');
+  assert.equal(focusScope(focusOverview(view, []), [mine], [], NOW), null, 'a deleted view is no focus');
+});
+
+test('focus is turned on from the current filter or the applied view, with the durations of a mute', async () => {
+  const { clearFocusMessage, focusChoices, focusMessage, focusTarget } = await import('../js/focus.js');
+  const { emptyFilter, parseFilter } = await import('../js/filter.js');
+  assert.equal(focusTarget(emptyFilter(), { view: null, modified: false }), null, 'nothing to focus on without a filter');
+  assert.deepEqual(focusTarget(parseFilter('is:done project:app'), { view: null, modified: false }), { kind: 'filter', value: 'is:done project:app' });
+  assert.deepEqual(focusTarget(parseFilter('is:done'), { view: { id: 4 }, modified: false }), { kind: 'view', value: 4 }, 'an applied view is followed by id');
+  assert.deepEqual(focusTarget(parseFilter('is:done'), { view: { id: 4 }, modified: true }), { kind: 'filter', value: 'is:done' }, 'an edited view is just a filter');
+  assert.deepEqual(focusChoices().map((entry) => entry.choice), ['hour', 'tomorrow', 'always']);
+  const target = { kind: 'filter', value: 'is:done' };
+  assert.deepEqual(focusMessage(target, 'hour', NOW), { type: 'setFocus', on: target, until: NOW + 3_600_000 });
+  assert.deepEqual(focusMessage(target, 'always', NOW), { type: 'setFocus', on: target, until: null });
+  assert.deepEqual(clearFocusMessage(), { type: 'clearFocus' });
+});
+
+test('outside the focus a finished agent raises no toast and no count in the title, while a question still does', async () => {
+  const { alertFires, quietHere } = await import('../js/mute.js');
+  const { windowTitle } = await import('../js/alerts.js');
+  const { focusScope, outsideFocus } = await import('../js/focus.js');
+  const inside = agent({ id: 1, project: 'dev/app', state: 'done' });
+  const outside = agent({ id: 2, project: 'dev/other', state: 'done' });
+  const asking = agent({ id: 3, project: 'dev/other', state: 'paused' });
+  const agents = [inside, outside, asking];
+  const scope = focusScope(focusOverview({ on: { kind: 'filter', value: 'project:dev/app' } }), agents, [], NOW);
+  const byId = new Map(agents.map((one) => [one.id, one]));
+  const away = (alert) => outsideFocus(scope, byId.get(alert.id));
+  const alert = (one, extra = {}) => ({ id: one.id, state: one.state, project: one.project, ...extra });
+  assert.equal(alertFires([], alert(inside), 'desktop', NOW, away), true);
+  assert.equal(alertFires([], alert(outside), 'desktop', NOW, away), false);
+  assert.equal(alertFires([], alert(asking), 'desktop', NOW, away), true, 'a question always comes');
+  assert.equal(alertFires([], alert(outside, { cause: { checks: 4 } }), 'desktop', NOW, away), false, 'failing checks outside the focus stay quiet');
+  assert.equal(alertFires([], alert(inside, { cause: { checks: 4 } }), 'desktop', NOW, away), true);
+  assert.equal(alertFires([], alert(outside), 'desktop', NOW), true, 'no focus, no change');
+  const quiet = (one) => quietHere([], one, NOW) || outsideFocus(scope, one);
+  assert.equal(windowTitle(agents, quiet), '‖1 ✔1 · Octo');
+  assert.equal(windowTitle(agents), '‖1 ✔2 · Octo');
+});
+
+test('the alerts sent to the core carry the facts the core needs to apply the focus', () => {
+  const main = rust('desktop/ui/js/main.js');
+  assert.match(main, /const facts = \(alert\) => \(\{ \.\.\.alert, facts: focusFacts\(byId\.get\(alert\.id\), context\) \}\);/);
+  assert.match(main, /outsideFocus\(scope, agent\)\);/, 'the title leaves out what the focus silences');
+  const core = rust('desktop/src/alerts.rs');
+  assert.match(core, /pub facts: Facts,/);
+  assert.match(core, /mutes\.deliver\(hub\.store\(\)\.home\(\), &everything, Channel::Desktop, remote, now_ms\(\)\)/);
+  const notify = rust('src/notify.rs');
+  for (const field of ['worktree: bool', 'diff: bool', 'test_failed: bool', 'race_open: bool', 'usage: Option<u32>']) assert.ok(notify.includes(`pub ${field},`), field);
+});
+
+test('the filter bar has a Focus toggle that shows its state and tells how many agents are inside', async () => {
+  const { focusNote } = await import('../js/focus.js');
+  const { PT } = await import('../js/i18n.js');
+  const html = rust('desktop/ui/index.html');
+  assert.match(html, /<button id="focus-toggle" class="filter" type="button" aria-pressed="false" hidden><\/button>/);
+  const bar = rust('desktop/ui/js/filterbar.js');
+  assert.match(bar, /button\.setAttribute\('aria-pressed', String\(Boolean\(scope\)\)\);/, 'the button shows on and off');
+  assert.match(bar, /button\.disabled = !scope && !isFiltered\(filter\);/, 'it needs a filter to capture');
+  assert.match(bar, /button\.title = focusNote\(scope, agents\(\), now\(\)\)/);
+  assert.match(bar, /renderViewButtons\(filter\);\n\s*renderFocus\(filter\);/, 'it is redrawn with the bar');
+  const menu = rust('desktop/ui/js/focusmenu.js');
+  assert.match(menu, /export const canFocus = \(\) => !activeDevice\(\);/, 'another computer keeps its own focus');
+  assert.match(menu, /send\(clearFocusMessage\(\)\)/);
+  const agents = [agent({ id: 1, project: 'dev/app' }), agent({ id: 2, project: 'dev/other' }), agent({ id: 3, project: 'dev/app' })];
+  const { focusScope } = await import('../js/focus.js');
+  const scope = focusScope(focusOverview({ on: { kind: 'filter', value: 'project:dev/app' }, until: NOW + 125_000 }), agents, [], NOW);
+  const note = focusNote(scope, agents, NOW).split('\n');
+  assert.equal(note[1], '2 of 3 agents in the focus');
+  assert.equal(note[2], 'project:dev/app');
+  assert.equal(note[3], '2m05s left');
+  assert.equal(focusNote(focusScope(focusOverview({ on: { kind: 'filter', value: 'is:done' } }), agents, [], NOW), agents, NOW).split('\n').pop(), 'until you turn it off');
+  for (const text of ['Focus', 'Focus for 1 hour', 'Focus until tomorrow 8:00', 'Focus until I turn it off', 'until you turn it off', 'Focus on · only these agents alert you, questions always do', '{inside} of {total} agents in the focus', 'Focus on this filter: only its agents alert you, questions always do', 'Set a filter to focus on it']) {
+    assert.ok(Object.hasOwn(PT, text), text);
+  }
+});
+
+test('the island shows a Focus pill with the count in its tooltip, and the core speaks setFocus and clearFocus', async () => {
+  const { translateHub } = await import('../js/i18n.js');
+  const island = rust('desktop/ui/js/island.js');
+  assert.match(island, /focusScope\(view\.overview, agents, view\.usage, now\(\)\)/);
+  assert.match(island, /h\('span', \{ class: 'island-focus', title: focus\.title \}, svg\(ICON_EYE\), t\('Focus'\)\)/);
+  assert.match(island, /\[focusPill\(focus\), \.\.\.chips\(counts\)\]/, 'both the pill and the head carry it');
+  assert.match(rust('desktop/ui/styles.css'), /\.island-focus \{/);
+  const protocol = rust('src/pwa/protocol.rs');
+  assert.match(protocol, /SetFocus \{\n\s+on: FocusOn,/);
+  assert.match(protocol, /ClearFocus,/);
+  assert.match(protocol, /pub focus: Option<Focus>,/, 'the overview carries the focus');
+  const messages = [...rust('src/mute.rs').matchAll(/^const (FOCUS_[A-Z_]+): &str = "([^"]+)";$/gm)].map((found) => found[2]);
+  assert.equal(messages.length, 3);
+  for (const message of messages) assert.notEqual(translateHub('pt-BR', message), message, message);
 });

@@ -453,8 +453,12 @@ button.statusbar-item:hover { color: var(--color-text); }
 .filter-sort-select { height: 32px; padding: 0 8px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface); color: var(--color-text); font-family: var(--font-sans); font-size: var(--text-sm); cursor: pointer; }
 .filterbar .link-button { display: inline-flex; align-items: center; gap: 6px; align-self: center; flex-shrink: 0; }
 .filterbar .link-button svg { width: 12px; height: 12px; }
+#focus-toggle { flex-shrink: 0; gap: 6px; }
+#focus-toggle svg { width: 13px; height: 13px; }
+#focus-toggle:disabled { opacity: 0.4; cursor: default; }
+#focus-toggle[aria-pressed="true"] { color: var(--color-link); border-color: color-mix(in srgb, var(--color-link) 50%, transparent); background: color-mix(in srgb, var(--color-link) 10%, transparent); }
 .filterbar .link-button:disabled { opacity: 0.4; cursor: default; text-decoration: none; }
-@container filterbar (max-width: 900px) { .filter-chip { padding: 0 8px; gap: 6px; } .filter-group { gap: 2px; } .filter-chips { gap: 8px; } .filterbar { gap: 8px; } .filterbar .filter-search { flex-basis: 180px; } .filter-sort .caps, .filter-clear-text { display: none; } .filter-sort-select { max-width: 104px; } .filterbar .link-button { justify-content: center; width: 32px; height: 32px; border: 1px solid var(--color-border); border-radius: 8px; } .view-save-text { display: none; } }
+@container filterbar (max-width: 900px) { .filter-chip { padding: 0 8px; gap: 6px; } .filter-group { gap: 2px; } .filter-chips { gap: 8px; } .filterbar { gap: 8px; } .filterbar .filter-search { flex-basis: 180px; } .filter-sort .caps, .filter-clear-text, .focus-toggle-text { display: none; } #focus-toggle { padding: 0 8px; } .filter-sort-select { max-width: 104px; } .filterbar .link-button { justify-content: center; width: 32px; height: 32px; border: 1px solid var(--color-border); border-radius: 8px; } .view-save-text { display: none; } }
 @container filterbar (max-width: 560px) { .filterbar .kbd { display: none; } .filterbar .filter-search { flex-basis: 96px; min-width: 96px; } .filter-sort-select { max-width: 76px; } #filter-more { padding: 0 8px; gap: 6px; } .filter-more-text { display: none; } .filter-more-icon { display: inline-flex; } .filter-more-icon svg { width: 12px; height: 12px; } .filter-chips { min-width: 130px; } }
 .grid > .filter-empty { grid-column: 1 / -1; }
 
@@ -925,6 +929,8 @@ button.pr-flag:hover { background: var(--color-border-strong); color: var(--colo
 :root[data-kai] .island-mark, :root[data-theme="old"] .island-mark { width: 24px; height: 24px; }
 .island-chips { display: flex; align-items: center; gap: 10px; font-family: var(--font-mono); font-size: 11px; font-weight: 700; line-height: 14px; }
 .island-chips:empty { display: none; }
+.island-focus { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--color-link) 50%, transparent); background: color-mix(in srgb, var(--color-link) 12%, transparent); color: var(--color-link); font-size: 10px; line-height: 12px; }
+.island-focus svg { width: 10px; height: 10px; }
 .island-chip { display: inline-flex; align-items: center; gap: 5px; }
 .island-chip .glyph { font-size: 12px; }
 .island-leading { display: flex; align-items: center; gap: 10px; }

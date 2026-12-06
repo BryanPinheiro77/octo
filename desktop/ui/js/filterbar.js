@@ -1,10 +1,12 @@
 import { $, h, svg } from './dom.js';
 import { closeMenu, menuShown, openMenu } from './dialogs.js';
+import { focusNote } from './focus.js';
+import { canFocus, currentScope, toggleFocus } from './focusmenu.js';
 import { COLUMNS, SORTS, kindColor, label } from './format.js';
 import { STATE_WORDS, USAGE_DEFAULT, emptyFilter, facetCounts, facetOptions, formatFilter, isFiltered, moreCount, parseFilter, toggleFacet, usageValue } from './filter.js';
 import { t } from './i18n.js';
-import { ICON_BOOKMARK, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_OPTIONS, ICON_REFRESH, ICON_SEARCH } from './icons.js';
-import { agents, applyViewSetup, currentFilter, currentSort, currentView, currentViews, inSession, setFilter, setSort, state } from './state.js';
+import { ICON_BOOKMARK, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_EYE, ICON_OPTIONS, ICON_REFRESH, ICON_SEARCH } from './icons.js';
+import { agents, applyViewSetup, currentFilter, currentSort, currentView, currentViews, inSession, now, setFilter, setSort, state } from './state.js';
 import { canEditViews, saveView, updateView } from './viewmenu.js';
 import { MAX_VIEWS, canSaveView } from './views.js';
 
@@ -47,6 +49,17 @@ function renderViewButtons(filter) {
   const update = $('view-update');
   update.hidden = !editable || !view || !modified;
   if (view) update.title = t('Update the view {name} with this filter and sort', { name: view.name });
+}
+
+function renderFocus(filter) {
+  const button = $('focus-toggle');
+  button.hidden = !canFocus();
+  const scope = currentScope();
+  button.setAttribute('aria-pressed', String(Boolean(scope)));
+  button.classList.toggle('active', Boolean(scope));
+  button.disabled = !scope && !isFiltered(filter);
+  if (scope) button.title = focusNote(scope, agents(), now());
+  else button.title = isFiltered(filter) ? t('Focus on this filter: only its agents alert you, questions always do') : t('Set a filter to focus on it');
 }
 
 function chip(entry, filter) {
@@ -130,6 +143,7 @@ export function renderFilterBar() {
   shownSession = state.session;
   $('filter-clear').hidden = !isFiltered(filter);
   renderViewButtons(filter);
+  renderFocus(filter);
   $('sort-by').value = currentSort();
   const applied = moreCount(filter);
   const more = $('filter-more');
@@ -203,6 +217,14 @@ export function initFilterBar(onChange) {
     event.stopPropagation();
     if (menuShown()) closeMenu();
     else openFilters();
+  });
+  const focus = $('focus-toggle');
+  focus.setAttribute('aria-label', t('Focus'));
+  focus.replaceChildren(svg(ICON_EYE), h('span', { class: 'focus-toggle-text' }, t('Focus')));
+  focus.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (menuShown()) closeMenu();
+    else toggleFocus(focus);
   });
   const save = $('view-save');
   save.title = t('Save this filter and sort as a view');

@@ -6,7 +6,7 @@ use crate::chat::ChatItem;
 use crate::config::DEFAULT_PLAN_WARN_PERCENT;
 use crate::folders::{MakeProblem, PlaceKind};
 use crate::model::{AgentId, AgentKind, AgentState, TestState};
-use crate::mute::{Rule, Target};
+use crate::mute::{Focus, FocusOn, Rule, Target};
 use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserAnswer};
 use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
@@ -85,6 +85,12 @@ pub enum PhoneMsg {
     Unmute {
         target: Target,
     },
+    SetFocus {
+        on: FocusOn,
+        #[serde(default)]
+        until: Option<u64>,
+    },
+    ClearFocus,
     SaveView {
         name: String,
         filter: String,
@@ -489,6 +495,8 @@ pub struct Overview {
     #[serde(default)]
     pub mutes: Vec<Rule>,
     #[serde(default)]
+    pub focus: Option<Focus>,
+    #[serde(default)]
     pub views: Vec<SavedView>,
     #[serde(default = "default_plan_warn")]
     pub plan_warn: u8,
@@ -781,6 +789,15 @@ mod tests {
                 r#"{"type":"unmute","target":{"kind":"channel","value":"phone"}}"#,
                 PhoneMsg::Unmute { target: Target::Channel(Channel::Phone) },
             ),
+            (
+                r#"{"type":"setFocus","on":{"kind":"filter","value":"is:waiting"},"until":1700000000000}"#,
+                PhoneMsg::SetFocus { on: FocusOn::Filter("is:waiting".into()), until: Some(1_700_000_000_000) },
+            ),
+            (
+                r#"{"type":"setFocus","on":{"kind":"view","value":4}}"#,
+                PhoneMsg::SetFocus { on: FocusOn::View(4), until: None },
+            ),
+            (r#"{"type":"clearFocus"}"#, PhoneMsg::ClearFocus),
             (
                 r#"{"type":"saveView","name":"Waiting","filter":"is:waiting","sort":"waiting"}"#,
                 PhoneMsg::SaveView { name: "Waiting".into(), filter: "is:waiting".into(), sort: "waiting".into() },
@@ -1139,6 +1156,17 @@ mod tests {
         assert_eq!(sent["mutes"], serde_json::json!([{"target": {"kind": "agent", "value": 2}, "until": 9}]));
         let read: Overview = serde_json::from_value(sent).unwrap();
         assert_eq!(read.mutes, [rule]);
+    }
+
+    #[test]
+    fn an_overview_without_a_focus_still_reads_and_one_with_it_carries_it() {
+        let old = r#"{"host":"pc","now":1,"session":"s","sessions":[],"agents":[],"whereDir":"/","dirs":{},"worktree":false,"kinds":[]}"#;
+        let overview: Overview = serde_json::from_str(old).unwrap();
+        assert!(overview.focus.is_none());
+        let focus = Focus { on: FocusOn::View(2), until: None };
+        let sent = serde_json::to_value(Overview { focus: Some(focus.clone()), ..overview }).unwrap();
+        assert_eq!(sent["focus"], serde_json::json!({"on": {"kind": "view", "value": 2}}));
+        assert_eq!(serde_json::from_value::<Overview>(sent).unwrap().focus, Some(focus));
     }
 
     #[test]
