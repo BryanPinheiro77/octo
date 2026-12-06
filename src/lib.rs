@@ -26,6 +26,7 @@ pub mod pullrequest;
 pub mod pwa;
 pub mod queue;
 pub mod routines;
+pub mod search;
 pub mod skills;
 pub mod sound;
 pub mod store;

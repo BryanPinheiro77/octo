@@ -1,6 +1,6 @@
 import { column, label, splitArgs } from './format.js';
 
-export const FACETS = ['is', 'agent', 'project', 'device', 'has', 'tests', 'usage', 'race'];
+export const FACETS = ['is', 'agent', 'project', 'device', 'has', 'tests', 'usage', 'race', 'text'];
 export const STATE_WORDS = { waiting: 'needs', working: 'working', done: 'done', idle: 'idle' };
 export const HAS_WORDS = ['worktree', 'diff'];
 export const TESTS_WORDS = ['fail'];
@@ -11,7 +11,7 @@ export const MENU_FACETS = FACETS.filter((key) => key !== 'is');
 const STATE_ALIASES = { needs: 'waiting' };
 
 export function emptyFilter() {
-  return { words: [], is: [], agent: [], project: [], device: [], has: [], tests: [], usage: [], race: [] };
+  return { words: [], is: [], agent: [], project: [], device: [], has: [], tests: [], usage: [], race: [], text: [] };
 }
 
 export function isFiltered(filter) {
@@ -72,7 +72,16 @@ export function toggleFacet(filter, key, value) {
 
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 const projectOf = (agent) => agent.project || '';
-const NO_CONTEXT = { racing: new Set(), usage: new Map() };
+const textMatches = new Map();
+const NO_CONTEXT = { racing: new Set(), usage: new Map(), texts: new Map() };
+
+export function rememberTextMatches(query, ids) {
+  textMatches.set(query, new Set(ids));
+}
+
+export function forgetTextMatches(query) {
+  textMatches.delete(query);
+}
 
 export function filterContext(agents, usage = [], everyone = agents) {
   const racers = new Map();
@@ -82,7 +91,7 @@ export function filterContext(agents, usage = [], everyone = agents) {
     const used = (entry.windows || []).map((window) => window.used).filter(Number.isFinite);
     if (used.length) peak.set(entry.kind, Math.max(...used));
   }
-  return { racing: new Set([...racers].filter(([, count]) => count > 1).map(([race]) => race)), usage: peak };
+  return { racing: new Set([...racers].filter(([, count]) => count > 1).map(([race]) => race)), usage: peak, texts: textMatches };
 }
 
 export function focusFacts(agent, context) {
@@ -104,6 +113,7 @@ const MATCHERS = {
   tests: (agent) => agent.test === 'failed',
   usage: (agent, value, context) => overThreshold(agent, context, thresholdOf(value)),
   race: (agent, value, context) => racesOpen(agent, context),
+  text: (agent, value, context) => !context.texts.has(value) || context.texts.get(value).has(agent.id),
 };
 
 const stateWord = (agent) => Object.keys(STATE_WORDS).find((word) => STATE_WORDS[word] === column(agent));
@@ -118,6 +128,7 @@ const VALUES = {
   usage: (agent, context, filter) =>
     [usageValue(USAGE_DEFAULT), ...filter.usage].filter((value, at, all) => all.indexOf(value) === at && overThreshold(agent, context, thresholdOf(value))),
   race: (agent, context) => (racesOpen(agent, context) ? ['open'] : []),
+  text: (agent, context, filter) => filter.text.filter((value) => MATCHERS.text(agent, value, context)),
 };
 
 function wordsMatch(agent, words) {

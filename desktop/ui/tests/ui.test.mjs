@@ -478,7 +478,7 @@ test('the project the board used to remember becomes a project filter', async ()
 test('the filter syntax is parsed back into the same filter', async () => {
   const { emptyFilter, formatFilter, parseFilter } = await import('../js/filter.js');
   const filter = parseFilter('fix is:waiting agent:codex project:octo device:"Work PC" has:worktree "login bug" is:needs is:nope agent:');
-  assert.deepEqual(filter, { words: ['fix', 'login bug', 'is:nope'], is: ['waiting'], agent: ['codex'], project: ['octo'], device: ['Work PC'], has: ['worktree'], tests: [], usage: [], race: [] });
+  assert.deepEqual(filter, { words: ['fix', 'login bug', 'is:nope'], is: ['waiting'], agent: ['codex'], project: ['octo'], device: ['Work PC'], has: ['worktree'], tests: [], usage: [], race: [], text: [] });
   const text = formatFilter(filter);
   assert.equal(text, 'is:waiting agent:codex project:octo device:"Work PC" has:worktree fix "login bug" is:nope');
   assert.deepEqual(parseFilter(text), filter);
@@ -1173,7 +1173,7 @@ test('a terminal lets go of its own session when it opens another and never of o
 test('a terminal whose session ends before any screen arrives opens it again at once', () => {
   const terminal = readFileSync(join(REPO, 'desktop/ui/js/terminal.js'), 'utf8');
   assert.match(terminal, /if \(this\.received\) return;\n\s*this\.host\.dataset\.status = 'ended';\n\s*if \(this\.retry\) \{[\s\S]*?this\.unstick\(this\.generation\);/);
-  assert.match(terminal, /unstick\(generation\) \{\n\s*if \(generation !== this\.generation \|\| this\.received\) return;\n\s*this\.open\(this\.agent, false\)/, 'only once, and never over a screen it already shows');
+  assert.match(terminal, /unstick\(generation\) \{\n\s*if \(generation !== this\.generation \|\| this\.received\) return;\n\s*this\.open\(this\.agent, false, this\.line\)/, 'only once, and never over a screen it already shows');
   assert.equal(terminal.match(/this\.received = true;/g).length, 2, 'a snapshot or any output counts as a screen');
 });
 
@@ -4654,7 +4654,7 @@ test('the filter bar has a Focus toggle that shows its state and tells how many 
   assert.match(html, /<button id="focus-toggle" class="filter" type="button" aria-pressed="false" hidden><\/button>/);
   const bar = rust('desktop/ui/js/filterbar.js');
   assert.match(bar, /button\.setAttribute\('aria-pressed', String\(Boolean\(scope\)\)\);/, 'the button shows on and off');
-  assert.match(bar, /button\.disabled = !scope && !isFiltered\(filter\);/, 'it needs a filter to capture');
+  assert.match(bar, /button\.disabled = !scope && \(!isFiltered\(filter\) \|\| searching\);/, 'it needs a filter to capture, and a text search is not one the core can follow');
   assert.match(bar, /button\.title = focusNote\(scope, agents\(\), now\(\)\)/);
   assert.match(bar, /renderViewButtons\(filter\);\n\s*renderFocus\(filter\);/, 'it is redrawn with the bar');
   const menu = rust('desktop/ui/js/focusmenu.js');
@@ -4986,4 +4986,129 @@ test('the usage breakdown is asked for from the sidebar, answered by the core, t
   assert.equal(translate('pt-BR', '≈{percent}% of the 5h window', { percent: 12 }), '≈12% da janela de 5h');
   const sorts = /pub const SORTS: \[&str; \d+\] = \[([^\]]+)\]/.exec(rust('src/views.rs'))[1].replaceAll('"', '').split(', ');
   assert.deepEqual(sorts, (await import('../js/format.js')).SORTS);
+});
+
+test('a text filter is parsed, written back and narrows the agents once the core answered, and not before', async () => {
+  const { emptyFilter, facetCounts, filterAgents, formatFilter, parseFilter, rememberTextMatches, forgetTextMatches, toggleFacet } = await import('../js/filter.js');
+  const filter = parseFilter('text:"stripe webhook" is:waiting fix text: text:"stripe webhook"');
+  assert.deepEqual(filter.text, ['stripe webhook']);
+  assert.deepEqual(filter.words, ['fix']);
+  assert.equal(formatFilter(filter), 'is:waiting text:"stripe webhook" fix');
+  assert.deepEqual(parseFilter(formatFilter(filter)), filter);
+  assert.deepEqual(toggleFacet(filter, 'text', 'stripe webhook').text, []);
+  const list = [agent({ id: 1, name: 'alpha', state: 'paused' }), agent({ id: 2, name: 'beta', state: 'paused' }), agent({ id: 3, name: 'gamma', state: 'working' })];
+  const only = parseFilter('text:"stripe webhook"');
+  forgetTextMatches('stripe webhook');
+  assert.deepEqual(filterAgents(list, only).map((a) => a.id), [1, 2, 3], 'while nothing came back the board is not emptied');
+  rememberTextMatches('stripe webhook', [2, 3]);
+  assert.deepEqual(filterAgents(list, only).map((a) => a.id), [2, 3]);
+  assert.deepEqual(filterAgents(list, parseFilter('text:"stripe webhook" is:waiting')).map((a) => a.id), [2], 'it combines with the other facets');
+  rememberTextMatches('other thing', [1]);
+  assert.deepEqual(filterAgents(list, parseFilter('text:"stripe webhook" text:"other thing"')).map((a) => a.id), [1, 2, 3], 'two texts are either one');
+  assert.deepEqual(filterAgents(list, parseFilter('text:"other thing"')).map((a) => a.id), [1]);
+  forgetTextMatches('other thing');
+  assert.equal(facetCounts(list, only).text['stripe webhook'], 2);
+  assert.ok(Array.isArray(emptyFilter().text));
+  forgetTextMatches('stripe webhook');
+});
+
+test('the search is asked once per query, answered by id, cached for a while and the board remembers the agents of a text', async () => {
+  const { AGENTS, HITS, MAX_CACHED_SEARCHES, MIN_SEARCH_CHARS, SEARCH_DELAY_MS, SEARCH_TTL_MS, answerSearch, askSearch, cachedSearch, newBook, searchMessage, searchQuery, textQueries } = await import('../js/search.js');
+  const { emptyFilter, filterAgents, parseFilter } = await import('../js/filter.js');
+  assert.equal(SEARCH_DELAY_MS, 300);
+  assert.equal(MIN_SEARCH_CHARS, 3);
+  assert.equal(searchQuery(parseFilter('stripe  webhook is:done')), 'stripe webhook');
+  assert.equal(searchQuery(parseFilter('ab')), '', 'too short to search');
+  assert.equal(searchQuery(emptyFilter()), '');
+  assert.deepEqual(textQueries(parseFilter('text:ab text:"stripe"')), ['stripe']);
+  const book = newBook();
+  const first = askSearch(book, 'stripe', HITS, 1000);
+  assert.deepEqual(first, searchMessage(1, 'stripe', 'hits'));
+  assert.equal(askSearch(book, 'stripe', HITS, 1100), null, 'the same question is not asked while it is on its way');
+  const second = askSearch(book, 'stripe w', HITS, 1200);
+  assert.equal(second.id, 2);
+  assert.equal(answerSearch(book, { id: 1, hits: [{ agent: 1 }], truncated: false }, 1300), null, 'a newer search leaves the older answer out');
+  assert.equal(cachedSearch(book, 'stripe', HITS), null);
+  const entry = answerSearch(book, { id: 2, hits: [{ agent: 1, source: 'log', snippet: 'a' }, { agent: 2, source: 'log', snippet: 'b' }], truncated: true }, 1400);
+  assert.deepEqual([...entry.agents], [1, 2]);
+  assert.equal(entry.truncated, true);
+  assert.equal(cachedSearch(book, 'stripe w', HITS), entry);
+  assert.equal(askSearch(book, 'stripe w', HITS, 1400 + SEARCH_TTL_MS - 1), null, 'a fresh answer is reused');
+  assert.equal(askSearch(book, 'stripe w', HITS, 1400 + SEARCH_TTL_MS).id, 3, 'an old one is asked again');
+  assert.equal(answerSearch(book, { id: 99, hits: [] }, 1), null, 'an answer nobody asked for is ignored');
+  const text = askSearch(book, 'stripe webhook', AGENTS, 2000);
+  assert.equal(text.want, 'agents');
+  assert.equal(askSearch(book, 'stripe w', AGENTS, 2000).id, text.id + 1, 'hits and agents are separate questions');
+  const list = [agent({ id: 1 }), agent({ id: 2, name: 'b' }), agent({ id: 3, name: 'c' })];
+  assert.equal(answerSearch(book, { id: text.id, hits: [{ agent: 3 }, { agent: 3 }], truncated: false }, 2100).want, 'agents');
+  assert.deepEqual(filterAgents(list, parseFilter('text:"stripe webhook"')).map((a) => a.id), [3]);
+  for (let at = 0; at < MAX_CACHED_SEARCHES + 5; at += 1) {
+    const message = askSearch(book, `query ${at}`, HITS, 3000);
+    answerSearch(book, { id: message.id, hits: [] }, 3000);
+  }
+  assert.ok(book.cache.size <= MAX_CACHED_SEARCHES, 'the cache is bounded');
+  const bounded = newBook();
+  askSearch(bounded, 'lost', HITS, 0);
+  assert.equal(askSearch(bounded, 'lost', HITS, SEARCH_TTL_MS).id, 2, 'a question that was never answered is asked again');
+});
+
+test('a hit shows its agent, is marked where the words are and never turns the text into markup', async () => {
+  const { MAX_SHOWN_HITS, highlightParts, hitTarget, lineTop, visibleHits } = await import('../js/search.js');
+  const marked = (parts) => parts.map((part) => (part.mark ? `[${part.text}]` : part.text)).join('');
+  assert.equal(marked(highlightParts('the Stripe webhook failed', 'stripe WEBHOOK')), 'the [Stripe] [webhook] failed');
+  assert.equal(marked(highlightParts('stripestripe', 'stripe')), '[stripestripe]');
+  assert.equal(marked(highlightParts('Ação de cobrança', 'ação')), '[Ação] de cobrança');
+  assert.equal(marked(highlightParts('nothing', 'zzz')), 'nothing');
+  assert.equal(marked(highlightParts('anything', '')), 'anything');
+  const hostile = '<img src=x onerror=alert(1)> stripe <b>';
+  const parts = highlightParts(hostile, 'stripe');
+  assert.equal(parts.map((part) => part.text).join(''), hostile, 'the text comes back untouched, to be placed as text');
+  assert.deepEqual(parts.filter((part) => part.mark).map((part) => part.text), ['stripe']);
+  const view = readFileSync(join(REPO, 'desktop/ui/js/searchview.js'), 'utf8');
+  assert.match(view, /part\.mark \? h\('mark', null, part\.text\) : part\.text/, 'a part is a text node or a mark with a text node');
+  assert.doesNotMatch(view, /innerHTML|html:/, 'nothing is parsed as markup');
+  const entry = { hits: [{ agent: 1, source: 'scrollback', snippet: 'a', line: 12 }, { agent: 9, source: 'log', snippet: 'gone' }, { agent: 2, source: 'log', snippet: 'b' }] };
+  const shown = visibleHits(entry, [agent({ id: 1, name: 'alpha', kind: 'codex' }), agent({ id: 2, name: 'beta' })]);
+  assert.deepEqual(shown.map((hit) => [hit.agent, hit.agentName, hit.kind]), [[1, 'alpha', 'codex'], [2, 'beta', 'claude']], 'an agent of another session is left out');
+  assert.deepEqual(visibleHits(null, []), []);
+  const many = { hits: Array.from({ length: 80 }, () => ({ agent: 1, source: 'log', snippet: 's' })) };
+  assert.equal(visibleHits(many, [agent({ id: 1 })]).length, MAX_SHOWN_HITS);
+  assert.deepEqual(hitTarget({ agent: 1, source: 'scrollback', line: 12 }), { agent: 1, line: 12 });
+  assert.deepEqual(hitTarget({ agent: 1, source: 'scrollback' }), { agent: 1, line: null });
+  assert.deepEqual(hitTarget({ agent: 2, source: 'log', line: 5 }), { agent: 2, line: null }, 'a log hit just opens the agent');
+  assert.equal(lineTop(100, 40), 80);
+  assert.equal(lineTop(3, 40), 0);
+});
+
+test('typing waits 300 ms, one click opens the agent at the line, a text filter asks for agents and the terminal scrolls once the history is in', async () => {
+  const view = readFileSync(join(REPO, 'desktop/ui/js/searchview.js'), 'utf8');
+  assert.match(view, /clearTimeout\(timer\);\n\s*const query = searchQuery\(currentFilter\(\)\);[\s\S]*timer = setTimeout\(run, SEARCH_DELAY_MS\);/, 'every keystroke restarts the wait');
+  assert.match(view, /if \(current\) ask\(current, HITS\);/);
+  assert.match(view, /for \(const query of textQueries\(filter\)\) ask\(query, AGENTS\);/);
+  assert.match(view, /onclick: \(\) => choose\(hit\)/);
+  assert.match(view, /openHit\(hitTarget\(hit\)\);/);
+  assert.match(view, /return entry\.want === AGENTS;/, 'only a text filter makes the board redraw');
+  const filterbar = readFileSync(join(REPO, 'desktop/ui/js/filterbar.js'), 'utf8');
+  assert.match(filterbar, /setFilter\(parseFilter\(input\.value\)\);\n\s*change\(\);\n\s*queueSearch\(\);/);
+  assert.match(filterbar, /watchTextSearches\(filter\);/);
+  assert.match(filterbar, /if \(!\$\('search-hits'\)\.hidden\) dismissSearch\(\);\n\s*else if \(input\.value\) apply\(emptyFilter\(\)\);/, 'escape closes the results before it clears the filter');
+  assert.match(filterbar, /filter\.text\.map\(\(query\) => entry\('text', query,/, 'a text filter shows as a chip that removes it');
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  assert.match(main, /case 'searchResults':\n\s*if \(onSearchResults\(message\)\) render\(\);/);
+  assert.match(main, /initSearchView\(\(\{ agent, line \}\) => openAgent\(findAgent\(agent\), line\)\);/);
+  assert.match(main, /terminal\.open\(agent\.id, true, line\)/);
+  assert.match(main, /else if \(line !== null\) \{\n\s*terminal\.scrollToLine\(line\);/, 'an agent already open scrolls at once');
+  const terminal = readFileSync(join(REPO, 'desktop/ui/js/terminal.js'), 'utf8');
+  assert.match(terminal, /this\.xterm\.write\(frame\.data, \(\) => \{\n\s*this\.shown\(\);\n\s*this\.reveal\(\);/, 'the scroll waits for the snapshot');
+  assert.match(terminal, /this\.xterm\.scrollToLine\(lineTop\(line, this\.xterm\.rows\)\)/);
+  assert.match(terminal, /this\.open\(this\.agent, false, this\.line\)/, 'a retry keeps the line');
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  assert.match(html, /<div id="search-hits" class="search-hits" role="listbox"[^>]*hidden><\/div>/);
+  const { PT, translate } = await import('../js/i18n.js');
+  for (const key of ['In sessions', 'Terminal', 'Session', 'first matches', 'Text “{query}”', 'A text search cannot be focused on']) assert.ok(Object.hasOwn(PT, key), key);
+  assert.equal(translate('pt-BR', 'Text “{query}”', { query: 'stripe' }), 'Texto “stripe”');
+  const protocol = rust('src/pwa/protocol.rs');
+  assert.match(protocol, /Search \{\n\s*id: u64,\n\s*query: String,/);
+  assert.match(protocol, /SearchResults \{\n\s*id: u64,\n\s*hits: Vec<Hit>,\n\s*truncated: bool,/);
+  assert.match(rust('src/search.rs'), /pub const MAX_HITS: usize = 50;/);
 });

@@ -6,6 +6,7 @@ import { COLUMNS, SORTS, kindColor, label } from './format.js';
 import { STATE_WORDS, USAGE_DEFAULT, emptyFilter, facetCounts, facetOptions, formatFilter, isFiltered, moreCount, parseFilter, toggleFacet, usageValue } from './filter.js';
 import { t } from './i18n.js';
 import { ICON_BOOKMARK, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_EYE, ICON_OPTIONS, ICON_REFRESH, ICON_SEARCH } from './icons.js';
+import { dismissSearch, queueSearch, watchTextSearches } from './searchview.js';
 import { agents, applyViewSetup, currentFilter, currentSort, currentView, currentViews, inSession, now, setFilter, setSort, state } from './state.js';
 import { canEditViews, saveView, updateView } from './viewmenu.js';
 import { MAX_VIEWS, canSaveView } from './views.js';
@@ -32,6 +33,7 @@ function apply(filter) {
   setFilter(filter);
   $('filter-text').value = formatFilter(filter);
   change();
+  queueSearch();
 }
 
 export function chooseView(view) {
@@ -39,6 +41,7 @@ export function chooseView(view) {
   applyViewSetup(view);
   $('filter-text').value = formatFilter(currentFilter());
   change();
+  queueSearch();
 }
 
 function renderViewButtons(filter) {
@@ -58,8 +61,10 @@ function renderFocus(filter) {
   const scope = currentScope();
   button.setAttribute('aria-pressed', String(Boolean(scope)));
   button.classList.toggle('active', Boolean(scope));
-  button.disabled = !scope && !isFiltered(filter);
+  const searching = filter.text.length > 0;
+  button.disabled = !scope && (!isFiltered(filter) || searching);
   if (scope) button.title = focusNote(scope, agents(), now());
+  else if (searching) button.title = t('A text search cannot be focused on');
   else button.title = isFiltered(filter) ? t('Focus on this filter: only its agents alert you, questions always do') : t('Set a filter to focus on it');
 }
 
@@ -89,6 +94,7 @@ function entries(list, filter, counts, options) {
     entry('tests', 'fail', t('Tests failing')),
     ...usages.map((value) => entry('usage', value, t('Plan {threshold}', { threshold: `> ${value.slice(1)}` }))),
     entry('race', 'open', t('Race open')),
+    ...filter.text.map((query) => entry('text', query, t('Text “{query}”', { query }))),
   ].filter(({ key, value, count }) => count > 0 || filter[key].includes(value));
 }
 
@@ -145,6 +151,7 @@ export function renderFilterBar() {
   $('filter-clear').hidden = !isFiltered(filter);
   renderViewButtons(filter);
   renderFocus(filter);
+  watchTextSearches(filter);
   $('sort-by').value = currentSort();
   const applied = moreCount(filter);
   const more = $('filter-more');
@@ -202,12 +209,14 @@ export function initFilterBar(onChange) {
     typing = setTimeout(() => {
       setFilter(parseFilter(input.value));
       change();
+      queueSearch();
     }, TYPING_DELAY_MS);
   });
   input.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
     event.stopPropagation();
-    if (input.value) apply(emptyFilter());
+    if (!$('search-hits').hidden) dismissSearch();
+    else if (input.value) apply(emptyFilter());
     else input.blur();
   });
   const more = $('filter-more');

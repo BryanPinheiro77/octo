@@ -13,6 +13,7 @@ use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserA
 use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
 use crate::routines::{Draft, Routine, RunResult, Summary};
+use crate::search::{Hit, Want};
 use crate::tokens::{Breakdown, TokenView};
 use crate::views::SavedView;
 
@@ -137,6 +138,12 @@ pub enum PhoneMsg {
         id: u64,
     },
     Consumption,
+    Search {
+        id: u64,
+        query: String,
+        #[serde(default)]
+        want: Want,
+    },
     Paste {
         text: String,
     },
@@ -459,6 +466,11 @@ pub enum BridgeMsg {
     },
     Routine(Routine),
     Consumption(Breakdown),
+    SearchResults {
+        id: u64,
+        hits: Vec<Hit>,
+        truncated: bool,
+    },
     Orchestrator(OrchestratorView),
     OrchestratorInstructions {
         project: Option<String>,
@@ -1392,6 +1404,40 @@ mod tests {
         assert_eq!(serde_json::from_str::<PhoneMsg>(r#"{"type":"consumption"}"#).unwrap(), PhoneMsg::Consumption);
         let reply = BridgeMsg::Consumption(Breakdown::default());
         assert_eq!(serde_json::from_value::<BridgeMsg>(serde_json::to_value(&reply).unwrap()).unwrap(), reply);
+    }
+
+    #[test]
+    fn a_search_is_asked_by_id_for_hits_unless_it_wants_agents_and_answered_with_snippets() {
+        assert_eq!(
+            serde_json::from_str::<PhoneMsg>(r#"{"type":"search","id":4,"query":"stripe webhook"}"#).unwrap(),
+            PhoneMsg::Search { id: 4, query: "stripe webhook".into(), want: Want::Hits }
+        );
+        assert_eq!(
+            serde_json::from_str::<PhoneMsg>(r#"{"type":"search","id":5,"query":"x","want":"agents"}"#).unwrap(),
+            PhoneMsg::Search { id: 5, query: "x".into(), want: Want::Agents }
+        );
+        let reply = BridgeMsg::SearchResults {
+            id: 4,
+            hits: vec![
+                Hit {
+                    agent: 2,
+                    source: crate::search::Origin::Scrollback,
+                    snippet: "a stripe b".into(),
+                    line: Some(7),
+                },
+                Hit { agent: 3, source: crate::search::Origin::Log, snippet: "stripe".into(), line: None },
+            ],
+            truncated: true,
+        };
+        let sent = serde_json::to_value(&reply).unwrap();
+        assert_eq!(sent["type"], "searchResults");
+        assert_eq!((sent["id"].clone(), sent["truncated"].clone()), (4.into(), true.into()));
+        assert_eq!(
+            sent["hits"][0],
+            serde_json::json!({"agent":2,"source":"scrollback","snippet":"a stripe b","line":7})
+        );
+        assert!(sent["hits"][1].get("line").is_none());
+        assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), reply);
     }
 
     #[test]

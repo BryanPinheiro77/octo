@@ -434,8 +434,17 @@ button.statusbar-item:hover { color: var(--color-text); }
 .session-title { font-size: var(--text-display); font-weight: 800; line-height: 34px; letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-summary { color: var(--color-text-muted); line-height: 18px; }
 .head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.filterbar { display: flex; flex-wrap: nowrap; align-items: center; gap: 12px; flex-shrink: 0; margin-top: -8px; container: filterbar / inline-size; }
+.filterbar { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 12px; flex-shrink: 0; margin-top: -8px; container: filterbar / inline-size; }
 .filterbar .filter-search { width: auto; flex: 0 1 260px; min-width: 160px; }
+.search-hits { position: absolute; z-index: 12; top: calc(100% + 6px); left: 0; width: min(680px, 100%); max-height: min(360px, 50vh); overflow-y: auto; padding: 4px; border-radius: 10px; background: var(--color-surface-raised); border: 1px solid var(--color-border); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); }
+.search-hits[hidden] { display: none; }
+.search-hits-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 4px; }
+.search-hit { display: grid; grid-template-columns: minmax(80px, 160px) 72px minmax(0, 1fr); align-items: baseline; gap: 10px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--color-text); font: inherit; text-align: left; cursor: pointer; }
+.search-hit:hover, .search-hit:focus-visible { background: var(--color-surface); }
+.search-hit-agent { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.search-hit-source { font-family: var(--font-mono); font-size: 11px; color: var(--color-text-faint); }
+.search-hit-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); font-family: var(--font-mono); font-size: 12px; }
+.search-hit-text mark { background: transparent; color: var(--color-accent); font-weight: 700; }
 .filter-icon { display: inline-flex; }
 .filter-icon svg { width: 13px; height: 13px; }
 .filter-chips { display: flex; flex-wrap: nowrap; align-items: center; gap: 16px; min-width: 120px; flex: 1 1 0; overflow-x: auto; }

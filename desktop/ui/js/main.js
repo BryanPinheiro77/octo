@@ -34,6 +34,7 @@ import { needsCount, orchestratorView, viewRequest } from './orchestrator.js';
 import { openPairing, watchPhone } from './pair.js';
 import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, showRoutines, watchInstalls } from './settings.js';
 import { showConsumption } from './consumptionview.js';
+import { initSearchView, onSearchResults } from './searchview.js';
 import { onRoutine } from './routinesview.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
 import { findAgent, inSession, now, saveTabs, selectSession, setGridSize, setView, state, visible } from './state.js';
@@ -232,8 +233,9 @@ function openTab(id) {
   else openAgent(findAgent(id));
 }
 
-function openAgent(agent) {
+function openAgent(agent, hitLine = null) {
   if (!agent) return;
+  const line = Number.isInteger(hitLine) ? hitLine : null;
   deactivateGrid();
   if (agent.session !== state.session) selectSession(agent.session);
   if (!state.tabs.includes(agent.id)) {
@@ -249,9 +251,11 @@ function openAgent(agent) {
     state.details = null;
     state.detailsAt = 0;
     askDetails();
-    terminal.open(agent.id).catch((err) => toast(t('could not open the terminal: {error}', { error: err }), 'error'));
+    terminal.open(agent.id, true, line).catch((err) => toast(t('could not open the terminal: {error}', { error: err }), 'error'));
     watchedState = agent.state;
     if (agent.state === 'done') send({ type: 'seen', agent: agent.id });
+  } else if (line !== null) {
+    terminal.scrollToLine(line);
   }
   terminal.focus();
 }
@@ -467,6 +471,9 @@ function onMessage(message) {
       break;
     case 'consumption':
       showConsumption(message);
+      break;
+    case 'searchResults':
+      if (onSearchResults(message)) render();
       break;
     case 'tests':
       showTests(message);
@@ -716,6 +723,7 @@ function start() {
   $('session-title').addEventListener('dblclick', () => state.session && renameSession(state.session));
   $('agent-title').addEventListener('dblclick', () => watching() && findAgent(state.active) && rename(findAgent(state.active)));
   initFilterBar(onFilter);
+  initSearchView(({ agent, line }) => openAgent(findAgent(agent), line));
   for (const button of $('views').children) {
     button.addEventListener('click', () => {
       setView(button.dataset.view);

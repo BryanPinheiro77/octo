@@ -1,0 +1,101 @@
+import { forgetTextMatches, rememberTextMatches } from './filter.js';
+
+export const MIN_SEARCH_CHARS = 3;
+export const SEARCH_DELAY_MS = 300;
+export const SEARCH_TTL_MS = 30_000;
+export const MAX_CACHED_SEARCHES = 24;
+export const MAX_SHOWN_HITS = 30;
+export const HITS = 'hits';
+export const AGENTS = 'agents';
+
+export const searchMessage = (id, query, want) => ({ type: 'search', id, query, want });
+
+export function searchQuery(filter) {
+  const query = filter.words.join(' ').trim();
+  return query.length >= MIN_SEARCH_CHARS ? query : '';
+}
+
+export function textQueries(filter) {
+  return filter.text.filter((query) => query.trim().length >= MIN_SEARCH_CHARS);
+}
+
+export function newBook() {
+  return { next: 1, latest: { [HITS]: 0, [AGENTS]: 0 }, asked: new Map(), cache: new Map() };
+}
+
+const keyOf = (want, query) => `${want}\n${query}`;
+
+export function cachedSearch(book, query, want) {
+  return book.cache.get(keyOf(want, query)) || null;
+}
+
+export function isFresh(entry, now) {
+  return Boolean(entry) && now - entry.at < SEARCH_TTL_MS;
+}
+
+export function askSearch(book, query, want, now) {
+  const key = keyOf(want, query);
+  const pending = book.asked.get(key);
+  if (isFresh(book.cache.get(key), now) || (pending && now - pending.at < SEARCH_TTL_MS)) return null;
+  const id = book.next;
+  book.next += 1;
+  book.latest[want] = id;
+  book.asked.set(key, { id, want, query, at: now });
+  return searchMessage(id, query, want);
+}
+
+export function answerSearch(book, message, now) {
+  const found = [...book.asked].find(([, asked]) => asked.id === message.id);
+  if (!found) return null;
+  const [key, { want, query }] = found;
+  book.asked.delete(key);
+  if (want === HITS && book.latest[HITS] !== message.id) return null;
+  const hits = Array.isArray(message.hits) ? message.hits : [];
+  const entry = { query, want, at: now, hits, truncated: Boolean(message.truncated), agents: new Set(hits.map((hit) => hit.agent)) };
+  book.cache.delete(key);
+  book.cache.set(key, entry);
+  while (book.cache.size > MAX_CACHED_SEARCHES) {
+    const oldest = book.cache.keys().next().value;
+    book.cache.delete(oldest);
+    if (oldest.startsWith(`${AGENTS}\n`)) forgetTextMatches(oldest.slice(AGENTS.length + 1));
+  }
+  if (want === AGENTS) rememberTextMatches(query, entry.agents);
+  return entry;
+}
+
+export function visibleHits(entry, agents) {
+  if (!entry) return [];
+  const known = new Map(agents.map((agent) => [agent.id, agent]));
+  return entry.hits.filter((hit) => known.has(hit.agent)).slice(0, MAX_SHOWN_HITS).map((hit) => ({ ...hit, agentName: known.get(hit.agent).name, kind: known.get(hit.agent).kind }));
+}
+
+export function highlightParts(snippet, query) {
+  const text = String(snippet);
+  const words = [...new Set(String(query).toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!words.length) return [{ text, mark: false }];
+  const lower = [...text].map((char) => char.toLowerCase());
+  const chars = [...text];
+  const marked = new Array(chars.length).fill(false);
+  for (const word of words) {
+    const letters = [...word];
+    for (let at = 0; at + letters.length <= chars.length; at += 1) {
+      if (letters.every((letter, offset) => lower[at + offset] === letter)) {
+        for (let offset = 0; offset < letters.length; offset += 1) marked[at + offset] = true;
+        at += letters.length - 1;
+      }
+    }
+  }
+  const parts = [];
+  chars.forEach((char, at) => {
+    const last = parts[parts.length - 1];
+    if (last && last.mark === marked[at]) last.text += char;
+    else parts.push({ text: char, mark: marked[at] });
+  });
+  return parts;
+}
+
+export function lineTop(line, rows) {
+  return Math.max(0, Math.floor(line) - Math.floor(rows / 2));
+}
+
+export const hitTarget = (hit) => ({ agent: hit.agent, line: hit.source === 'scrollback' && Number.isInteger(hit.line) ? hit.line : null });

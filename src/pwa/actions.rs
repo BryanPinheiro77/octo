@@ -8,6 +8,7 @@ use crate::chat::{self, ChatPage};
 use crate::cli::DEFAULT_SIZE;
 use crate::client;
 use crate::handoff::{self, Handoff};
+use crate::holder::term::HOLDER_SCROLLBACK;
 use crate::launch;
 use crate::launch::LaunchMode;
 use crate::model::{AgentId, AgentKind, AgentRecord, AgentState, ModelChoice, NewAgent, Worktree, validate_agent_name};
@@ -15,7 +16,7 @@ use crate::models;
 use crate::orchestrator::{relay, runner};
 use crate::paths::{expand_tilde, user_home};
 use crate::project;
-use crate::protocol::ClientMsg;
+use crate::protocol::{ClientMsg, Snapshot};
 use crate::pullrequest::{self, Problem, Request};
 use crate::pwa::hub::{Event, Hub};
 use crate::pwa::protocol::{
@@ -25,9 +26,12 @@ use crate::pwa::protocol::{
 use crate::pwa::screen;
 use crate::queue;
 use crate::routines::{self, Routine};
+use crate::search::{self, Target, Want};
 use crate::skills;
 use crate::store::Store;
 use crate::subagents::{self, SubagentWatcher};
+use crate::termfmt;
+use crate::tokens;
 use crate::tui::app::{
     MAX_RACERS, first_line, merge_message, parse_race, race_header, read_tail, review_task, reviewer_for,
 };
@@ -39,6 +43,9 @@ pub const MAX_DIFF_BYTES: usize = 512 * 1024;
 pub const MAX_PEEK_AGENTS: usize = 24;
 pub const MAX_PEEK_ROWS: u16 = 40;
 pub const MAX_ATTACHMENTS: usize = 20;
+pub const MAX_SEARCH_AGENTS: usize = 60;
+const SEARCH_DEADLINE: Duration = Duration::from_secs(2);
+const SEARCH_SCREENS_AT_ONCE: usize = 8;
 const ATTACHMENTS_HEADING: &str = "Attached files:";
 const MAX_ALERTED_CHARS: usize = 1_000;
 const DISCARD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -153,6 +160,7 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         PhoneMsg::Consumption => {
             let _ = reply.send(Event::Reply(BridgeMsg::Consumption(hub.consumption())));
         }
+        PhoneMsg::Search { id, query, want } => search(hub, id, query, want, reply),
         PhoneMsg::Orchestrator => match hub.orchestrator() {
             Some(octo) => octo.show(hub, reply),
             None => {
@@ -1203,6 +1211,69 @@ fn peek(hub: &Hub, agents: Vec<AgentId>, rows: u16, reply: &Sender<Event>) {
     });
 }
 
+fn screen_lines(store: &Store, agent: AgentId) -> Option<Vec<String>> {
+    let runtime = store.read_runtime(agent).ok().flatten()?;
+    Some(lines_of(&client::peek(&runtime).ok()?))
+}
+
+fn lines_of(snapshot: &Snapshot) -> Vec<String> {
+    let mut parser = vt100::Parser::new(snapshot.size.rows, snapshot.size.cols, HOLDER_SCROLLBACK);
+    parser.process(&snapshot.data);
+    termfmt::transcript(parser.screen_mut())
+}
+
+fn search_screens(hub: &Hub, records: &[AgentRecord], stop: &dyn Fn() -> bool) -> search::Screens {
+    let store = hub.store();
+    let mut screens = search::Screens::new();
+    for chunk in records.chunks(SEARCH_SCREENS_AT_ONCE) {
+        if stop() {
+            break;
+        }
+        let read: Vec<(AgentId, Option<Vec<String>>)> = thread::scope(|scope| {
+            let jobs: Vec<_> =
+                chunk.iter().map(|record| scope.spawn(|| (record.id, screen_lines(store, record.id)))).collect();
+            jobs.into_iter().filter_map(|job| job.join().ok()).collect()
+        });
+        screens.extend(read.into_iter().filter_map(|(agent, lines)| Some((agent, lines?))));
+    }
+    screens
+}
+
+fn search_target(
+    record: &AgentRecord,
+    homes: (Option<&std::path::Path>, Option<&std::path::Path>),
+    stop: &dyn Fn() -> bool,
+) -> Target {
+    let known = record.tokens.file.as_deref().map(PathBuf::from).filter(|path| path.is_file());
+    let log = match (&record.conversation_id, tokens::supports(record.kind)) {
+        (Some(session), true) => known.or_else(|| {
+            (!stop())
+                .then(|| tokens::locate(record.kind, &record.cwd, session, record.created_at_ms, homes.0, homes.1))
+                .flatten()
+        }),
+        _ => None,
+    };
+    Target { agent: record.id, kind: record.kind, log }
+}
+
+fn search(hub: &Arc<Hub>, id: u64, query: String, want: Want, reply: &Sender<Event>) {
+    let ticket = hub.begin_search(want);
+    let (hub, reply) = (Arc::clone(hub), reply.clone());
+    spawn("orkai-pwa-search", move || {
+        let deadline = Instant::now() + SEARCH_DEADLINE;
+        let stop = || Instant::now() >= deadline || hub.search_superseded(want, ticket);
+        let records = hub.recent_records(MAX_SEARCH_AGENTS);
+        let screens = search_screens(&hub, &records, &stop);
+        let (claude, codex) = (launch::claude_home(), launch::codex_home());
+        let targets: Vec<Target> =
+            records.iter().map(|record| search_target(record, (claude.as_deref(), codex.as_deref()), &stop)).collect();
+        let found = search::run(&query, want.per_agent(), &targets, &screens, deadline, &|| {
+            hub.search_superseded(want, ticket)
+        });
+        let _ = reply.send(Event::Reply(BridgeMsg::SearchResults { id, hits: found.hits, truncated: found.truncated }));
+    });
+}
+
 pub fn clip(text: &[u8], limit: usize) -> (String, bool) {
     if text.len() <= limit {
         return (String::from_utf8_lossy(text).into_owned(), false);
@@ -1316,6 +1387,26 @@ mod tests {
         assert_eq!(texts(&tail(parser.screen(), 3)), ["", "four", "five"]);
         assert_eq!(texts(&tail(parser.screen(), 9)), ["one", "two", "", "four", "five"]);
         assert!(tail(vt100::Parser::new(10, 40, 0).screen(), 4).is_empty());
+    }
+
+    #[test]
+    fn what_scrolled_away_and_what_is_on_screen_are_searched_as_numbered_lines() {
+        let mut parser = vt100::Parser::new(4, 30, HOLDER_SCROLLBACK);
+        let said: Vec<String> = (0..12).map(|n| format!("line {n} stripe")).collect();
+        parser.process(said.join("\r\n").as_bytes());
+        let snapshot =
+            Snapshot { size: crate::protocol::TermSize::new(4, 30), data: termfmt::snapshot(parser.screen_mut()) };
+        let lines = lines_of(&snapshot);
+        assert_eq!(lines, said, "the history and the screen, in order, one entry per row");
+        let found = search::run(
+            "line 3",
+            1,
+            &[Target { agent: 1, kind: AgentKind::Terminal, log: None }],
+            &search::Screens::from([(1, lines)]),
+            Instant::now() + Duration::from_secs(5),
+            &|| false,
+        );
+        assert_eq!((found.hits[0].line, found.hits[0].snippet.as_str()), (Some(3), "line 3 stripe"));
     }
 
     #[test]

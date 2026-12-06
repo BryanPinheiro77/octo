@@ -1,6 +1,7 @@
 import { elementAt, h, storage } from './dom.js';
 import { t } from './i18n.js';
 import { palette } from './palette.js';
+import { lineTop } from './search.js';
 import { LINK_RECORD_OSC, decodeFrame, findLinks, keyRoute, parseLinkRecord, pastedImage, pathsAsInput, terminalTheme } from './termwire.js';
 
 const DEFAULT = -1;
@@ -74,6 +75,7 @@ export class Terminal {
     this.received = false;
     this.retry = false;
     this.openedAt = 0;
+    this.line = null;
     this.generation = 0;
     this.records = [];
     this.resizeTimer = 0;
@@ -246,7 +248,7 @@ export class Terminal {
     return { rows: Math.max(MIN_ROWS, dims.rows), cols: Math.max(MIN_COLS, dims.cols) };
   }
 
-  async open(agent, retry = true) {
+  async open(agent, retry = true, line = null) {
     await this.ready;
     clearTimeout(this.watchdog);
     this.generation += 1;
@@ -259,6 +261,7 @@ export class Terminal {
     this.received = false;
     this.retry = retry;
     this.openedAt = Date.now();
+    this.line = line;
     this.records = [];
     this.host.dataset.status = 'connecting';
     this.live.hidden = true;
@@ -278,7 +281,7 @@ export class Terminal {
 
   unstick(generation) {
     if (generation !== this.generation || this.received) return;
-    this.open(this.agent, false).catch(() => {});
+    this.open(this.agent, false, this.line).catch(() => {});
   }
 
   receive(payload) {
@@ -292,7 +295,10 @@ export class Terminal {
       this.records = [];
       this.xterm.reset();
       if (frame.rows !== this.xterm.rows || frame.cols !== this.xterm.cols) this.xterm.resize(frame.cols, frame.rows);
-      this.xterm.write(frame.data, () => this.shown());
+      this.xterm.write(frame.data, () => {
+        this.shown();
+        this.reveal();
+      });
     } else {
       this.ended = true;
       if (this.received) return;
@@ -302,6 +308,17 @@ export class Terminal {
         this.unstick(this.generation);
       }
     }
+  }
+
+  scrollToLine(line) {
+    this.xterm.scrollToLine(lineTop(line, this.xterm.rows));
+  }
+
+  reveal() {
+    if (this.line === null) return;
+    const line = this.line;
+    this.line = null;
+    this.scrollToLine(line);
   }
 
   shown() {

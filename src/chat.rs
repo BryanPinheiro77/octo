@@ -143,6 +143,34 @@ fn full_texts(line: &str) -> Vec<String> {
         .collect()
 }
 
+pub fn spoken_texts(line: &str) -> Vec<String> {
+    if line.contains(ASSISTANT_TYPE) {
+        return full_texts(line);
+    }
+    if !line.contains(USER_TYPE) {
+        return Vec::new();
+    }
+    let Ok(record) = serde_json::from_str::<Record>(line) else { return Vec::new() };
+    if record.is_meta || record.is_sidechain || record.is_compact_summary || record.kind != USER {
+        return Vec::new();
+    }
+    let texts = match record.message.map(|message| message.content) {
+        Some(Value::String(text)) => vec![text],
+        Some(Value::Array(blocks)) => blocks
+            .into_iter()
+            .filter_map(|block| serde_json::from_value::<Block>(block).ok())
+            .filter(|block| block.kind == "text")
+            .filter_map(|block| block.text)
+            .collect(),
+        _ => Vec::new(),
+    };
+    texts
+        .into_iter()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty() && !text.starts_with(WRAPPED))
+        .collect()
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LastTurn {
     pub asked: String,
@@ -619,6 +647,30 @@ mod tests {
         }
         assert_eq!(from, fs::metadata(&path).unwrap().len());
         assert_eq!(seen, vec![ChatItem::Text { text: "after".into() }]);
+    }
+
+    #[test]
+    fn the_spoken_texts_are_what_the_person_typed_and_what_the_agent_said_in_full() {
+        let long = "w".repeat(TEXT_MAX_CHARS + 50);
+        assert_eq!(spoken_texts(user("fix the stripe webhook").trim_end()), ["fix the stripe webhook"]);
+        assert_eq!(spoken_texts(says(&long).trim_end()), [long]);
+        let blocks = line(
+            serde_json::json!({ "type": "user", "message": { "content": [{ "type": "text", "text": "  typed  " }, { "type": "tool_result", "tool_use_id": "t", "content": "noise" }] } }),
+        );
+        assert_eq!(spoken_texts(blocks.trim_end()), ["typed"]);
+        let hidden = [
+            user("<command-name>/clear</command-name>"),
+            line(serde_json::json!({ "type": "user", "isMeta": true, "message": { "content": "meta" } })),
+            line(
+                serde_json::json!({ "type": "assistant", "isSidechain": true, "message": { "content": [{ "type": "text", "text": "side" }] } }),
+            ),
+            uses("t1", "Bash", serde_json::json!({ "command": "stripe listen" })),
+            returns("t1", serde_json::json!("stripe output"), false),
+            "not json\n".to_string(),
+        ];
+        for line in hidden {
+            assert!(spoken_texts(line.trim_end()).is_empty(), "{line}");
+        }
     }
 
     #[test]

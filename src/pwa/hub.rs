@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -33,6 +34,7 @@ use crate::pwa::protocol::{
 use crate::pwa::push;
 use crate::queue::{self, Queue};
 use crate::routines::{self, Draft, Routine, Routines, RunResult};
+use crate::search::Want;
 use crate::store::Store;
 use crate::subagents::{self, Subagent, SubagentWatcher};
 use crate::tokens::{self, Breakdown, Source, TokenView, Tokens};
@@ -402,6 +404,7 @@ pub struct Hub {
     raised: Mutex<Raised>,
     jobs: Jobs,
     runner: Arc<dyn Runner>,
+    searches: [AtomicU64; 2],
 }
 
 struct Tools {
@@ -462,6 +465,7 @@ impl Hub {
             follower: Mutex::new(Follower::default()),
             jobs: Jobs::default(),
             runner,
+            searches: [AtomicU64::new(0), AtomicU64::new(0)],
         })
     }
 
@@ -815,6 +819,21 @@ impl Hub {
 
     pub fn jobs(&self) -> &Jobs {
         &self.jobs
+    }
+
+    pub fn begin_search(&self, want: Want) -> u64 {
+        self.searches[want.slot()].fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn search_superseded(&self, want: Want, ticket: u64) -> bool {
+        self.searches[want.slot()].load(Ordering::SeqCst) != ticket
+    }
+
+    pub fn recent_records(&self, limit: usize) -> Vec<AgentRecord> {
+        let inner = self.inner();
+        let mut all: Vec<&Tracked> = inner.agents.values().collect();
+        all.sort_by_key(|tracked| Reverse(tracked.record.last_used_ms(tracked.status.as_ref())));
+        all.into_iter().take(limit).map(|tracked| tracked.record.clone()).collect()
     }
 
     pub fn followed(&self) -> OrchestratorView {
@@ -5495,6 +5514,46 @@ mod tests {
         let said: Vec<Event> = heard.try_iter().collect();
         assert!(matches!(&said[0], Event::Reply(BridgeMsg::Routine(routine)) if routine.history.len() == 1));
         assert!(matches!(&said[1], Event::Reply(BridgeMsg::Notice { tone: crate::pwa::protocol::Tone::Error, .. })));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_search_reads_the_session_log_of_the_agents_the_hub_tracks_and_a_newer_one_supersedes_the_older() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-search-{}-{}", std::process::id(), now_ms()));
+        let (store, mut record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let log = dir.join("session.jsonl");
+        let said = |text: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": text }] } })
+            )
+        };
+        std::fs::write(&log, [said("the Stripe webhook is in billing.rs"), said("nothing here")].concat()).unwrap();
+        record.conversation_id = Some("0f6f1d4e-8a55-4b0c-9d53-2f0c6f7a9b11".into());
+        record.tokens.file = Some(log.to_string_lossy().into_owned());
+        store.save_agent(&record).unwrap();
+        hub.inner().agents.insert(record.id, tracked_agent(record.clone(), Link::Connecting, None));
+        let (tx, heard) = std::sync::mpsc::channel();
+        let ask = |id: u64, query: &str| {
+            crate::pwa::actions::handle(&hub, PhoneMsg::Search { id, query: query.into(), want: Want::Hits }, &tx);
+            match heard.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Event::Reply(BridgeMsg::SearchResults { id: answered, hits, truncated }) => (answered, hits, truncated),
+                _ => panic!("a search is answered with its results"),
+            }
+        };
+        let (answered, hits, truncated) = ask(7, "STRIPE webhook");
+        assert_eq!((answered, truncated), (7, false));
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].agent, hits[0].source), (record.id, crate::search::Origin::Log));
+        assert_eq!(hits[0].snippet, "the Stripe webhook is in billing.rs");
+        assert_eq!(ask(8, "no such words").1, []);
+        let first = hub.begin_search(Want::Hits);
+        let second = hub.begin_search(Want::Hits);
+        assert!(hub.search_superseded(Want::Hits, first) && !hub.search_superseded(Want::Hits, second));
+        assert!(
+            !hub.search_superseded(Want::Agents, hub.begin_search(Want::Agents)),
+            "each kind of search has its own"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
