@@ -9,9 +9,13 @@ export function islandAgents(agents) {
   return agents.filter((agent) => agent.state !== 'exited');
 }
 
-export function islandCounts(agents) {
+export function islandCounts(agents, quiet = () => false) {
   const counts = { total: agents.length, needs: 0, working: 0, done: 0, idle: 0 };
-  for (const agent of agents) counts[column(agent)] += 1;
+  for (const agent of agents) {
+    const where = column(agent);
+    if (where === 'done' && quiet(agent)) continue;
+    counts[where] += 1;
+  }
   return counts;
 }
 

@@ -1,7 +1,7 @@
 import { activeDevice } from './device.js';
 import { ask, confirm, menuItem, openMenu } from './dialogs.js';
 import { t } from './i18n.js';
-import { currentFilter, currentSort, currentViews } from './state.js';
+import { currentFilter, currentSort, currentViews, expectSavedView } from './state.js';
 import { send } from './transport.js';
 import { MAX_VIEW_NAME, canMoveView, deleteMessage, moveMessage, renameMessage, saveMessage, updateMessage } from './views.js';
 
@@ -16,7 +16,9 @@ export async function saveView() {
     placeholder: t('view name'),
     maxLength: MAX_VIEW_NAME,
   });
-  if (name) send(saveMessage(name, filter, sort));
+  if (!name) return;
+  expectSavedView(name);
+  send(saveMessage(name, filter, sort));
 }
 
 export function updateView(view) {

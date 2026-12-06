@@ -1,6 +1,6 @@
 import { deviceStorage as storage } from './device.js';
 import { emptyFilter, filterAgents, formatFilter, migrateProjects, parseFilter } from './filter.js';
-import { canSaveView, viewStatus, viewsOf } from './views.js';
+import { SAVE_WAIT_MS, canSaveView, savedViewOf, viewStatus, viewsOf } from './views.js';
 import { DEFAULT_GRID_SIZE, DEFAULT_SORT, GRID_SIZES, OCTO_TAB, OVERVIEW_TAB, SORTS, arrangeTabs, chosenEffort, chosenModel, effortChoices, inOrder, sortAgents } from './format.js';
 
 const SESSION_KEY = 'orkai.session';
@@ -75,6 +75,7 @@ export const state = {
   filters: filterTexts,
   sorts: isRecord(savedSorts) ? savedSorts : {},
   appliedViews: {},
+  savingViews: {},
   previews: new Map(),
   peekAt: 0,
   details: null,
@@ -157,8 +158,21 @@ export function currentViews() {
   return viewsOf(state.overview);
 }
 
+export function expectSavedView(name) {
+  state.savingViews[state.session] = { name, at: Date.now(), before: currentViews().map((view) => view.id) };
+}
+
+function adoptSavedView() {
+  const pending = state.savingViews[state.session];
+  if (!pending) return;
+  const made = savedViewOf(currentViews(), pending, Date.now());
+  if (made) state.appliedViews[state.session] = made.id;
+  if (made || Date.now() - pending.at > SAVE_WAIT_MS) delete state.savingViews[state.session];
+}
+
 export function currentView() {
   const [filter, sort] = [currentFilter(), currentSort()];
+  adoptSavedView();
   if (!canSaveView(filter, sort)) delete state.appliedViews[state.session];
   return viewStatus(currentViews(), state.appliedViews[state.session] ?? null, filter, sort);
 }

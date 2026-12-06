@@ -32,6 +32,13 @@ export function viewCounts(views, list, usage = [], everyone = list) {
   return counts;
 }
 
+export const SAVE_WAIT_MS = 10_000;
+
+export function savedViewOf(views, pending, now) {
+  if (!pending || now - pending.at > SAVE_WAIT_MS) return null;
+  return views.find((view) => view.name.toLowerCase() === pending.name.toLowerCase() && !pending.before.includes(view.id)) || null;
+}
+
 export const saveMessage = (name, filter, sort) => ({ type: 'saveView', name, filter: formatFilter(filter), sort });
 export const updateMessage = (id, filter, sort) => ({ type: 'updateView', id, filter: formatFilter(filter), sort });
 export const renameMessage = (id, name) => ({ type: 'renameView', id, name });

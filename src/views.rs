@@ -154,7 +154,7 @@ pub fn load(home: &Home) -> Views {
 }
 
 pub fn save(home: &Home, views: &Views) -> io::Result<()> {
-    if views.views.is_empty() {
+    if views.views.is_empty() && views.next == 0 {
         return fsutil::remove_file_if_exists(&path(home));
     }
     fsutil::write_json_atomic(&path(home), views)
@@ -272,14 +272,16 @@ mod tests {
     }
 
     #[test]
-    fn the_views_survive_a_restart_and_an_empty_list_leaves_no_file() {
+    fn the_views_survive_a_restart_and_an_emptied_list_keeps_its_counter_so_an_id_is_never_reused() {
         let home = temp_home("persist");
         assert_eq!(load(&home), Views::default());
         let kept = edit(&home, |views| views.add("Waiting", "is:waiting", "manual").map(|_| ())).unwrap();
         assert_eq!(load(&home), kept);
         let id = kept.views()[0].id;
         edit(&home, |views| views.remove(id)).unwrap();
-        assert!(!path(&home).exists());
+        assert!(load(&home).views().is_empty());
+        let again = edit(&home, |views| views.add("Waiting", "is:waiting", "manual").map(|_| ())).unwrap();
+        assert!(again.views()[0].id > id, "the new view must not take the id of the deleted one");
         let _ = std::fs::remove_dir_all(home.root());
     }
 

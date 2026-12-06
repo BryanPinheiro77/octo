@@ -2,12 +2,12 @@ import { mark, spinner, usesKai } from './brand.js';
 import { $, h, svg } from './dom.js';
 import { SPINNER, activity, elapsed, glyph, kindColor, kindMark, nameTone, plural, usageOrder, usageShown } from './format.js';
 import { applyStatic, language, languageStale, t } from './i18n.js';
-import { focusNote, focusScope } from './focus.js';
+import { focusNote, focusScope, outsideFocus } from './focus.js';
 import { ICON_EYE, providerIcon } from './icons.js';
 import { islandAgents, islandCounts, islandGroups, islandShape } from './islandview.js';
 import { planChip, planWarning, warnPercent } from './handoff.js';
 import { glyph as kai, moodOf } from './kai.js';
-import { muteFlag, muteSignature, rulesOf } from './mute.js';
+import { muteFlag, muteSignature, quietHere, rulesOf } from './mute.js';
 import { applyTheme } from './theme.js';
 import { channel, invoke } from './transport.js';
 import { ringTip, systemMeters, usageRing, watchSystemUsage } from './usageview.js';
@@ -48,11 +48,7 @@ function chips(counts) {
   return list;
 }
 
-function focusInfo() {
-  const agents = shown();
-  const scope = focusScope(view.overview, agents, view.usage, now());
-  return scope ? { title: focusNote(scope, agents, now()) } : null;
-}
+const focusInfo = (scope, agents) => (scope ? { title: focusNote(scope, agents, now()) } : null);
 
 const focusPill = (focus) => (focus ? h('span', { class: 'island-focus', title: focus.title }, svg(ICON_EYE), t('Focus')) : null);
 
@@ -190,13 +186,14 @@ function keepSpinning(on) {
 
 function render() {
   const agents = shown();
-  const counts = islandCounts(agents);
+  const scope = focusScope(view.overview, agents, view.usage, now());
+  const counts = islandCounts(agents, (agent) => quietHere(rulesOf(view.overview), agent, now()) || outsideFocus(scope, agent));
   const mood = moodOf(agents);
   const layout = islandGroups(agents);
   const look = [usesKai(), document.documentElement.dataset.theme, language()];
   const usage = usageOrder(view.usage, agents.map((agent) => agent.kind));
   $('island').dataset.mood = mood;
-  const focus = focusInfo();
+  const focus = focusInfo(scope, agents);
   renderPill(counts, mood, look, usage, focus);
   renderHead(counts, mood, look, layout.projects, usage, focus);
   renderList(layout);

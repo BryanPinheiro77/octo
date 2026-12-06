@@ -168,6 +168,12 @@ impl Mutes {
         self.focus = None;
     }
 
+    pub fn end_focus_on_view(&mut self, id: u64) {
+        if self.focus.as_ref().is_some_and(|focus| focus.on == FocusOn::View(id)) {
+            self.focus = None;
+        }
+    }
+
     pub fn deliver(&self, home: &Home, alerts: &[Alert], channel: Channel, remote: bool, now: u64) -> Vec<Alert> {
         if remote {
             return self.allowed_remote(alerts, channel, now);
@@ -631,6 +637,20 @@ mod tests {
         assert!(mutes.set_focus(on, Some(NOW + HOUR), NOW, none).is_ok());
         mutes.clear_focus();
         assert!(mutes.focus(NOW).is_none());
+    }
+
+    #[test]
+    fn deleting_the_view_a_focus_points_at_ends_that_focus_and_nothing_else() {
+        let views = [SavedView { id: 4, name: "Work".into(), filter: "is:done".into(), sort: "manual".into() }];
+        let mut mutes = Mutes::default();
+        mutes.set_focus(FocusOn::View(4), None, NOW, &views).unwrap();
+        mutes.end_focus_on_view(5);
+        assert!(mutes.focus(NOW).is_some(), "another view was deleted");
+        mutes.end_focus_on_view(4);
+        assert!(mutes.focus(NOW).is_none());
+        let mut text = focused("is:done", None);
+        text.end_focus_on_view(4);
+        assert!(text.focus(NOW).is_some(), "a focus on a filter is not a view");
     }
 
     #[test]
