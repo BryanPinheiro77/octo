@@ -170,7 +170,7 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         PhoneMsg::RestoreTrash { id } => restore_trash(hub, id, reply),
         PhoneMsg::PurgeTrash { id } => purge_trash(hub, trash::claim_item(hub.store().home(), id, now_ms()), reply),
         PhoneMsg::EmptyTrash => purge_trash(hub, trash::claim_all(hub.store().home(), now_ms()), reply),
-        PhoneMsg::Search { id, query, want } => search(hub, id, query, want, reply),
+        PhoneMsg::Search { id, query, want } => search(hub, 0, id, query, want, reply),
         PhoneMsg::Orchestrator => match hub.orchestrator() {
             Some(octo) => octo.show(hub, reply),
             None => {
@@ -1458,21 +1458,26 @@ fn search_target(
     Target { agent: record.id, kind: record.kind, log }
 }
 
-fn search(hub: &Arc<Hub>, id: u64, query: String, want: Want, reply: &Sender<Event>) {
-    let ticket = hub.begin_search(want);
+pub(crate) fn search(hub: &Arc<Hub>, client: u64, id: u64, query: String, want: Want, reply: &Sender<Event>) {
+    let ticket = hub.begin_search(client, want, &query);
     let (hub, reply) = (Arc::clone(hub), reply.clone());
     spawn("orkai-pwa-search", move || {
         let deadline = Instant::now() + SEARCH_DEADLINE;
-        let stop = || Instant::now() >= deadline || hub.search_superseded(want, ticket);
+        let stop = || Instant::now() >= deadline || hub.search_superseded(client, want, ticket);
         let records = hub.recent_records(MAX_SEARCH_AGENTS);
         let screens = search_screens(&hub, &records, &stop);
         let (claude, codex) = (launch::claude_home(), launch::codex_home());
         let targets: Vec<Target> =
             records.iter().map(|record| search_target(record, (claude.as_deref(), codex.as_deref()), &stop)).collect();
         let found = search::run(&query, want.per_agent(), &targets, &screens, deadline, &|| {
-            hub.search_superseded(want, ticket)
+            hub.search_superseded(client, want, ticket)
         });
-        let _ = reply.send(Event::Reply(BridgeMsg::SearchResults { id, hits: found.hits, truncated: found.truncated }));
+        let _ = reply.send(Event::Reply(BridgeMsg::SearchResults {
+            id,
+            hits: found.hits,
+            truncated: found.truncated,
+            searched: if want == Want::Agents { found.searched } else { Vec::new() },
+        }));
     });
 }
 

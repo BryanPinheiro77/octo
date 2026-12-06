@@ -507,6 +507,8 @@ pub enum BridgeMsg {
         id: u64,
         hits: Vec<Hit>,
         truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        searched: Vec<AgentId>,
     },
     Orchestrator(OrchestratorView),
     OrchestratorInstructions {
@@ -1585,8 +1587,10 @@ mod tests {
                 Hit { agent: 3, source: crate::search::Origin::Log, snippet: "stripe".into(), line: None },
             ],
             truncated: true,
+            searched: Vec::new(),
         };
         let sent = serde_json::to_value(&reply).unwrap();
+        assert!(sent.get("searched").is_none(), "a plain search does not carry the coverage");
         assert_eq!(sent["type"], "searchResults");
         assert_eq!((sent["id"].clone(), sent["truncated"].clone()), (4.into(), true.into()));
         assert_eq!(

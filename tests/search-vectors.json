@@ -1,0 +1,10 @@
+[
+  { "text": "Ação de cobrança", "query": "acao", "matches": true, "marked": "[Ação] de cobrança" },
+  { "text": "Ação de cobrança", "query": "COBRANCA ação", "matches": true, "marked": "[Ação] de [cobrança]" },
+  { "text": "Crème brûlée", "query": "creme brulee", "matches": true, "marked": "[Crème] [brûlée]" },
+  { "text": "naive cafe", "query": "naïve café", "matches": true, "marked": "[naive] [cafe]" },
+  { "text": "Łódź żółw", "query": "lodz zolw", "matches": true, "marked": "[Łódź] [żółw]" },
+  { "text": "plain text", "query": "plain", "matches": true, "marked": "[plain] text" },
+  { "text": "Ação", "query": "açao nada", "matches": false, "marked": "Ação" },
+  { "text": "straße", "query": "strasse", "matches": false, "marked": "straße" }
+]

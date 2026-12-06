@@ -8,6 +8,17 @@ export const MAX_SHOWN_HITS = 30;
 export const HITS = 'hits';
 export const AGENTS = 'agents';
 
+const PLAIN_LETTERS = new Map(
+  [['àáâãäåāăą', 'a'], ['çćĉċč', 'c'], ['ďđ', 'd'], ['èéêëēĕėęě', 'e'], ['ĝğġģ', 'g'], ['ĥħ', 'h'], ['ìíîïĩīĭįı', 'i'], ['ĵ', 'j'], ['ķ', 'k'], ['ĺļľł', 'l'], ['ñńņň', 'n'], ['òóôõöøōŏő', 'o'], ['ŕŗř', 'r'], ['śŝşš', 's'], ['ţťŧ', 't'], ['ùúûüũūŭůűų', 'u'], ['ŵ', 'w'], ['ýÿŷ', 'y'], ['źżž', 'z']].flatMap(([letters, plain]) => [...letters].map((letter) => [letter, plain])),
+);
+
+export function foldChar(char) {
+  const lower = [...char.toLowerCase()][0] || char;
+  return PLAIN_LETTERS.get(lower) || lower;
+}
+
+export const foldText = (text) => [...String(text)].map(foldChar).join('');
+
 export const searchMessage = (id, query, want) => ({ type: 'search', id, query, want });
 
 export function searchQuery(filter) {
@@ -51,7 +62,9 @@ export function answerSearch(book, message, now) {
   book.asked.delete(key);
   if (want === HITS && book.latest[HITS] !== message.id) return null;
   const hits = Array.isArray(message.hits) ? message.hits : [];
-  const entry = { query, want, at: now, hits, truncated: Boolean(message.truncated), agents: new Set(hits.map((hit) => hit.agent)) };
+  const truncated = Boolean(message.truncated);
+  const searched = Array.isArray(message.searched) ? new Set(message.searched) : truncated ? new Set() : null;
+  const entry = { query, want, at: now, hits, truncated, searched, agents: new Set(hits.map((hit) => hit.agent)) };
   book.cache.delete(key);
   book.cache.set(key, entry);
   while (book.cache.size > MAX_CACHED_SEARCHES) {
@@ -59,7 +72,7 @@ export function answerSearch(book, message, now) {
     book.cache.delete(oldest);
     if (oldest.startsWith(`${AGENTS}\n`)) forgetTextMatches(oldest.slice(AGENTS.length + 1));
   }
-  if (want === AGENTS) rememberTextMatches(query, entry.agents);
+  if (want === AGENTS) rememberTextMatches(query, entry.agents, entry.searched);
   return entry;
 }
 
@@ -71,9 +84,9 @@ export function visibleHits(entry, agents) {
 
 export function highlightParts(snippet, query) {
   const text = String(snippet);
-  const words = [...new Set(String(query).toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const words = [...new Set(foldText(query).split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
   if (!words.length) return [{ text, mark: false }];
-  const lower = [...text].map((char) => char.toLowerCase());
+  const lower = [...text].map(foldChar);
   const chars = [...text];
   const marked = new Array(chars.length).fill(false);
   for (const word of words) {

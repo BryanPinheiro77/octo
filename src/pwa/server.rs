@@ -324,6 +324,7 @@ impl Peer {
                     out.send(&BridgeMsg::Link { url })?;
                 }
             }
+            PhoneMsg::Search { id, query, want } => actions::search(&self.hub, self.id, id, query, want, &self.tx),
             other => actions::handle(&self.hub, other, &self.tx),
         }
         Ok(())

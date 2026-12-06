@@ -5122,6 +5122,9 @@ test('a text filter is parsed, written back and narrows the agents once the core
   rememberTextMatches('stripe webhook', [2, 3]);
   assert.deepEqual(filterAgents(list, only).map((a) => a.id), [2, 3]);
   assert.deepEqual(filterAgents(list, parseFilter('text:"stripe webhook" is:waiting')).map((a) => a.id), [2], 'it combines with the other facets');
+  rememberTextMatches('stripe webhook', [2], [1, 2]);
+  assert.deepEqual(filterAgents(list, only).map((a) => a.id), [2, 3], 'an agent that was not searched stays visible');
+  rememberTextMatches('stripe webhook', [2, 3]);
   rememberTextMatches('other thing', [1]);
   assert.deepEqual(filterAgents(list, parseFilter('text:"stripe webhook" text:"other thing"')).map((a) => a.id), [1, 2, 3], 'two texts are either one');
   assert.deepEqual(filterAgents(list, parseFilter('text:"other thing"')).map((a) => a.id), [1]);
@@ -5169,6 +5172,17 @@ test('the search is asked once per query, answered by id, cached for a while and
   const bounded = newBook();
   askSearch(bounded, 'lost', HITS, 0);
   assert.equal(askSearch(bounded, 'lost', HITS, SEARCH_TTL_MS).id, 2, 'a question that was never answered is asked again');
+  const partial = newBook();
+  const cut = askSearch(partial, 'cut text', AGENTS, 0);
+  const cutEntry = answerSearch(partial, { id: cut.id, hits: [{ agent: 1 }], truncated: true }, 1);
+  assert.deepEqual([...cutEntry.searched], [], 'a cut answer without coverage leaves every agent unknown');
+  assert.deepEqual(filterAgents(list, parseFilter('text:"cut text"')).map((a) => a.id), [1, 2, 3], 'so a cut search hides nobody');
+  const covered = askSearch(partial, 'covered', AGENTS, 0);
+  answerSearch(partial, { id: covered.id, hits: [{ agent: 1 }], truncated: true, searched: [1, 2] }, 1);
+  assert.deepEqual(filterAgents(list, parseFilter('text:covered')).map((a) => a.id), [1, 3], 'only what was searched and had no match is hidden');
+  const whole = askSearch(partial, 'whole', AGENTS, 0);
+  answerSearch(partial, { id: whole.id, hits: [{ agent: 2 }], truncated: false }, 1);
+  assert.deepEqual(filterAgents(list, parseFilter('text:whole')).map((a) => a.id), [2], 'a complete answer is trusted');
 });
 
 test('a hit shows its agent, is marked where the words are and never turns the text into markup', async () => {
@@ -5178,6 +5192,11 @@ test('a hit shows its agent, is marked where the words are and never turns the t
   assert.equal(marked(highlightParts('stripestripe', 'stripe')), '[stripestripe]');
   assert.equal(marked(highlightParts('Ação de cobrança', 'ação')), '[Ação] de cobrança');
   assert.equal(marked(highlightParts('nothing', 'zzz')), 'nothing');
+  assert.equal(marked(highlightParts('Ação de cobrança', 'acao')), '[Ação] de cobrança', 'accents are ignored');
+  for (const vector of JSON.parse(readFileSync(join(REPO, 'tests/search-vectors.json'), 'utf8'))) {
+    const parts = highlightParts(vector.text, vector.query);
+    if (vector.matches) assert.equal(marked(parts), vector.marked, `${vector.query} in ${vector.text}`);
+  }
   assert.equal(marked(highlightParts('anything', '')), 'anything');
   const hostile = '<img src=x onerror=alert(1)> stripe <b>';
   const parts = highlightParts(hostile, 'stripe');

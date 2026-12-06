@@ -75,8 +75,8 @@ const projectOf = (agent) => agent.project || '';
 const textMatches = new Map();
 const NO_CONTEXT = { racing: new Set(), usage: new Map(), texts: new Map() };
 
-export function rememberTextMatches(query, ids) {
-  textMatches.set(query, new Set(ids));
+export function rememberTextMatches(query, ids, searched = null) {
+  textMatches.set(query, { ids: new Set(ids), searched: searched === null ? null : new Set(searched) });
 }
 
 export function forgetTextMatches(query) {
@@ -113,7 +113,10 @@ const MATCHERS = {
   tests: (agent) => agent.test === 'failed',
   usage: (agent, value, context) => overThreshold(agent, context, thresholdOf(value)),
   race: (agent, value, context) => racesOpen(agent, context),
-  text: (agent, value, context) => !context.texts.has(value) || context.texts.get(value).has(agent.id),
+  text: (agent, value, context) => {
+    const known = context.texts.get(value);
+    return !known || known.ids.has(agent.id) || (known.searched !== null && !known.searched.has(agent.id));
+  },
 };
 
 const stateWord = (agent) => Object.keys(STATE_WORDS).find((word) => STATE_WORDS[word] === column(agent));

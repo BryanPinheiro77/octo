@@ -22,7 +22,6 @@ const USER: &str = "user";
 const USER_TYPE: &str = "\"type\":\"user\"";
 const ASSISTANT_TYPE: &str = "\"type\":\"assistant\"";
 const ASSISTANT: &str = "assistant";
-const WRAPPED: char = '<';
 const DETAIL_FIELDS: &[&str] =
     &["file_path", "notebook_path", "command", "pattern", "description", "query", "url", "prompt", "skill", "path"];
 const COMMAND_FIELD: &str = "command";
@@ -143,6 +142,16 @@ fn full_texts(line: &str) -> Vec<String> {
         .collect()
 }
 
+pub fn is_wrapped(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('<') else { return false };
+    let name_len =
+        rest.find(|char: char| !(char.is_ascii_lowercase() || char.is_ascii_digit() || matches!(char, '-' | '_')));
+    let (name, after) = rest.split_at(name_len.unwrap_or(rest.len()));
+    name.starts_with(|char: char| char.is_ascii_lowercase())
+        && name.contains(['-', '_'])
+        && (after.starts_with('>') || after.starts_with(char::is_whitespace))
+}
+
 pub fn spoken_texts(line: &str) -> Vec<String> {
     if line.contains(ASSISTANT_TYPE) {
         return full_texts(line);
@@ -164,11 +173,7 @@ pub fn spoken_texts(line: &str) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     };
-    texts
-        .into_iter()
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty() && !text.starts_with(WRAPPED))
-        .collect()
+    texts.into_iter().map(|text| text.trim().to_string()).filter(|text| !text.is_empty() && !is_wrapped(text)).collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -244,7 +249,7 @@ fn items_of(line: &str) -> Vec<ChatItem> {
 
 fn said(text: &str) -> Option<ChatItem> {
     let text = text.trim();
-    (!text.is_empty() && !text.starts_with(WRAPPED)).then(|| ChatItem::User { text: clip(text, TEXT_MAX_CHARS) })
+    (!text.is_empty() && !is_wrapped(text)).then(|| ChatItem::User { text: clip(text, TEXT_MAX_CHARS) })
 }
 
 fn user_item(value: Value) -> Option<ChatItem> {

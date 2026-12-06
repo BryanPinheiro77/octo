@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -17,12 +17,12 @@ pub const SNIPPET_CHARS: usize = 160;
 pub const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_QUERY_CHARS: usize = 200;
 pub const MAX_WORDS: usize = 8;
+pub const MAX_FILTER_SEARCHES: usize = 4;
 const SNIPPET_LEAD_CHARS: usize = 40;
 const ELLIPSIS: char = '…';
 const CODEX_MESSAGE: &str = "\"type\":\"message\"";
 const CODEX_RECORD: &str = "response_item";
 const CODEX_INSTRUCTIONS: &str = "# AGENTS.md instructions";
-const WRAPPED: char = '<';
 const USER_ROLE: &str = "user";
 const ASSISTANT_ROLE: &str = "assistant";
 
@@ -41,12 +41,48 @@ impl Want {
             Want::Agents => 1,
         }
     }
+}
 
-    pub fn slot(self) -> usize {
-        match self {
-            Want::Hits => 0,
-            Want::Agents => 1,
+#[derive(Debug, Default)]
+struct Live {
+    hits: u64,
+    agents: Vec<(String, u64)>,
+}
+
+#[derive(Debug, Default)]
+pub struct Tickets {
+    last: u64,
+    clients: HashMap<u64, Live>,
+}
+
+impl Tickets {
+    pub fn begin(&mut self, client: u64, want: Want, query: &str) -> u64 {
+        self.last += 1;
+        let ticket = self.last;
+        let live = self.clients.entry(client).or_default();
+        match want {
+            Want::Hits => live.hits = ticket,
+            Want::Agents => {
+                live.agents.retain(|(known, _)| known != query);
+                live.agents.push((query.to_string(), ticket));
+                if live.agents.len() > MAX_FILTER_SEARCHES {
+                    live.agents.remove(0);
+                }
+            }
         }
+        ticket
+    }
+
+    pub fn superseded(&self, client: u64, want: Want, ticket: u64) -> bool {
+        let Some(live) = self.clients.get(&client) else { return true };
+        match want {
+            Want::Hits => live.hits != ticket,
+            Want::Agents => !live.agents.iter().any(|(_, live)| *live == ticket),
+        }
+    }
+
+    pub fn forget(&mut self, client: u64) {
+        self.clients.remove(&client);
     }
 }
 
@@ -71,6 +107,7 @@ pub struct Hit {
 pub struct Outcome {
     pub hits: Vec<Hit>,
     pub truncated: bool,
+    pub searched: Vec<AgentId>,
 }
 
 #[derive(Clone, Debug)]
@@ -82,8 +119,47 @@ pub struct Target {
 
 pub type Screens = HashMap<AgentId, Vec<String>>;
 
+const PLAIN_LETTERS: &[(&str, char)] = &[
+    ("àáâãäåāăą", 'a'),
+    ("çćĉċč", 'c'),
+    ("ďđ", 'd'),
+    ("èéêëēĕėęě", 'e'),
+    ("ĝğġģ", 'g'),
+    ("ĥħ", 'h'),
+    ("ìíîïĩīĭįı", 'i'),
+    ("ĵ", 'j'),
+    ("ķ", 'k'),
+    ("ĺļľł", 'l'),
+    ("ñńņň", 'n'),
+    ("òóôõöøōŏő", 'o'),
+    ("ŕŗř", 'r'),
+    ("śŝşš", 's'),
+    ("ţťŧ", 't'),
+    ("ùúûüũūŭůűų", 'u'),
+    ("ŵ", 'w'),
+    ("ýÿŷ", 'y'),
+    ("źżž", 'z'),
+];
+
+fn fold_char(char: char) -> char {
+    if char.is_ascii() {
+        return char.to_ascii_lowercase();
+    }
+    let lower = char.to_lowercase().next().unwrap_or(char);
+    PLAIN_LETTERS.iter().find(|(letters, _)| letters.contains(lower)).map_or(lower, |(_, plain)| *plain)
+}
+
 fn fold(text: &str) -> String {
-    text.chars().map(|char| char.to_lowercase().next().unwrap_or(char)).collect()
+    text.chars().map(fold_char).collect()
+}
+
+fn mentions_all(words: &[String], line: &str) -> bool {
+    if line.is_ascii() {
+        let lower = line.to_ascii_lowercase();
+        return words.iter().all(|word| lower.contains(word.as_str()));
+    }
+    let folded = fold(line);
+    words.iter().all(|word| folded.contains(word.as_str()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +184,11 @@ impl Query {
 
     pub fn is_empty(&self) -> bool {
         self.words.is_empty()
+    }
+
+    fn may_be_in(&self, line: &str) -> bool {
+        let plain = |word: &String| word.chars().all(|char| char.is_ascii() && !matches!(char, '"' | '\\'));
+        !self.words.iter().all(plain) || mentions_all(&self.words, line)
     }
 
     fn first_match(&self, text: &str) -> Option<usize> {
@@ -161,7 +242,7 @@ fn codex_texts(line: &str) -> Vec<String> {
         .filter_map(|block| block.get("text").and_then(Value::as_str))
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .filter(|text| role != Some(USER_ROLE) || !(text.starts_with(WRAPPED) || text.starts_with(CODEX_INSTRUCTIONS)))
+        .filter(|text| role != Some(USER_ROLE) || !(chat::is_wrapped(text) || text.starts_with(CODEX_INSTRUCTIONS)))
         .map(str::to_string)
         .collect()
 }
@@ -225,6 +306,9 @@ impl Scan<'_> {
                 break;
             }
             let line = String::from_utf8_lossy(&raw);
+            if !self.query.may_be_in(&line) {
+                continue;
+            }
             for text in spoken(target.kind, &line) {
                 let Some(snippet) = self.query.snippet(&text) else { continue };
                 if known.iter().any(|hit| hit.snippet == snippet) || found.contains(&snippet) {
@@ -259,6 +343,7 @@ pub fn run(
     let scan = Scan { query: &query, deadline, cancelled, cut: Cell::new(false) };
     let per_agent = per_agent.clamp(1, MAX_PER_AGENT);
     let mut hits: Vec<Hit> = Vec::new();
+    let mut searched: HashSet<AgentId> = HashSet::new();
     for target in targets {
         if hits.len() >= MAX_HITS || scan.stopped() {
             break;
@@ -275,9 +360,13 @@ pub fn run(
         let room = per_agent.saturating_sub(own.len()).min(MAX_HITS - hits.len());
         let found = scan.log(target, room, &own);
         hits.extend(found);
+        if !scan.cut.get() {
+            searched.insert(target.agent);
+        }
     }
     let truncated = scan.cut.get() || hits.len() >= MAX_HITS;
-    Outcome { hits, truncated }
+    let searched = targets.iter().map(|target| target.agent).filter(|agent| searched.contains(agent)).collect();
+    Outcome { hits, truncated, searched }
 }
 
 #[cfg(test)]
@@ -578,6 +667,133 @@ mod tests {
         );
         assert_eq!(serde_json::from_str::<Want>("\"agents\"").unwrap(), Want::Agents);
         assert_eq!((Want::Hits.per_agent(), Want::Agents.per_agent()), (MAX_PER_AGENT, 1));
-        assert_ne!(Want::Hits.slot(), Want::Agents.slot());
+    }
+
+    #[test]
+    fn a_client_supersedes_only_its_own_older_search_of_a_kind() {
+        let mut tickets = Tickets::default();
+        let first = tickets.begin(1, Want::Hits, "a");
+        let theirs = tickets.begin(2, Want::Hits, "a");
+        let second = tickets.begin(1, Want::Hits, "ab");
+        assert!(tickets.superseded(1, Want::Hits, first));
+        assert!(!tickets.superseded(1, Want::Hits, second));
+        assert!(!tickets.superseded(2, Want::Hits, theirs), "another client is not affected");
+        let filter = tickets.begin(1, Want::Agents, "stripe");
+        assert!(!tickets.superseded(1, Want::Hits, second), "each kind has its own");
+        assert!(!tickets.superseded(1, Want::Agents, filter));
+        tickets.forget(2);
+        assert!(tickets.superseded(2, Want::Hits, theirs));
+        assert!(tickets.superseded(9, Want::Agents, 1), "an unknown client has nothing live");
+    }
+
+    #[test]
+    fn filter_searches_for_different_queries_coexist_up_to_a_cap_and_the_same_query_replaces() {
+        let mut tickets = Tickets::default();
+        let queries = ["one", "two", "three", "four"];
+        let live: Vec<u64> = queries.iter().map(|query| tickets.begin(1, Want::Agents, query)).collect();
+        assert!(live.iter().all(|ticket| !tickets.superseded(1, Want::Agents, *ticket)));
+        let again = tickets.begin(1, Want::Agents, "two");
+        assert!(tickets.superseded(1, Want::Agents, live[1]), "the same query is replaced");
+        assert!(!tickets.superseded(1, Want::Agents, again) && !tickets.superseded(1, Want::Agents, live[0]));
+        let fifth = tickets.begin(1, Want::Agents, "five");
+        assert!(tickets.superseded(1, Want::Agents, live[0]), "past the cap the oldest gives way");
+        assert!(!tickets.superseded(1, Want::Agents, live[2]) && !tickets.superseded(1, Want::Agents, fifth));
+    }
+
+    #[test]
+    fn the_agents_that_were_fully_searched_are_reported_and_a_cut_leaves_the_rest_out() {
+        let dir = temp_dir("coverage");
+        let path = log(&dir, "claude.jsonl", &claude_says("stripe in the log"));
+        let targets = [
+            target(1, AgentKind::Claude, Some(path.clone())),
+            target(2, AgentKind::Claude, Some(path)),
+            target(3, AgentKind::Terminal, None),
+        ];
+        let all = run("nothing", 1, &targets, &Screens::new(), later(), &never);
+        assert_eq!(all.searched, [1, 2, 3]);
+        assert!(!all.truncated);
+        let late = run("stripe", 1, &targets, &Screens::new(), Instant::now() - Duration::from_secs(1), &never);
+        assert!(late.searched.is_empty() && late.truncated, "nothing was reached before the deadline");
+        let calls = Cell::new(0);
+        let some = run("nothing", 1, &targets, &Screens::new(), later(), &|| {
+            calls.set(calls.get() + 1);
+            calls.get() > 4
+        });
+        assert!(some.truncated && some.searched.len() < 3, "{:?}", some.searched);
+        let many: Vec<Target> = (1..=80).map(|id| target(id, AgentKind::Terminal, None)).collect();
+        let lines = ["stripe"];
+        let seen: Screens = (1..=80).map(|id| (id, screen(&lines))).collect();
+        let capped = run("stripe", 1, &many, &seen, later(), &never);
+        assert!(capped.truncated);
+        assert!(capped.searched.len() < 80, "agents past the cap were never looked at");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn letters_match_without_their_accents_both_ways() {
+        let lines = ["Ação de cobrança", "Crème brûlée", "naïve café", "plain"];
+        let on = |text: &str| {
+            run(text, 3, &[target(1, AgentKind::Terminal, None)], &screens(&[(1, &lines)]), later(), &never).hits.len()
+        };
+        assert_eq!((on("acao"), on("cobranca"), on("ACAO"), on("ação")), (1, 1, 1, 1));
+        assert_eq!((on("creme brulee"), on("naive cafe"), on("café"), on("cafe")), (1, 1, 1, 1));
+        assert_eq!(on("plain"), 1);
+        let dir = temp_dir("accents");
+        let path = log(&dir, "claude.jsonl", &claude_says("a cobrança foi paga e a ação terminou"));
+        let found =
+            run("cobranca acao", 3, &[target(1, AgentKind::Claude, Some(path))], &Screens::new(), later(), &never);
+        assert_eq!(found.hits.len(), 1, "the byte prefilter folds accents too");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_log_line_that_cannot_hold_every_word_is_not_parsed_and_odd_words_still_match() {
+        let query = Query::parse("Stripe webhook");
+        assert!(query.may_be_in("{\"text\":\"the STRIPE WebHook\"}"));
+        assert!(!query.may_be_in("{\"text\":\"only stripe here\"}"));
+        assert!(Query::parse("say \"hi\"").may_be_in("{\"text\":\"unrelated\"}"), "escaped characters skip the check");
+        assert!(Query::parse("日本").may_be_in("{\"text\":\"unrelated\"}"), "so do words that may be escaped");
+        let dir = temp_dir("prefilter");
+        let path = log(&dir, "claude.jsonl", &[claude_says("only stripe"), claude_says("stripe webhook!")].concat());
+        let found =
+            run("stripe webhook", 3, &[target(1, AgentKind::Claude, Some(path))], &Screens::new(), later(), &never);
+        assert_eq!(snippets(&found), ["stripe webhook!"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_typed_message_that_starts_with_a_tag_is_searchable_but_injected_context_is_not() {
+        let dir = temp_dir("angle");
+        let text = [
+            claude_user("<Button> renders twice on mount"),
+            claude_user("<div> looks off"),
+            claude_user("<system-reminder>renders hidden</system-reminder>"),
+            claude_user("<command-name>/renders</command-name>"),
+            codex("user", "input_text", "<Button> renders in codex"),
+            codex("user", "input_text", "<environment_context>renders</environment_context>"),
+        ]
+        .concat();
+        let path = log(&dir, "claude.jsonl", &text);
+        let found =
+            run("renders", 3, &[target(1, AgentKind::Claude, Some(path.clone()))], &Screens::new(), later(), &never);
+        assert_eq!(snippets(&found), ["<Button> renders twice on mount"]);
+        let found = run("renders", 3, &[target(1, AgentKind::Codex, Some(path))], &Screens::new(), later(), &never);
+        assert_eq!(snippets(&found), ["<Button> renders in codex"]);
+        assert!(chat::is_wrapped("<local-command-stdout>x</local-command-stdout>"));
+        assert!(chat::is_wrapped("<ide_opened_file>x"));
+        assert!(!chat::is_wrapped("<Button> x") && !chat::is_wrapped("<div>") && !chat::is_wrapped("a <b-c>"));
+    }
+
+    #[test]
+    fn the_shared_vectors_match_the_way_the_highlight_in_the_desktop_does() {
+        const VECTORS: &str = include_str!("../tests/search-vectors.json");
+        let vectors: Vec<serde_json::Value> = serde_json::from_str(VECTORS).unwrap();
+        for vector in vectors {
+            let (text, query) = (vector["text"].as_str().unwrap(), vector["query"].as_str().unwrap());
+            let lines = [text];
+            let found =
+                run(query, 3, &[target(1, AgentKind::Terminal, None)], &screens(&[(1, &lines)]), later(), &never);
+            assert_eq!(!found.hits.is_empty(), vector["matches"].as_bool().unwrap(), "{query} in {text}");
+        }
     }
 }

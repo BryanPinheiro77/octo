@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -449,7 +449,7 @@ pub struct Hub {
     raised: Mutex<Raised>,
     jobs: Jobs,
     runner: Arc<dyn Runner>,
-    searches: [AtomicU64; 2],
+    searches: Mutex<crate::search::Tickets>,
 }
 
 struct Tools {
@@ -512,7 +512,7 @@ impl Hub {
             follower: Mutex::new(Follower::default()),
             jobs: Jobs::default(),
             runner,
-            searches: [AtomicU64::new(0), AtomicU64::new(0)],
+            searches: Mutex::new(crate::search::Tickets::default()),
         })
     }
 
@@ -948,12 +948,12 @@ impl Hub {
         &self.jobs
     }
 
-    pub fn begin_search(&self, want: Want) -> u64 {
-        self.searches[want.slot()].fetch_add(1, Ordering::SeqCst) + 1
+    pub fn begin_search(&self, client: u64, want: Want, query: &str) -> u64 {
+        lock(&self.searches).begin(client, want, query)
     }
 
-    pub fn search_superseded(&self, want: Want, ticket: u64) -> bool {
-        self.searches[want.slot()].load(Ordering::SeqCst) != ticket
+    pub fn search_superseded(&self, client: u64, want: Want, ticket: u64) -> bool {
+        lock(&self.searches).superseded(client, want, ticket)
     }
 
     pub fn recent_records(&self, limit: usize) -> Vec<AgentRecord> {
@@ -1105,6 +1105,7 @@ impl Hub {
         inner.phones.remove(&id);
         inner.devices.remove(&id);
         drop(inner);
+        lock(&self.searches).forget(id);
         self.wake.notify_all();
     }
 
@@ -5812,7 +5813,9 @@ mod tests {
         let ask = |id: u64, query: &str| {
             crate::pwa::actions::handle(&hub, PhoneMsg::Search { id, query: query.into(), want: Want::Hits }, &tx);
             match heard.recv_timeout(Duration::from_secs(10)).unwrap() {
-                Event::Reply(BridgeMsg::SearchResults { id: answered, hits, truncated }) => (answered, hits, truncated),
+                Event::Reply(BridgeMsg::SearchResults { id: answered, hits, truncated, .. }) => {
+                    (answered, hits, truncated)
+                }
                 _ => panic!("a search is answered with its results"),
             }
         };
@@ -5822,13 +5825,14 @@ mod tests {
         assert_eq!((hits[0].agent, hits[0].source), (record.id, crate::search::Origin::Log));
         assert_eq!(hits[0].snippet, "the Stripe webhook is in billing.rs");
         assert_eq!(ask(8, "no such words").1, []);
-        let first = hub.begin_search(Want::Hits);
-        let second = hub.begin_search(Want::Hits);
-        assert!(hub.search_superseded(Want::Hits, first) && !hub.search_superseded(Want::Hits, second));
-        assert!(
-            !hub.search_superseded(Want::Agents, hub.begin_search(Want::Agents)),
-            "each kind of search has its own"
-        );
+        let first = hub.begin_search(1, Want::Hits, "a");
+        let second = hub.begin_search(1, Want::Hits, "ab");
+        assert!(hub.search_superseded(1, Want::Hits, first) && !hub.search_superseded(1, Want::Hits, second));
+        let other = hub.begin_search(2, Want::Hits, "ab");
+        assert!(!hub.search_superseded(1, Want::Hits, second), "another client's search does not cancel it");
+        assert!(!hub.search_superseded(2, Want::Hits, other));
+        hub.leave(2);
+        assert!(hub.search_superseded(2, Want::Hits, other), "a client that left cancels what it asked");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
