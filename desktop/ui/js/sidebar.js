@@ -14,6 +14,7 @@ import { hideTip, motionMs } from './motion.js';
 import { agents, currentView, currentViews, inSession, now, selectSession, sessionAgents, state, toggleExpanded, toggleUsage } from './state.js';
 import { send } from './transport.js';
 import { ringTip, usageRing } from './usageview.js';
+import { consumptionMessage } from './consumptionview.js';
 import { openViewMenu } from './viewmenu.js';
 import { viewCounts } from './views.js';
 
@@ -338,7 +339,8 @@ function usageHead(total, hidden) {
         svg(ICON_CHEVRON_DOWN),
       )
     : null;
-  return h('div', { class: 'usage-head' }, h('span', { class: 'caps' }, t('Plan usage')), h('span', { class: 'usage-note usage-ago' }), toggle);
+  const breakdown = h('button', { class: 'usage-toggle', type: 'button', title: t('Token usage by agent and project'), onclick: () => send(consumptionMessage()) }, t('Tokens'));
+  return h('div', { class: 'usage-head' }, h('span', { class: 'caps' }, t('Plan usage')), h('span', { class: 'usage-note usage-ago' }), breakdown, toggle);
 }
 
 function renderUsage() {

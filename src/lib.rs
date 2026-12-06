@@ -33,6 +33,7 @@ pub mod subagents;
 pub mod termfmt;
 pub mod terminal_profile;
 pub mod termlink;
+pub mod tokens;
 pub mod tui;
 pub mod update;
 pub mod usage;

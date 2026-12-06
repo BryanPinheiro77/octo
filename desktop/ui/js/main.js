@@ -33,6 +33,7 @@ import { initOcto, renderOcto, renderOctoNav, showActivity, showInstructions, ti
 import { needsCount, orchestratorView, viewRequest } from './orchestrator.js';
 import { openPairing, watchPhone } from './pair.js';
 import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, showRoutines, watchInstalls } from './settings.js';
+import { showConsumption } from './consumptionview.js';
 import { onRoutine } from './routinesview.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
 import { findAgent, inSession, now, saveTabs, selectSession, setGridSize, setView, state, visible } from './state.js';
@@ -463,6 +464,9 @@ function onMessage(message) {
     case 'routine':
       onRoutine(message);
       showRoutines(true);
+      break;
+    case 'consumption':
+      showConsumption(message);
       break;
     case 'tests':
       showTests(message);

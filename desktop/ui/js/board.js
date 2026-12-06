@@ -4,6 +4,7 @@ import { confirm } from './dialogs.js';
 import { continuedNotes } from './handoff.js';
 import { planFlag, planSignature } from './handoffmenu.js';
 import { prFlag } from './prmenu.js';
+import { tokenFlag } from './usageview.js';
 import { prSignature } from './pr.js';
 import { muteFlag, muteSignature, rulesOf } from './mute.js';
 import { openAgentMuteMenu } from './mutemenu.js';
@@ -137,6 +138,7 @@ function card(agent, handlers) {
       h('span', { class: 't-faint' }, '·'),
       h('span', { style: `color:${kindColor(agent.kind)}` }, label(agent.kind)),
     ),
+    tokenFlag(agent),
     planFlag(agent),
     continuedNotes(agent).length ? h('div', { class: 'card-continued' }, continuedNotes(agent).join(' · ')) : null,
     prFlag(agent),
@@ -225,7 +227,7 @@ function settleCards(board, before) {
 }
 
 function cardSignature(agent, handlers) {
-  return JSON.stringify([agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.project, agent.color, agent.branch, agent.exit, agent.changes, agent.test, agent.subagents, agent.queue, agent.continuedIn, agent.continuedFrom, planSignature(agent), prSignature(agent), Boolean(handlers.open), muteSignature(rulesOf(state.overview), agent, now())]);
+  return JSON.stringify([agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.project, agent.color, agent.branch, agent.exit, agent.changes, agent.test, agent.subagents, agent.queue, agent.continuedIn, agent.continuedFrom, planSignature(agent), prSignature(agent), agent.tokens, Boolean(handlers.open), muteSignature(rulesOf(state.overview), agent, now())]);
 }
 
 export function renderBoard(handlers) {

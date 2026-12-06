@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::tokens::Tokens;
+
 pub type AgentId = u32;
 
 pub const DEFAULT_SESSION: &str = "default";
@@ -177,6 +179,8 @@ pub struct AgentRecord {
     pub continued_in: Option<AgentId>,
     #[serde(default)]
     pub pr: Option<PullRequest>,
+    #[serde(default)]
+    pub tokens: Tokens,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -429,6 +429,7 @@ mod tests {
             continued_from: None,
             continued_in: None,
             pr: None,
+            tokens: Default::default(),
         }
     }
 

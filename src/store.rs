@@ -12,6 +12,7 @@ use crate::mute;
 use crate::orchestrator::relay;
 use crate::paths::{Home, create_private_dir};
 use crate::queue::Queue;
+use crate::tokens::Tokens;
 use crate::util::{lock, now_ms};
 
 const QUEUE_LOCK_WAIT: Duration = Duration::from_secs(1);
@@ -205,6 +206,7 @@ impl Store {
             continued_from: None,
             continued_in: None,
             pr: None,
+            tokens: Tokens::default(),
         };
         self.save_agent(&record)?;
         Ok(record)

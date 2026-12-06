@@ -13,6 +13,7 @@ use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserA
 use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
 use crate::routines::{Draft, Routine, RunResult, Summary};
+use crate::tokens::{Breakdown, TokenView};
 use crate::views::SavedView;
 
 pub const VERSION: u32 = 2;
@@ -135,6 +136,7 @@ pub enum PhoneMsg {
     RunRoutine {
         id: u64,
     },
+    Consumption,
     Paste {
         text: String,
     },
@@ -456,6 +458,7 @@ pub enum BridgeMsg {
         problem: Option<String>,
     },
     Routine(Routine),
+    Consumption(Breakdown),
     Orchestrator(OrchestratorView),
     OrchestratorInstructions {
         project: Option<String>,
@@ -620,6 +623,8 @@ pub struct AgentView {
     pub pr: Option<PrView>,
     #[serde(default)]
     pub routine: Option<RoutineLink>,
+    #[serde(default)]
+    pub tokens: Option<TokenView>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1366,6 +1371,27 @@ mod tests {
         assert_eq!(agent.model, None);
         let sent = serde_json::to_value(AgentView { model: Some("gpt-5".into()), ..agent }).unwrap();
         assert_eq!(sent["model"], "gpt-5");
+    }
+
+    #[test]
+    fn an_agent_sent_without_tokens_still_reads_and_the_breakdown_is_asked_for_by_name() {
+        let old = r#"{"id":1,"session":"s","name":"n","kind":"claude","state":"idle","starting":false,"activity":"","task":"","cwd":"/","project":"p","color":"red","startedAt":null,"stateSince":null,"turnStarted":null,"lastTurn":null,"branch":null,"exit":null}"#;
+        let agent: AgentView = serde_json::from_str(old).unwrap();
+        assert_eq!(agent.tokens, None);
+        let view = TokenView {
+            total: crate::tokens::Counts { input: 1, output: 2, cache_read: 3, cache_write: 4 },
+            models: Vec::new(),
+            plan_share: Some(12),
+        };
+        let sent = serde_json::to_value(AgentView { tokens: Some(view.clone()), ..agent }).unwrap();
+        assert_eq!(
+            sent["tokens"],
+            serde_json::json!({"total":{"input":1,"output":2,"cacheRead":3,"cacheWrite":4},"models":[],"planShare":12})
+        );
+        assert_eq!(serde_json::from_value::<AgentView>(sent).unwrap().tokens, Some(view));
+        assert_eq!(serde_json::from_str::<PhoneMsg>(r#"{"type":"consumption"}"#).unwrap(), PhoneMsg::Consumption);
+        let reply = BridgeMsg::Consumption(Breakdown::default());
+        assert_eq!(serde_json::from_value::<BridgeMsg>(serde_json::to_value(&reply).unwrap()).unwrap(), reply);
     }
 
     #[test]

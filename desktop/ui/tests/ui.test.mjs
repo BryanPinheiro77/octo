@@ -435,7 +435,7 @@ test('every sort puts the agents in its order and keeps the core order for ties'
     agent({ id: 5, name: 'gamma', state: 'paused', stateSince: null, startedAt: null }),
     agent({ id: 6, name: 'delta', state: 'paused', starting: true, stateSince: NOW - 1_000_000 }),
   ];
-  assert.deepEqual(SORTS, ['manual', 'waiting', 'activity', 'lines', 'name']);
+  assert.deepEqual(SORTS, ['manual', 'waiting', 'activity', 'lines', 'name', 'usage']);
   assert.equal(DEFAULT_SORT, 'manual');
   assert.equal(sortAgents(list, 'manual'), list, 'manual leaves the list as it came');
   assert.equal(sortAgents(list, 'junk'), list, 'an unknown sort is manual');
@@ -4915,4 +4915,75 @@ test('the routines have their own section in the settings and the overview redra
   assert.match(main, /case 'routine':\n      onRoutine\(message\);\n      showRoutines\(true\);/);
   const protocol = rust('src/pwa/protocol.rs');
   for (const kind of ['SaveRoutine', 'UpdateRoutine', 'DeleteRoutine', 'ToggleRoutine', 'RunRoutine', 'Routine']) assert.match(protocol, new RegExp(`${kind} \\{`), kind);
+});
+
+test('token counts are compact, the cache rate counts reads against everything read and the usage sort puts the biggest spender first', async () => {
+  const { compactCount, cacheHitRate, freshTokens, sortAgents } = await import('../js/format.js');
+  assert.deepEqual([0, 7, 999, 1_000, 1_234, 12_345, 999_499, 999_500, 1_200_000, 15_000_000, 2_500_000_000].map(compactCount), ['0', '7', '999', '1k', '1.2k', '12k', '999k', '1M', '1.2M', '15M', '2.5B']);
+  assert.equal(compactCount(undefined), '0');
+  assert.equal(freshTokens({ input: 10, output: 5, cacheRead: 1_000, cacheWrite: 20 }), 35, 'cache reads are not fresh tokens');
+  assert.equal(cacheHitRate({ input: 10, cacheRead: 90, cacheWrite: 0 }), 90);
+  assert.equal(cacheHitRate({ input: 10, cacheRead: 0, cacheWrite: 5 }), null, 'no cache reads, no rate');
+  const spent = (id, input, extra) => agent({ id, tokens: input === null ? undefined : { total: { input, output: 0, cacheRead: 0, cacheWrite: 0 }, models: [], ...extra } });
+  const list = [spent(1, 5), spent(2, null), spent(3, 500), spent(4, 50)];
+  assert.deepEqual(sortAgents(list, 'usage').map((item) => item.id), [3, 4, 1, 2], 'an agent without data counts as zero');
+});
+
+test('an agent card says its tokens, the share of the 5h window and the cache rate per model, and nothing when there is no data', async () => {
+  const { tokenReading } = await import('../js/usageview.js');
+  const tokens = { total: { input: 400_000, output: 800_000, cacheRead: 9_000_000, cacheWrite: 0 }, models: [{ model: 'claude-opus', counts: { input: 400_000, output: 800_000, cacheRead: 9_000_000, cacheWrite: 0 } }, { model: 'haiku', counts: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } }], planShare: 12 };
+  const reading = tokenReading(agent({ tokens }));
+  assert.equal(reading.text, '1.2M tok · ≈12% of the 5h window');
+  assert.equal(reading.fresh, 1_200_000);
+  assert.match(reading.tip, /in 400k · out 800k/);
+  assert.match(reading.tip, /cache 9M read · 0 written/);
+  assert.match(reading.tip, /claude-opus: 96% from cache/);
+  assert.doesNotMatch(reading.tip, /haiku/, 'a model with no cache reads has no rate');
+  assert.match(reading.tip, /Estimate/);
+  assert.equal(tokenReading(agent({ tokens: { ...tokens, planShare: null } })).text, '1.2M tok');
+  assert.doesNotMatch(tokenReading(agent({ tokens: { ...tokens, planShare: null } })).tip, /Estimate/);
+  assert.equal(tokenReading(agent({})), null, 'qwen, pi, cursor and old cores send nothing');
+  assert.equal(tokenReading(agent({ tokens: { total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, models: [] } })), null);
+  const board = readFileSync(join(REPO, 'desktop/ui/js/board.js'), 'utf8');
+  assert.match(board, /tokenFlag\(agent\),\n\s*planFlag\(agent\)/, 'the card shows it');
+  assert.match(board, /prSignature\(agent\), agent\.tokens,/, 'and redraws when it changes');
+  assert.match(readFileSync(join(REPO, 'desktop/ui/js/list.js'), 'utf8'), /tokenReading\(agent\)/, 'the list row carries it in its name tip');
+});
+
+test('the usage breakdown ranks agents and projects for today or the week and can be sorted by name', async () => {
+  const { consumptionLines, consumptionMessage, RANGES, ORDERS } = await import('../js/consumptionview.js');
+  const breakdown = {
+    today: 100,
+    week: 400,
+    agents: [
+      { id: 1, name: 'beta', kind: 'claude', project: 'octo', today: 0, week: 300 },
+      { id: 2, name: 'Alpha', kind: 'codex', project: 'octo', today: 100, week: 100 },
+    ],
+    projects: [{ project: 'octo', today: 100, week: 400 }, { project: 'idle', today: 0, week: 0 }],
+  };
+  const today = consumptionLines(breakdown, 'today', 'usage');
+  assert.deepEqual(today.agents.map((line) => [line.id, line.tokens, line.share]), [[2, 100, 100]], 'an agent that spent nothing today is not listed');
+  const week = consumptionLines(breakdown, 'week', 'usage');
+  assert.deepEqual(week.agents.map((line) => [line.id, line.share]), [[1, 75], [2, 25]]);
+  assert.deepEqual(week.projects.map((line) => line.project), ['octo']);
+  assert.deepEqual(consumptionLines(breakdown, 'week', 'name').agents.map((line) => line.name), ['Alpha', 'beta']);
+  assert.deepEqual(consumptionLines(null, 'week', 'usage'), { total: 0, agents: [], projects: [] });
+  assert.deepEqual([RANGES, ORDERS], [['today', 'week'], ['usage', 'name']]);
+  assert.deepEqual(consumptionMessage(), { type: 'consumption' });
+});
+
+test('the usage breakdown is asked for from the sidebar, answered by the core, translated, and the sort list matches the core', async () => {
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  assert.match(main, /case 'consumption':\n\s*showConsumption\(message\);/);
+  assert.match(readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8'), /send\(consumptionMessage\(\)\)/);
+  const protocol = rust('src/pwa/protocol.rs');
+  assert.match(protocol, /Consumption,/);
+  assert.match(protocol, /Consumption\(Breakdown\),/);
+  const { PT, translate } = await import('../js/i18n.js');
+  for (const key of ['Most tokens used', '≈{percent}% of the 5h window', '{count} tok', 'in {input} · out {output}', 'cache {read} read · {write} written', '{model}: {percent}% from cache', 'Estimate: the use of the window split by the tokens Octo saw', 'Token usage', 'Token usage by agent and project', 'Most used', '7 days', 'No usage recorded in this period.']) {
+    assert.ok(Object.hasOwn(PT, key), key);
+  }
+  assert.equal(translate('pt-BR', '≈{percent}% of the 5h window', { percent: 12 }), '≈12% da janela de 5h');
+  const sorts = /pub const SORTS: \[&str; \d+\] = \[([^\]]+)\]/.exec(rust('src/views.rs'))[1].replaceAll('"', '').split(', ');
+  assert.deepEqual(sorts, (await import('../js/format.js')).SORTS);
 });

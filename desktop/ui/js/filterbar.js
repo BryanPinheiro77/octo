@@ -23,6 +23,7 @@ const sortTitles = {
   activity: t('Last activity'),
   lines: t('Lines changed'),
   name: t('Name (A-Z)'),
+  usage: t('Most tokens used'),
 };
 const stateTitles = Object.fromEntries(COLUMNS.map((column) => [column.key, column.title]));
 

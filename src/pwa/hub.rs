@@ -35,6 +35,7 @@ use crate::queue::{self, Queue};
 use crate::routines::{self, Draft, Routine, Routines, RunResult};
 use crate::store::Store;
 use crate::subagents::{self, Subagent, SubagentWatcher};
+use crate::tokens::{self, Breakdown, Source, TokenView, Tokens};
 use crate::tui::format::{display_path, project_label};
 use crate::tui::render::{USAGE_MONTHLY_LABEL, USAGE_SESSION_LABEL, USAGE_WEEKLY_LABEL};
 use crate::tui::theme;
@@ -48,6 +49,9 @@ const RESCAN_EVERY: Duration = Duration::from_secs(1);
 const SCAN_EVERY: Duration = Duration::from_secs(2);
 const FRESH_RECORD_MS: u64 = 60_000;
 const ROUTINES_EVERY: Duration = Duration::from_secs(30);
+const TOKENS_EVERY: Duration = Duration::from_secs(15);
+const TOKENS_RECENT_MS: u64 = 10 * 60 * 1_000;
+const MAX_TOKEN_READS: usize = 40;
 const MAX_RAISED_ALERTS: usize = 20;
 const STARTING: &str = "starting…";
 const INTERRUPTED: &str = "interrupted";
@@ -176,7 +180,12 @@ impl Tracked {
             continued_in: self.record.continued_in,
             pr: self.pr_view(),
             routine: None,
+            tokens: self.token_view(),
         }
+    }
+
+    fn token_view(&self) -> Option<TokenView> {
+        (tokens::supports(self.record.kind) && !self.record.tokens.is_empty()).then(|| self.record.tokens.view())
     }
 
     fn pr_view(&self) -> Option<PrView> {
@@ -295,6 +304,8 @@ struct Raised {
 struct Scanners {
     changes: ChangeWatcher,
     subagents: SubagentWatcher,
+    claude_home: Option<PathBuf>,
+    codex_home: Option<PathBuf>,
 }
 
 pub fn hex(color: Color) -> String {
@@ -340,6 +351,8 @@ struct Inner {
     usage_busy: bool,
     scan_at: Option<Instant>,
     scan_busy: bool,
+    tokens_at: Option<Instant>,
+    tokens_busy: bool,
     checks_at: Option<Instant>,
     checks_busy: bool,
     checks_after: AgentId,
@@ -438,6 +451,8 @@ impl Hub {
             scanners: Mutex::new(Scanners {
                 changes: ChangeWatcher::default(),
                 subagents: SubagentWatcher::new(launch::claude_home(), launch::codex_home()),
+                claude_home: launch::claude_home(),
+                codex_home: launch::codex_home(),
             }),
             tools: Mutex::new(Tools::new(launcher)),
             host,
@@ -1144,6 +1159,7 @@ impl Hub {
             self.continue_exhausted();
             self.run_routines();
             self.refresh_scan();
+            self.refresh_tokens();
             let inner = self.inner();
             let _ = self
                 .wake
@@ -1430,6 +1446,12 @@ impl Hub {
             inner.sessions.first().map_or_else(|| ui.session.clone(), |session| session.name.clone())
         };
         let (mutes, now) = (self.mutes(), now_ms());
+        let shares = plan_shares(inner, now);
+        for agent in &mut agents {
+            if let (Some(view), Some(share)) = (agent.tokens.as_mut(), shares.get(&agent.id)) {
+                view.plan_share = Some(*share);
+            }
+        }
         Overview {
             host: self.host.clone(),
             now: 0,
@@ -1597,6 +1619,105 @@ impl Hub {
         }
     }
 
+    pub fn consumption(&self) -> Breakdown {
+        let inner = self.inner();
+        let projects: Vec<(String, &Tracked)> =
+            inner.agents.values().map(|tracked| (project_label(tracked.record.project_dir()), tracked)).collect();
+        let sources: Vec<Source> = projects
+            .iter()
+            .map(|(project, tracked)| Source {
+                id: tracked.record.id,
+                name: &tracked.record.name,
+                kind: tracked.record.kind,
+                project,
+                tokens: &tracked.record.tokens,
+            })
+            .collect();
+        let now = now_ms();
+        tokens::breakdown(&sources, now, local_offset_ms(now))
+    }
+
+    fn refresh_tokens(self: &Arc<Self>) {
+        let now = now_ms();
+        let targets: Vec<(AgentId, AgentRecord)> = {
+            let mut inner = self.inner();
+            if inner.tokens_busy || inner.tokens_at.is_some_and(|at| at.elapsed() < TOKENS_EVERY) {
+                return;
+            }
+            inner.tokens_at = Some(Instant::now());
+            let mut live: Vec<&Tracked> = inner
+                .agents
+                .values()
+                .filter(|tracked| tokens::supports(tracked.record.kind) && tracked.record.conversation_id.is_some())
+                .filter(|tracked| {
+                    !tracked.is_dead()
+                        || now.saturating_sub(tracked.record.last_used_ms(tracked.status.as_ref())) < TOKENS_RECENT_MS
+                })
+                .collect();
+            live.sort_by_key(|tracked| Reverse(tracked.record.last_used_ms(tracked.status.as_ref())));
+            live.truncate(MAX_TOKEN_READS);
+            let targets: Vec<(AgentId, AgentRecord)> =
+                live.into_iter().map(|tracked| (tracked.record.id, tracked.record.clone())).collect();
+            if targets.is_empty() {
+                return;
+            }
+            inner.tokens_busy = true;
+            targets
+        };
+        let hub = Arc::clone(self);
+        let spawned = thread::Builder::new().name("orkai-pwa-tokens".into()).spawn(move || {
+            let (claude, codex) = {
+                let scanners = lock(&hub.scanners);
+                (scanners.claude_home.clone(), scanners.codex_home.clone())
+            };
+            let mut read: Vec<(AgentId, Tokens)> = Vec::new();
+            for (id, record) in targets {
+                let Some(session) = record.conversation_id.as_deref() else { continue };
+                let known = record.tokens.file.as_deref().map(PathBuf::from).filter(|path| path.is_file());
+                let Some(path) = known.or_else(|| {
+                    tokens::locate(
+                        record.kind,
+                        &record.cwd,
+                        session,
+                        record.created_at_ms,
+                        claude.as_deref(),
+                        codex.as_deref(),
+                    )
+                }) else {
+                    continue;
+                };
+                let mut next = record.tokens.clone();
+                if next.advance(record.kind, &path, now_ms()) {
+                    read.push((id, next));
+                }
+            }
+            let mut saved: Vec<(AgentId, Tokens)> = Vec::new();
+            for (id, next) in read {
+                let stored = hub.store.load_agent(id).and_then(|mut record| {
+                    record.tokens = next.clone();
+                    hub.store.save_agent(&record)
+                });
+                if stored.is_ok() {
+                    saved.push((id, next));
+                }
+            }
+            let mut inner = hub.inner();
+            let changed = !saved.is_empty();
+            for (id, next) in saved {
+                if let Some(tracked) = inner.agents.get_mut(&id) {
+                    tracked.record.tokens = next;
+                }
+            }
+            inner.tokens_busy = false;
+            inner.due |= changed;
+            drop(inner);
+            hub.wake.notify_all();
+        });
+        if spawned.is_err() {
+            self.inner().tokens_busy = false;
+        }
+    }
+
     fn refresh_usage(self: &Arc<Self>) {
         {
             let mut inner = self.inner();
@@ -1643,6 +1764,28 @@ fn stamped(overview: Overview) -> BridgeMsg {
 
 pub fn encode(message: &BridgeMsg) -> Vec<u8> {
     serde_json::to_vec(message).unwrap_or_default()
+}
+
+fn plan_shares(inner: &Inner, now: u64) -> BTreeMap<AgentId, u8> {
+    let mut shares = BTreeMap::new();
+    for entry in inner.usage.iter().flatten() {
+        let Some(window) = entry.windows.iter().find(|window| window.label == USAGE_SESSION_LABEL) else { continue };
+        let Some(resets_at) = window.resets_at.filter(|at| *at > now) else { continue };
+        let from = resets_at.saturating_sub(tokens::SESSION_WINDOW_MS);
+        let spent: Vec<(AgentId, u64)> = inner
+            .agents
+            .values()
+            .filter(|tracked| tracked.record.kind == entry.kind)
+            .map(|tracked| (tracked.record.id, tracked.record.tokens.fresh_since(from)))
+            .collect();
+        let observed = spent.iter().fold(0u64, |sum, (_, own)| sum.saturating_add(*own));
+        for (id, own) in spent {
+            if let Some(share) = tokens::plan_share(window.used, own, observed) {
+                shares.insert(id, share);
+            }
+        }
+    }
+    shares
 }
 
 pub fn usage_entry(kind: AgentKind, usage: &Usage) -> Option<UsageEntry> {
@@ -1754,6 +1897,7 @@ mod tests {
             continued_from: None,
             continued_in: None,
             pr: None,
+            tokens: Default::default(),
         };
         let status = StatusReport {
             state: AgentState::Working,
@@ -4667,6 +4811,130 @@ mod tests {
         while hub.inner().checks_busy && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn hub_reading_tokens(name: &str, fresh: bool) -> (Arc<Hub>, std::path::PathBuf, std::path::PathBuf) {
+        let (hub, dir) = hub_with_pr(name, &Gh::saying(FAILING), &[1]);
+        let id = hub.agent_views()[0].id;
+        let mut record = hub.store().load_agent(id).unwrap();
+        record.conversation_id = Some("abc-1".into());
+        if fresh {
+            record.created_at_ms = now_ms();
+        }
+        hub.store().save_agent(&record).unwrap();
+        let project = dir.join("claude").join("projects").join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        lock(&hub.scanners).claude_home = Some(dir.join("claude"));
+        hub.rescan();
+        (hub, dir, project.join("abc-1.jsonl"))
+    }
+
+    fn tokens_read(hub: &Arc<Hub>) {
+        hub.inner().tokens_at = None;
+        hub.refresh_tokens();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hub.inner().tokens_busy && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn assistant_line(id: &str, stamp: &str, input: u64, output: u64) -> String {
+        format!(
+            r#"{{"type":"assistant","timestamp":"{stamp}","message":{{"id":"{id}","model":"claude-opus","usage":{{"input_tokens":{input},"output_tokens":{output},"cache_read_input_tokens":50,"cache_creation_input_tokens":0}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn the_tokens_of_a_live_claude_agent_are_read_from_its_log_saved_and_shown() {
+        let (hub, dir, log) = hub_reading_tokens("tokens", true);
+        assert_eq!(hub.agent_views()[0].tokens, None, "nothing to show before the log exists");
+        let iso = "2025-10-09T08:53:20Z";
+        std::fs::write(
+            &log,
+            format!(
+                "{}
+",
+                assistant_line("m1", iso, 10, 5)
+            ),
+        )
+        .unwrap();
+        tokens_read(&hub);
+        let shown = hub.agent_views()[0].tokens.clone().expect("tokens are shown");
+        assert_eq!((shown.total.input, shown.total.output, shown.total.cache_read), (10, 5, 50));
+        assert_eq!(shown.models[0].model, "claude-opus");
+        assert_eq!(shown.plan_share, None, "no plan window known yet");
+        let id = hub.agent_views()[0].id;
+        assert_eq!(hub.store().load_agent(id).unwrap().tokens.total.input, 10, "kept for the next start");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .and_then(|mut file| {
+                std::io::Write::write_all(
+                    &mut file,
+                    format!(
+                        "{}
+",
+                        assistant_line("m2", iso, 1, 1)
+                    )
+                    .as_bytes(),
+                )
+            })
+            .unwrap();
+        tokens_read(&hub);
+        assert_eq!(hub.agent_views()[0].tokens.as_ref().unwrap().total.input, 11, "only the new lines were added");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_session_window_share_goes_to_the_agent_by_what_was_observed() {
+        let (hub, dir, log) = hub_reading_tokens("share", true);
+        let now = crate::util::now_ms();
+        std::fs::write(
+            &log,
+            format!(
+                "{}
+",
+                assistant_line("m1", "", 30, 10)
+            ),
+        )
+        .unwrap();
+        tokens_read(&hub);
+        {
+            let mut inner = hub.inner();
+            inner.usage = Some(vec![UsageEntry {
+                kind: AgentKind::Claude,
+                windows: vec![UsageWindow {
+                    label: USAGE_SESSION_LABEL.into(),
+                    used: 20.0,
+                    resets_at: Some(now + 3_600_000),
+                }],
+                credits: None,
+                problem: None,
+            }]);
+        }
+        let share = hub.overview(&hub.inner()).agents[0].tokens.as_ref().unwrap().plan_share;
+        assert_eq!(share, Some(20), "the only agent observed carries the whole window");
+        let breakdown = hub.consumption();
+        assert_eq!((breakdown.today > 0, breakdown.agents.len(), breakdown.projects.len()), (true, 1, 1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_long_lost_agent_is_not_read_again() {
+        let (hub, dir, log) = hub_reading_tokens("unread", false);
+        std::fs::write(
+            &log,
+            format!(
+                "{}
+",
+                assistant_line("m1", "", 1, 1)
+            ),
+        )
+        .unwrap();
+        tokens_read(&hub);
+        assert_eq!(hub.agent_views()[0].tokens, None);
+        assert!(!hub.inner().tokens_busy);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

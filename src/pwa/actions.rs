@@ -150,6 +150,9 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
             None => notice(reply, Tone::Error, "that routine no longer exists"),
         },
         PhoneMsg::RunRoutine { id } => reported(hub.run_routine_now(id), reply),
+        PhoneMsg::Consumption => {
+            let _ = reply.send(Event::Reply(BridgeMsg::Consumption(hub.consumption())));
+        }
         PhoneMsg::Orchestrator => match hub.orchestrator() {
             Some(octo) => octo.show(hub, reply),
             None => {

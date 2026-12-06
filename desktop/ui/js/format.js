@@ -129,12 +129,13 @@ export function inOrder(list, order) {
   return [...list].sort((a, b) => rank(a) - rank(b));
 }
 
-export const SORTS = ['manual', 'waiting', 'activity', 'lines', 'name'];
+export const SORTS = ['manual', 'waiting', 'activity', 'lines', 'name', 'usage'];
 export const DEFAULT_SORT = 'manual';
 
 const waitingForYou = (agent) => agent.state === 'paused' && !agent.starting;
 const lastActivity = (agent) => agent.stateSince || agent.startedAt || 0;
 const linesChanged = (agent) => (agent.changes ? (agent.changes.insertions || 0) + (agent.changes.deletions || 0) : 0);
+const spentTokens = (agent) => (agent.tokens ? freshTokens(agent.tokens.total) : 0);
 const waitingSince = (agent) => agent.stateSince || Infinity;
 const newest = (a, b) => lastActivity(b) - lastActivity(a);
 
@@ -148,7 +149,28 @@ const COMPARATORS = {
   activity: newest,
   lines: (a, b) => linesChanged(b) - linesChanged(a),
   name: (a, b) => String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base', numeric: true }),
+  usage: (a, b) => spentTokens(b) - spentTokens(a),
 };
+
+export const freshTokens = (counts) => (counts.input || 0) + (counts.output || 0) + (counts.cacheWrite || 0);
+
+export function compactCount(value) {
+  let amount = Math.max(0, Number(value) || 0);
+  for (const suffix of ['', 'k', 'M', 'B']) {
+    if (amount < 999.5 || suffix === 'B') {
+      if (!suffix) return String(Math.round(amount));
+      return `${amount >= 10 ? Math.round(amount) : Math.round(amount * 10) / 10}${suffix}`;
+    }
+    amount /= 1000;
+  }
+  return String(amount);
+}
+
+export function cacheHitRate(counts) {
+  const read = counts.cacheRead || 0;
+  const all = (counts.input || 0) + read + (counts.cacheWrite || 0);
+  return read > 0 && all > 0 ? Math.round((100 * read) / all) : null;
+}
 
 export function sortAgents(list, sort) {
   const compare = COMPARATORS[sort];
