@@ -91,13 +91,16 @@ artefato `store-msix` da execução, fora da release do GitHub, porque um MSIX s
 Store. É esse arquivo que vai para a submissão no Partner Center.
 
 O Octo da Store não se atualiza sozinho: a pasta do pacote é somente leitura e a própria Store instala as versões
-novas. Ele mostra isso em Settings › Updates. O manifesto desliga a virtualização de escrita (`desktop6`, com a
-capacidade restrita `unvirtualizedResources`), então o Octo grava no `%LOCALAPPDATA%\Octo` e no registro de
-verdade, e o agents host e os holders, que rodam da cópia em `Octo\bin` fora do pacote e saem do job do Octo com
+novas. Ele mostra isso em Settings › Updates. O manifesto exclui da virtualização de escrita só o que o Octo
+compartilha (`virtualization:ExcludedDirectory` para `%LOCALAPPDATA%\Octo` e `%LOCALAPPDATA%\orkai`, a pasta
+antiga que a migração renomeia ou liga, e `virtualization:ExcludedKey` para
+`HKCU\Software\Classes\AppUserModelId\dev.marujo.octo`, o registro do toast). A forma estreita exige a capacidade
+restrita `unvirtualizedResources` e o Windows 11 (build 22000, por isso o `MinVersion`); o resto do AppData e do
+registro continua virtualizado. O Octo grava no `%LOCALAPPDATA%\Octo` de verdade, e o agents host e os holders, que rodam da cópia em `Octo\bin` fora do pacote e saem do job do Octo com
 `CREATE_BREAKAWAY_FROM_JOB`, enxergam os mesmos arquivos e não têm a identidade do pacote. Por isso uma
 atualização da Store nunca para um agente. Na submissão, a Store pede uma justificativa para `runFullTrust` e
 `unvirtualizedResources`: o Octo abre agentes de linha de comando (Claude Code, Codex, npm…) que leem e gravam o
-AppData e o registro reais do usuário e continuam rodando depois que o Octo fecha.
+AppData do usuário e continuam rodando depois que o Octo fecha.
 
 `installer/msix/Assets` sai do mesmo desenho do ícone do app (`site/favicon.svg`): os tamanhos de 16, 24, 32, 48 e
 256 são idênticos aos do `desktop/icons/icon.ico`, e os logos de 150, 310 × 150 e 50 levam a janela de 144 ou 48

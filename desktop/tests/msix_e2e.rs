@@ -78,11 +78,19 @@ fn store_assets() -> Vec<String> {
 
 #[test]
 fn the_store_package_writes_to_the_real_app_data_so_agents_outside_it_share_the_octo_folder() {
-    assert!(
-        MANIFEST.contains("<desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>")
-    );
-    assert!(MANIFEST.contains("<desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>"));
+    assert!(!MANIFEST.contains("desktop6"), "the broad switch that disables all write virtualization is gone");
+    for folder in ["Octo", "orkai"] {
+        assert!(MANIFEST.contains(&format!(
+            r"<virtualization:ExcludedDirectory>$(KnownFolder:LocalAppData)\{folder}</virtualization:ExcludedDirectory>"
+        )));
+    }
+    assert_eq!(MANIFEST.matches("<virtualization:ExcludedDirectory>").count(), 2);
+    assert!(MANIFEST.contains(
+        r"<virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\AppUserModelId\dev.marujo.octo</virtualization:ExcludedKey>"
+    ));
+    assert_eq!(MANIFEST.matches("<virtualization:ExcludedKey>").count(), 1);
     assert!(MANIFEST.contains(r#"<rescap:Capability Name="unvirtualizedResources" />"#));
+    assert!(MANIFEST.contains(r#"MinVersion="10.0.22000.0""#));
     assert!(MANIFEST.contains(r#"<rescap:Capability Name="runFullTrust" />"#));
     assert!(MANIFEST.contains(&format!(r#"Executable="{APP_EXE}" EntryPoint="Windows.FullTrustApplication""#)));
 }
