@@ -12,7 +12,7 @@ use crate::mute;
 use crate::orchestrator::relay;
 use crate::paths::{Home, create_private_dir};
 use crate::queue::Queue;
-use crate::tokens::Tokens;
+use crate::tokens::{State as TokenState, Tokens};
 use crate::trash;
 use crate::util::{lock, now_ms};
 
@@ -253,6 +253,18 @@ impl Store {
     pub fn clear_runtime_markers(&self, id: AgentId) -> io::Result<()> {
         fsutil::remove_file_if_exists(&self.home.runtime_file(id))?;
         fsutil::remove_file_if_exists(&self.home.exit_file(id))
+    }
+
+    pub fn read_token_state(&self, id: AgentId) -> io::Result<Option<TokenState>> {
+        fsutil::read_json_opt(&self.home.token_state_file(id))
+    }
+
+    pub fn has_token_state(&self, id: AgentId) -> bool {
+        self.home.token_state_file(id).is_file()
+    }
+
+    pub fn write_token_state(&self, id: AgentId, state: &TokenState) -> io::Result<()> {
+        fsutil::write_json_atomic(&self.home.token_state_file(id), state)
     }
 
     pub fn read_queue(&self, id: AgentId) -> io::Result<Queue> {

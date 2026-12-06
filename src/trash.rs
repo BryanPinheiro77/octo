@@ -1043,6 +1043,28 @@ mod tests {
     }
 
     #[test]
+    fn a_trash_entry_does_not_carry_the_message_ids_and_the_sidecar_travels_with_the_agent() {
+        let fx = fixture("token-ids");
+        let record = agent(&fx, "default", "alpha");
+        let ids: Vec<String> = (0..256).map(|n| format!("msg_marker_{n}")).collect();
+        let carry: Vec<String> = ids.iter().map(|id| format!(r#"{{"id":"{id}","seen":{{"input":1}}}}"#)).collect();
+        let mut json: serde_json::Value = serde_json::to_value(&record).unwrap();
+        json["tokens"] = serde_json::from_str(&format!(
+            r#"{{"total":{{"input":5}},"carry":{{"recent":[{}]}},"anchor":{{"len":3,"hash":9}}}}"#,
+            carry.join(",")
+        ))
+        .unwrap();
+        fs::write(fx.store.home().agent_file(record.id), json.to_string()).unwrap();
+        fx.store.write_token_state(record.id, &Default::default()).unwrap();
+        let put = put(&fx.store, None, &[(record.id, None)], 10).unwrap();
+        let text = fs::read_to_string(path(fx.store.home())).unwrap();
+        assert!(!text.contains("msg_marker_"), "the ids stay out of trash.json");
+        assert!(!text.contains("anchor"));
+        assert!(text.replace([' ', '\n'], "").contains(r#""input":5"#), "the totals are kept");
+        assert!(fx.store.home().trashed_dir(put.item).join("tokens.state").is_file());
+    }
+
+    #[test]
     fn a_trash_file_from_another_version_still_loads_and_an_empty_trash_leaves_no_file() {
         let fx = fixture("file");
         assert_eq!(load(fx.store.home()), Trash::default());

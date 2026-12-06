@@ -102,6 +102,10 @@ impl Home {
         self.agent_dir(id).join("queue.json")
     }
 
+    pub fn token_state_file(&self, id: AgentId) -> PathBuf {
+        self.agent_dir(id).join("tokens.state")
+    }
+
     pub fn queue_lock(&self, id: AgentId) -> PathBuf {
         self.agent_dir(id).join("queue.lock")
     }

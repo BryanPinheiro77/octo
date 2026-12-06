@@ -1820,7 +1820,7 @@ impl Hub {
                 let scanners = lock(&hub.scanners);
                 (scanners.claude_home.clone(), scanners.codex_home.clone())
             };
-            let mut read: Vec<(AgentId, Tokens)> = Vec::new();
+            let mut read: Vec<(AgentId, Tokens, bool)> = Vec::new();
             for (id, record) in targets {
                 let Some(session) = record.conversation_id.as_deref() else { continue };
                 let known = tokens::known_file(&record.tokens, session);
@@ -1837,15 +1837,25 @@ impl Hub {
                     continue;
                 };
                 let mut next = record.tokens.clone();
+                if !next.has_state()
+                    && let Ok(Some(state)) = hub.store.read_token_state(id)
+                {
+                    next.restore(state);
+                }
+                let before = next.state();
                 if next.advance(record.kind, &path, now_ms()) {
-                    read.push((id, next));
+                    let changed = next.state() != before || !hub.store.has_token_state(id);
+                    read.push((id, next, changed));
                 }
             }
             let mut saved: Vec<(AgentId, Tokens)> = Vec::new();
-            for (id, next) in read {
-                let stored = hub.store.load_agent(id).and_then(|mut record| {
-                    record.tokens = next.clone();
-                    hub.store.save_agent(&record)
+            for (id, next, state_changed) in read {
+                let state_stored = if state_changed { hub.store.write_token_state(id, &next.state()) } else { Ok(()) };
+                let stored = state_stored.and_then(|()| {
+                    hub.store.load_agent(id).and_then(|mut record| {
+                        record.tokens = next.clone();
+                        hub.store.save_agent(&record)
+                    })
                 });
                 if stored.is_ok() {
                     saved.push((id, next));
@@ -5069,6 +5079,28 @@ mod tests {
             .unwrap();
         tokens_read(&hub);
         assert_eq!(hub.agent_views()[0].tokens.as_ref().unwrap().total.input, 11, "only the new lines were added");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_message_ids_live_in_a_sidecar_and_the_dedupe_survives_a_restart() {
+        let (hub, dir, log) = hub_reading_tokens("tokens-sidecar", true);
+        let iso = "2025-10-09T08:53:20Z";
+        std::fs::write(&log, format!("{}\n", assistant_line("m1", iso, 10, 5))).unwrap();
+        tokens_read(&hub);
+        let id = hub.agent_views()[0].id;
+        let agent_json = std::fs::read_to_string(hub.store().home().agent_file(id)).unwrap();
+        assert!(!agent_json.contains("m1") && !agent_json.contains("anchor"), "{agent_json}");
+        assert!(hub.store().home().token_state_file(id).is_file());
+        let mut restarted = hub.store().load_agent(id).unwrap();
+        assert!(!restarted.tokens.has_state());
+        restarted.tokens.restore(hub.store().read_token_state(id).unwrap().unwrap());
+        assert!(restarted.tokens.has_state());
+        let mut next = restarted.tokens.clone();
+        let mut grown = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        std::io::Write::write_all(&mut grown, format!("{}\n", assistant_line("m1", iso, 10, 9)).as_bytes()).unwrap();
+        assert!(next.advance(AgentKind::Claude, &log, now_ms()));
+        assert_eq!(next.total.output, 9, "the same message is counted once, only its growth is added");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

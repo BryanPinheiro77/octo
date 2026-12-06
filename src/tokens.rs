@@ -113,13 +113,22 @@ fn same_head(file: &mut File, len: u64, anchor: Anchor) -> bool {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
+pub struct State {
+    carry: Carry,
+    anchor: Anchor,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct Tokens {
     pub file: Option<String>,
     pub offset: u64,
     pub total: Counts,
     pub models: BTreeMap<String, Counts>,
     pub buckets: BTreeMap<u64, u64>,
+    #[serde(skip_serializing)]
     carry: Carry,
+    #[serde(skip_serializing)]
     anchor: Anchor,
 }
 
@@ -177,6 +186,19 @@ fn number(value: &Value, key: &str) -> u64 {
 impl Tokens {
     pub fn is_empty(&self) -> bool {
         self.total.is_zero()
+    }
+
+    pub fn state(&self) -> State {
+        State { carry: self.carry.clone(), anchor: self.anchor }
+    }
+
+    pub fn restore(&mut self, state: State) {
+        self.carry = state.carry;
+        self.anchor = state.anchor;
+    }
+
+    pub fn has_state(&self) -> bool {
+        self.anchor.len > 0
     }
 
     pub fn fresh_since(&self, from_ms: u64) -> u64 {
@@ -600,11 +622,52 @@ mod tests {
         let mut tokens = Tokens::default();
         tokens.advance(AgentKind::Claude, &path, NOON);
         let mut back: Tokens = serde_json::from_str(&serde_json::to_string(&tokens).unwrap()).unwrap();
+        assert_eq!((back.total, back.offset, &back.buckets), (tokens.total, tokens.offset, &tokens.buckets));
+        assert!(!back.has_state(), "the record alone does not carry the dedupe memory");
+        let sidecar = dir.join("tokens.state");
+        crate::fsutil::write_json_atomic(&sidecar, &tokens.state()).unwrap();
+        back.restore(crate::fsutil::read_json(&sidecar).unwrap());
         assert_eq!(back, tokens);
         append(&path, &format!("{}\n", claude("a", "m", "2025-10-09T08:53:21Z", 7, 4, 1, 2)));
         back.advance(AgentKind::Claude, &path, NOON);
         assert_eq!(back.total.output, 4, "the dedupe memory came back with it");
         assert_eq!(serde_json::from_str::<Tokens>("{}").unwrap(), Tokens::default());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_old_record_with_the_ids_inside_loads_and_writes_them_no_more() {
+        let dir = scratch("migrate");
+        let path = dir.join("s.jsonl");
+        fs::write(&path, format!("{}\n", claude("a", "m", "2025-10-09T08:53:20Z", 7, 3, 1, 2))).unwrap();
+        let mut tokens = Tokens::default();
+        tokens.advance(AgentKind::Claude, &path, NOON);
+        let mut old = serde_json::to_value(&tokens).unwrap();
+        old["carry"] = serde_json::to_value(&tokens.carry).unwrap();
+        old["anchor"] = serde_json::to_value(tokens.anchor).unwrap();
+        let mut loaded: Tokens = serde_json::from_value(old).unwrap();
+        assert_eq!(loaded, tokens, "the ids of an old record are still read");
+        append(&path, &format!("{}\n", claude("a", "m", "2025-10-09T08:53:21Z", 7, 4, 1, 2)));
+        loaded.advance(AgentKind::Claude, &path, NOON);
+        assert_eq!(loaded.total.output, 4);
+        let written = serde_json::to_value(&loaded).unwrap();
+        assert!(written.get("carry").is_none() && written.get("anchor").is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_record_stays_small_after_hundreds_of_messages() {
+        let dir = scratch("small");
+        let path = dir.join("s.jsonl");
+        let lines: Vec<String> =
+            (0..300).map(|n| claude(&format!("msg_{n:024}"), "m", "2025-10-09T08:53:20Z", 1, 1, 0, 0)).collect();
+        fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let mut tokens = Tokens::default();
+        tokens.advance(AgentKind::Claude, &path, NOON);
+        assert_eq!(tokens.carry.recent.len(), RECENT_MESSAGES);
+        let record = serde_json::to_string(&tokens).unwrap();
+        assert!(record.len() < 1_000, "{} bytes", record.len());
+        assert!(serde_json::to_string(&tokens.state()).unwrap().len() > record.len());
         fs::remove_dir_all(dir).unwrap();
     }
 
