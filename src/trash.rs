@@ -27,10 +27,13 @@ pub type Stamp = Option<(SystemTime, u64)>;
 pub const KEEP_DAYS: u64 = 7;
 pub const KEEP_MS: u64 = KEEP_DAYS * DAY_MS;
 pub const MAX_ENTRIES: usize = 200;
+pub const HARD_MAX_ENTRIES: usize = 400;
+const MAX_EVICT_CHECKS: usize = 32;
 pub const CLAIM_MS: u64 = 10 * 60_000;
 pub const MAX_PURGES_PER_TICK: usize = 20;
 const UNKNOWN: &str = "that item is no longer in the trash";
 const BEING_DELETED: &str = "that item is being deleted";
+const FULL: &str = "the trash is full of agents with work to review, delete something from it first";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -154,21 +157,31 @@ impl Trash {
         self.groups.retain(|group| entries.iter().any(|entry| entry.group == Some(group.id)));
     }
 
-    pub fn evict(&mut self, now: u64) -> Vec<Entry> {
+    pub fn open_count(&self, now: u64) -> usize {
+        self.entries.iter().filter(|entry| entry.open(now)).count()
+    }
+
+    pub fn open_records(&self, now: u64) -> Vec<AgentRecord> {
+        self.entries.iter().filter(|entry| entry.open(now)).map(|entry| entry.record.clone()).collect()
+    }
+
+    pub fn evict(&mut self, now: u64, mut disposable: impl FnMut(&Entry) -> bool) -> Vec<Entry> {
+        let excess = self.open_count(now).saturating_sub(MAX_ENTRIES);
+        if excess == 0 {
+            return Vec::new();
+        }
+        let mut oldest: Vec<usize> = (0..self.entries.len()).filter(|index| self.entries[*index].open(now)).collect();
+        oldest.sort_by_key(|index| (self.entries[*index].trashed_at_ms, self.entries[*index].id));
         let mut evicted = Vec::new();
-        let mut open = self.entries.iter().filter(|entry| entry.open(now)).count();
-        while open > MAX_ENTRIES {
-            let Some(oldest) = self
-                .entries
-                .iter_mut()
-                .filter(|entry| entry.open(now))
-                .min_by_key(|entry| (entry.trashed_at_ms, entry.id))
-            else {
+        for index in oldest.into_iter().take(MAX_EVICT_CHECKS) {
+            if evicted.len() == excess {
                 break;
-            };
-            oldest.claimed_until_ms = now + CLAIM_MS;
-            evicted.push(oldest.clone());
-            open -= 1;
+            }
+            if !disposable(&self.entries[index]) {
+                continue;
+            }
+            self.entries[index].claimed_until_ms = now + CLAIM_MS;
+            evicted.push(self.entries[index].clone());
         }
         evicted
     }
@@ -300,7 +313,12 @@ pub struct Put {
     pub item: u64,
     pub moved: usize,
     pub evicted: Vec<Entry>,
+    pub over_cap: usize,
     pub problem: Option<String>,
+}
+
+fn has_nothing_to_review(entry: &Entry) -> bool {
+    entry.record.worktree.as_ref().is_none_or(|tree| worktree::nothing_to_review(tree).unwrap_or(false))
 }
 
 pub fn put(
@@ -311,9 +329,12 @@ pub fn put(
 ) -> Result<Put, String> {
     let home = store.home();
     let (_, put) = edit(home, |trash| {
+        if trash.open_count(now) + agents.len() > HARD_MAX_ENTRIES {
+            return Err(FULL.to_string());
+        }
         create_private_dir(&home.trash_dir()).map_err(|err| err.to_string())?;
         let group = session.map(|session| trash.add_group(session, now));
-        let mut put = Put { item: group.unwrap_or(0), moved: 0, evicted: Vec::new(), problem: None };
+        let mut put = Put { item: group.unwrap_or(0), moved: 0, evicted: Vec::new(), over_cap: 0, problem: None };
         for (id, changed) in agents {
             let record = match store.load_agent(*id) {
                 Ok(record) => record,
@@ -323,18 +344,18 @@ pub fn put(
                 }
             };
             let entry = trash.add(record, group, *changed, now);
-            if let Err(err) = fsutil::move_path(&home.agent_dir(*id), &home.trashed_dir(entry)) {
+            if let Err(err) = fsutil::move_dir(&home.agent_dir(*id), &home.trashed_dir(entry)) {
                 trash.forget(entry);
                 put.problem = Some(format!("could not move agent #{id} to the trash: {err}"));
                 break;
             }
-            let _ = mute::forget_agent(home, *id);
             if put.item == 0 {
                 put.item = entry;
             }
             put.moved += 1;
         }
-        put.evicted = trash.evict(now);
+        put.evicted = trash.evict(now, has_nothing_to_review);
+        put.over_cap = trash.open_count(now).saturating_sub(MAX_ENTRIES);
         Ok(put)
     })?;
     match put.problem {
@@ -384,6 +405,7 @@ fn restore_one(store: &Store, entry: &Entry, session: &str, taken: &mut HashSet<
         }
     }
     let (from, target) = (home.trashed_dir(entry.id), home.agent_dir(id));
+    let old = entry.record.id;
     let undo = |reason: io::Error| {
         let _ = move_contents(&target, &from);
         let _ = fs::remove_dir(&target);
@@ -396,6 +418,9 @@ fn restore_one(store: &Store, entry: &Entry, session: &str, taken: &mut HashSet<
     record.session = session.to_string();
     record.name = name.clone();
     store.save_agent(&record).map_err(&undo)?;
+    if id != old {
+        let _ = mute::move_agent_rules(home, old, id);
+    }
     let _ = fsutil::remove_dir_all_retry(&from);
     taken.insert(name.clone());
     Ok(Restored { id, name, session: session.to_string() })
@@ -479,6 +504,10 @@ pub fn claim_all(home: &Home, now: u64) -> Result<Vec<Entry>, String> {
     edit(home, |trash| Ok(trash.claim_all(now))).map(|(_, claimed)| claimed)
 }
 
+pub fn open_records(home: &Home, now: u64) -> Vec<AgentRecord> {
+    load(home).open_records(now)
+}
+
 pub fn purge(store: &Store, claimed: &[Entry], now: u64) -> Vec<String> {
     let home = store.home();
     let ids: Vec<u64> = claimed.iter().map(|entry| entry.id).collect();
@@ -491,6 +520,7 @@ pub fn purge(store: &Store, claimed: &[Entry], now: u64) -> Vec<String> {
             .map(|entry| entry.record),
     );
     let mut done = Vec::new();
+    let mut gone = Vec::new();
     let mut problems = Vec::new();
     for entry in claimed {
         if let Some(tree) = entry.record.worktree.as_ref().filter(|tree| worktree::used_by(&others, tree).is_none()) {
@@ -503,9 +533,15 @@ pub fn purge(store: &Store, claimed: &[Entry], now: u64) -> Vec<String> {
             }
         }
         match fsutil::remove_dir_all_retry(&home.trashed_dir(entry.id)) {
-            Ok(()) => done.push(entry.id),
+            Ok(()) => {
+                gone.push(entry.record.id);
+                done.push(entry.id);
+            }
             Err(err) => problems.push(format!("could not delete {} from the trash: {err}", entry.record.name)),
         }
+    }
+    if !gone.is_empty() {
+        let _ = mute::forget_agents(home, &gone);
     }
     if !done.is_empty()
         && let Err(problem) = edit(home, |trash| {
@@ -812,11 +848,101 @@ mod tests {
         for id in 1..=(MAX_ENTRIES as AgentId + 3) {
             trash.add(synthetic(id), None, None, u64::from(id));
         }
-        let evicted = trash.evict(1_000);
+        let evicted = trash.evict(1_000, |_| true);
         let ids: Vec<AgentId> = evicted.iter().map(|entry| entry.record.id).collect();
         assert_eq!(ids, [1, 2, 3], "the oldest go first");
         assert_eq!(trash.count(1_000), MAX_ENTRIES);
-        assert!(trash.evict(1_000).is_empty(), "nothing more to evict");
+        assert!(trash.evict(1_000, |_| true).is_empty(), "nothing more to evict");
+    }
+
+    #[test]
+    fn eviction_skips_what_still_has_work_to_review() {
+        let mut trash = Trash::default();
+        for id in 1..=(MAX_ENTRIES as AgentId + 3) {
+            trash.add(synthetic(id), None, None, u64::from(id));
+        }
+        let evicted = trash.evict(1_000, |entry| entry.record.id % 2 == 0);
+        let ids: Vec<AgentId> = evicted.iter().map(|entry| entry.record.id).collect();
+        assert_eq!(ids, [2, 4, 6], "the oldest that are safe to delete");
+        let mut trash = Trash::default();
+        for id in 1..=(MAX_ENTRIES as AgentId + 3) {
+            trash.add(synthetic(id), None, None, u64::from(id));
+        }
+        assert!(trash.evict(1_000, |_| false).is_empty(), "nothing is purged when all of it has work");
+        assert_eq!(trash.count(1_000), MAX_ENTRIES + 3, "the trash grows past the cap instead");
+    }
+
+    #[test]
+    fn a_full_trash_of_unmerged_work_grows_without_purging_and_says_so() {
+        let fx = fixture("keep-work");
+        let repo = repo(&fx);
+        let record = agent_with_worktree(&fx, &repo, "work");
+        let mut trash = Trash::default();
+        for id in 1..=MAX_ENTRIES as AgentId {
+            let mut clone = synthetic(id + 1_000);
+            clone.worktree = record.worktree.clone();
+            trash.add(clone, None, None, 1);
+        }
+        save(fx.store.home(), &trash).unwrap();
+        let late = agent(&fx, "default", "late");
+        let put = put(&fx.store, None, &[(late.id, None)], 5).unwrap();
+        assert!(put.evicted.is_empty(), "work that was never merged is not purged to make room");
+        assert_eq!(put.over_cap, 1);
+        assert_eq!(load(fx.store.home()).count(5), MAX_ENTRIES + 1);
+        assert!(record.worktree.unwrap().path.join("work.txt").exists());
+    }
+
+    #[test]
+    fn the_trash_refuses_new_items_past_the_hard_limit_and_keeps_the_agent() {
+        let fx = fixture("hard");
+        let mut trash = Trash::default();
+        for id in 1..=HARD_MAX_ENTRIES as AgentId {
+            trash.add(synthetic(id + 1_000), None, None, 1);
+        }
+        save(fx.store.home(), &trash).unwrap();
+        let late = agent(&fx, "default", "late");
+        assert_eq!(put(&fx.store, None, &[(late.id, None)], 5).unwrap_err(), FULL);
+        assert_eq!(fx.store.load_agent(late.id).unwrap().name, "late", "the agent stays where it was");
+        assert_eq!(load(fx.store.home()).entries().len(), HARD_MAX_ENTRIES);
+    }
+
+    #[test]
+    fn mute_rules_survive_the_trash_and_a_restore_but_not_a_purge() {
+        let fx = fixture("mutes");
+        let record = agent(&fx, "default", "alpha");
+        mute::edit(fx.store.home(), |mutes| mutes.set(mute::Target::Agent(record.id), None, now_ms())).unwrap();
+        let put = put(&fx.store, None, &[(record.id, None)], 10).unwrap();
+        assert!(
+            mute::load(fx.store.home()).rules().iter().any(|rule| rule.target == mute::Target::Agent(record.id)),
+            "trashing keeps the rule so an undo brings it back"
+        );
+        restore(&fx.store, put.item, "default", 20).unwrap();
+        assert_eq!(mute::load(fx.store.home()).rules().len(), 1);
+
+        let put = put_again(&fx, record.id);
+        let claimed = claim_item(fx.store.home(), put, 30).unwrap();
+        assert!(purge(&fx.store, &claimed, 30).is_empty());
+        assert!(mute::load(fx.store.home()).rules().is_empty(), "deleting for good forgets it");
+    }
+
+    fn put_again(fx: &Fixture, id: AgentId) -> u64 {
+        put(&fx.store, None, &[(id, None)], 25).unwrap().item
+    }
+
+    #[test]
+    fn a_restore_that_changes_the_number_takes_the_mute_rules_along() {
+        let fx = fixture("mutes-moved");
+        let record = agent(&fx, "default", "alpha");
+        mute::edit(fx.store.home(), |mutes| mutes.set(mute::Target::Agent(record.id), None, now_ms())).unwrap();
+        let put = put(&fx.store, None, &[(record.id, None)], 10).unwrap();
+        fs::create_dir(fx.store.home().agent_dir(record.id)).unwrap();
+        let back = restore(&fx.store, put.item, "default", 20).unwrap();
+        let new = back.agents[0].id;
+        assert_ne!(new, record.id);
+        let rules = mute::load(fx.store.home());
+        assert_eq!(rules.rules().len(), 1);
+        assert_eq!(rules.rules()[0].target, mute::Target::Agent(new));
+        fs::remove_dir(fx.store.home().agent_dir(record.id)).unwrap();
     }
 
     #[test]

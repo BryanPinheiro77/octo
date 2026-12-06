@@ -5920,6 +5920,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn trashed_follower(store: &Store, shared: &AgentRecord) -> AgentRecord {
+        let mut follower = store
+            .create_agent(crate::model::NewAgent {
+                session: "default".into(),
+                name: "follows".into(),
+                kind: AgentKind::Claude,
+                cwd: shared.cwd.clone(),
+                task: String::new(),
+            })
+            .unwrap();
+        follower.worktree = shared.worktree.clone();
+        store.save_agent(&follower).unwrap();
+        trash::put(store, None, &[(follower.id, None)], now_ms()).unwrap();
+        follower
+    }
+
+    #[test]
+    fn a_worktree_a_trashed_agent_still_uses_is_not_deleted_by_retention_or_erasing() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-trash-share-{}-{}", std::process::id(), now_ms()));
+        let (store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let shared = routine_agent_in_a_worktree(&store, &hub, &dir, 31);
+        let path = shared.worktree.clone().unwrap().path;
+        trashed_follower(&store, &shared);
+        crate::pwa::actions::retire_agents(&hub, &[shared.id]);
+        assert!(store.load_agent(shared.id).is_ok(), "retention leaves it, the trashed agent may come back");
+        let (quiet, _) = std::sync::mpsc::channel();
+        crate::pwa::actions::remove_stopped(&hub, shared.clone(), &quiet).unwrap();
+        assert!(store.load_agent(shared.id).is_err(), "the agent itself is erased");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(path.exists(), "but the worktree stays for the trashed agent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_session_never_trashes_an_agent_that_started_during_the_wait() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-trash-late-{}-{}", std::process::id(), now_ms()));
+        let (store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        store.create_session("work").unwrap();
+        let make = |name: &str| {
+            store
+                .create_agent(crate::model::NewAgent {
+                    session: "work".into(),
+                    name: name.into(),
+                    kind: AgentKind::Claude,
+                    cwd: dir.clone(),
+                    task: String::new(),
+                })
+                .unwrap()
+        };
+        let old = make("old");
+        hub.inner().agents.insert(
+            old.id,
+            tracked_agent(old.clone(), Link::Exited(ExitInfo { code: Some(0), error: None, at_ms: 1 }), None),
+        );
+        let late = make("late");
+        let (reply, _events) = std::sync::mpsc::channel();
+        crate::pwa::actions::trash_session(&hub, "work", &[old.id], &reply).unwrap();
+        assert!(store.load_agent(old.id).is_err(), "the agent that was stopped went to the trash");
+        assert_eq!(store.load_agent(late.id).unwrap().name, "late", "the newcomer is left alone");
+        assert!(store.load_sessions().unwrap().iter().any(|session| session.name == "work"), "so is its session");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn many_due_routines_start_two_per_check_and_not_all_at_once() {
         let dir = std::env::temp_dir().join(format!("orkai-hub-stagger-{}-{}", std::process::id(), now_ms()));

@@ -230,11 +230,14 @@ const RETIRE_STEP: Duration = Duration::from_millis(100);
 
 pub(crate) fn retire_agents(hub: &Hub, agents: &[AgentId]) {
     let (quiet, _) = mpsc::channel();
+    let trashed = trash::open_records(hub.store().home(), now_ms());
     for agent in agents {
         let Some(record) = hub.record(*agent) else { continue };
         let Some(worktree) = record.worktree.clone() else { continue };
-        let others = hub.store().list_agents().unwrap_or_default().into_iter().filter(|other| other.id != *agent);
-        if worktree::used_by(&others.collect::<Vec<_>>(), &worktree).is_some() {
+        let mut others: Vec<AgentRecord> =
+            hub.store().list_agents().unwrap_or_default().into_iter().filter(|other| other.id != *agent).collect();
+        others.extend(trashed.iter().cloned());
+        if worktree::used_by(&others, &worktree).is_some() {
             continue;
         }
         if !matches!(
@@ -272,6 +275,13 @@ fn trashed(hub: &Hub, put: trash::Put, name: String, agents: usize, reply: &Send
     if let Some(problem) = put.problem {
         notice(reply, Tone::Error, problem);
     }
+    if put.over_cap > 0 {
+        notice(
+            reply,
+            Tone::Warn,
+            format!("the trash holds {} items past its limit because they have work to review", put.over_cap),
+        );
+    }
     let _ = reply.send(Event::Reply(BridgeMsg::Trashed { item: put.item, name, agents }));
     Ok(())
 }
@@ -286,7 +296,9 @@ pub(crate) fn remove_stopped(hub: &Hub, record: AgentRecord, reply: &Sender<Even
     hub.store().remove_agent(record.id)?;
     hub.nudge();
     if let Some(worktree) = record.worktree {
-        if let Some(user) = worktree::used_by(&hub.store().list_agents().unwrap_or_default(), &worktree) {
+        let mut users = hub.store().list_agents().unwrap_or_default();
+        users.extend(trash::open_records(hub.store().home(), now_ms()));
+        if let Some(user) = worktree::used_by(&users, &worktree) {
             notice(reply, Tone::Info, format!("the worktree of {} was kept, #{user} still uses it", record.name));
             return Ok(());
         }
@@ -328,6 +340,7 @@ const SESSION_WAIT: Duration = Duration::from_secs(20);
 fn delete_session(hub: &Arc<Hub>, name: String, reply: &Sender<Event>) {
     let members: Vec<AgentRecord> =
         hub.store().list_agents().unwrap_or_default().into_iter().filter(|record| record.session == name).collect();
+    let snapshot: Vec<AgentId> = members.iter().map(|member| member.id).collect();
     if members.is_empty() {
         return match hub.store().delete_session(&name) {
             Ok(()) => {
@@ -349,28 +362,34 @@ fn delete_session(hub: &Arc<Hub>, name: String, reply: &Sender<Event>) {
             }
             thread::sleep(DISCARD_POLL);
         }
-        if let Err(err) = trash_session(&hub, &name, &reply) {
+        if let Err(err) = trash_session(&hub, &name, &snapshot, &reply) {
             notice(&reply, Tone::Error, format!("could not delete {name}: {err}"));
         }
     });
 }
 
-fn trash_session(hub: &Hub, name: &str, reply: &Sender<Event>) -> std::io::Result<()> {
+pub(crate) fn trash_session(hub: &Hub, name: &str, snapshot: &[AgentId], reply: &Sender<Event>) -> std::io::Result<()> {
     let store = hub.store();
     let session = store.load_sessions()?.into_iter().find(|session| session.name == name);
     let Some(session) = session else {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("session {name} not found")));
     };
-    let agents: Vec<(AgentId, Option<u32>)> = store
+    let (stopped, newcomers): (Vec<AgentRecord>, Vec<AgentRecord>) = store
         .list_agents()?
         .into_iter()
         .filter(|record| record.session == name)
-        .map(|record| (record.id, changed_files(hub, record.id)))
-        .collect();
+        .partition(|record| snapshot.contains(&record.id) && is_stopped(hub, record.id));
+    let agents: Vec<(AgentId, Option<u32>)> =
+        stopped.iter().map(|record| (record.id, changed_files(hub, record.id))).collect();
+    if agents.is_empty() {
+        return Err(std::io::Error::other(format!("stop the agents of {name} before deleting it")));
+    }
     let put = trash::put(store, Some(session), &agents, now_ms()).map_err(std::io::Error::other)?;
     let count = put.moved;
-    if put.problem.is_none() {
+    if put.problem.is_none() && newcomers.is_empty() {
         store.delete_session(name)?;
+    } else if put.problem.is_none() {
+        notice(reply, Tone::Warn, format!("session {name} was kept, agents are running in it"));
     }
     trashed(hub, put, name.to_string(), count, reply)
 }

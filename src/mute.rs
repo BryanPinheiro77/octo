@@ -186,6 +186,17 @@ impl Mutes {
         }
     }
 
+    pub fn move_agent_rules(&mut self, from: AgentId, to: AgentId) -> bool {
+        let moved = self.rules.iter().any(|rule| rule.target == Target::Agent(from));
+        if moved {
+            self.rules.retain(|rule| rule.target != Target::Agent(to));
+            for rule in self.rules.iter_mut().filter(|rule| rule.target == Target::Agent(from)) {
+                rule.target = Target::Agent(to);
+            }
+        }
+        moved
+    }
+
     pub fn forget(&mut self, agent: AgentId) -> bool {
         let before = self.rules.len();
         self.rules.retain(|rule| rule.target != Target::Agent(agent));
@@ -228,6 +239,24 @@ pub fn load(home: &Home) -> Mutes {
 pub fn forget_agent(home: &Home, agent: AgentId) -> Result<(), String> {
     edit(home, |mutes| {
         mutes.forget(agent);
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+pub fn forget_agents(home: &Home, agents: &[AgentId]) -> Result<(), String> {
+    edit(home, |mutes| {
+        for agent in agents {
+            mutes.forget(*agent);
+        }
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+pub fn move_agent_rules(home: &Home, from: AgentId, to: AgentId) -> Result<(), String> {
+    edit(home, |mutes| {
+        mutes.move_agent_rules(from, to);
         Ok(())
     })
     .map(|_| ())
