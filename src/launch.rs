@@ -643,6 +643,24 @@ pub fn without_model(args: Vec<String>, kind: AgentKind) -> Vec<String> {
     kept
 }
 
+pub fn takes_effort(kind: AgentKind) -> bool {
+    matches!(kind, AgentKind::Claude | AgentKind::Codex)
+}
+
+fn first_input(record: &AgentRecord) -> Option<String> {
+    let instructions = record.profile.as_ref().map_or("", |profile| profile.instructions.trim());
+    let task = record.task.trim();
+    match (instructions.is_empty(), task.is_empty()) {
+        (true, _) => non_empty(task),
+        (false, true) => Some(instructions.to_string()),
+        (false, false) => Some(format!(
+            "{instructions}
+
+{task}"
+        )),
+    }
+}
+
 fn with_effort(args: Vec<String>, kind: AgentKind, effort: &str) -> Vec<String> {
     let mut kept = Vec::with_capacity(args.len() + 2);
     let mut args = args.into_iter().peekable();
@@ -852,7 +870,7 @@ pub fn build_spec(
             } else {
                 args.extend(["--session-id".to_string(), session_id]);
             }
-            let input = if resume { None } else { non_empty(&record.task) };
+            let input = if resume { None } else { first_input(record) };
             (config.claude_command.clone(), args, input)
         }
         AgentKind::Codex => {
@@ -864,7 +882,7 @@ pub fn build_spec(
                     args.extend(config.codex_args.clone());
                     (config.codex_command.clone(), args, None)
                 }
-                None => (config.codex_command.clone(), config.codex_args.clone(), non_empty(&record.task)),
+                None => (config.codex_command.clone(), config.codex_args.clone(), first_input(record)),
             }
         }
         AgentKind::Grok | AgentKind::Qwen | AgentKind::Pi => {
@@ -872,7 +890,7 @@ pub fn build_spec(
             let resume = mode == LaunchMode::Resume && chosen_session_exists(record.kind, homes, &session_id);
             let (command, mut args) = agent_command(config, record.kind);
             args.extend(chosen_session_args(record.kind, &session_id, resume));
-            let input = if resume { None } else { non_empty(&record.task) };
+            let input = if resume { None } else { first_input(record) };
             (command, args, input)
         }
         AgentKind::Kilo | AgentKind::Opencode | AgentKind::Antigravity | AgentKind::Kimi | AgentKind::Cursor => {
@@ -884,13 +902,13 @@ pub fn build_spec(
                     args.extend(resume_args(record.kind, &id));
                     None
                 }
-                None => non_empty(&record.task),
+                None => first_input(record),
             };
             (command, args, input)
         }
         AgentKind::Terminal => {
             let (shell, args) = default_shell(config);
-            (shell, args, non_empty(&record.task))
+            (shell, args, first_input(record))
         }
     };
     if record.bypass
@@ -1308,6 +1326,7 @@ impl Launcher {
         record.remote_control = remote_control;
         record.model = choice.model;
         record.effort = choice.effort;
+        record.profile = choice.profile;
         self.launch_new(record, size, isolate)
     }
 
@@ -1351,11 +1370,15 @@ impl Launcher {
         bypass: bool,
         remote_control: bool,
         race: u64,
+        choice: ModelChoice,
     ) -> io::Result<AgentRecord> {
         let mut record = self.store.create_agent(draft)?;
         record.bypass = bypass;
         record.remote_control = remote_control;
         record.race = Some(race);
+        record.model = choice.model;
+        record.effort = choice.effort;
+        record.profile = choice.profile;
         self.launch_new(record, size, true)
     }
 
@@ -1520,6 +1543,7 @@ mod tests {
             continued_in: None,
             pr: None,
             tokens: Default::default(),
+            profile: None,
         }
     }
 
@@ -2533,6 +2557,57 @@ mod tests {
         assert!(!spec.args.contains(&"--dangerously-skip-permissions".to_string()), "{:?}", spec.args);
         assert_eq!(launch_model(&spec).as_deref(), Some("haiku"));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_instructions_of_a_profile_come_before_the_task_in_what_every_agent_is_given_first() {
+        let dir = temp_dir("profile-input");
+        let program = fake_program(&dir);
+        let config = every_agent(&program);
+        let profile = |instructions: &str| crate::model::ProfileUse {
+            id: 1,
+            name: "Reviewer".into(),
+            instructions: instructions.into(),
+        };
+        let both = "Only review.
+
+fix the login";
+        for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::Grok, AgentKind::Cursor, AgentKind::Pi] {
+            let mut r = record(kind, dir.clone(), "  fix the login ");
+            r.profile = Some(profile("  Only review.  "));
+            let fresh = spec_for(&config, &mut r, LaunchMode::Fresh, &Homes::default());
+            assert_eq!(fresh.initial_input.as_deref(), Some(both), "{kind:?}");
+        }
+        for kind in [AgentKind::Codex, AgentKind::Cursor] {
+            let mut r = record(kind, dir.clone(), "fix the login");
+            r.profile = Some(profile("Only review."));
+            r.conversation_id = Some("123e4567-e89b-42d3-a456-426614174000".into());
+            let resumed = spec_for(&config, &mut r, LaunchMode::Resume, &Homes::default());
+            assert_eq!(resumed.initial_input, None, "{kind:?}: a resumed agent is not briefed again");
+        }
+        let mut prompted = record(AgentKind::Opencode, dir.clone(), "fix the login");
+        prompted.profile = Some(profile("Only review."));
+        let fresh = spec_for(&config, &mut prompted, LaunchMode::Fresh, &Homes::default());
+        assert!(fresh.args.ends_with(&["--prompt".to_string(), both.to_string()]), "{:?}", fresh.args);
+        let mut quiet = record(AgentKind::Claude, dir.clone(), "");
+        quiet.profile = Some(profile("Only review."));
+        let fresh = spec_for(&config, &mut quiet, LaunchMode::Fresh, &Homes::default());
+        assert_eq!(fresh.initial_input.as_deref(), Some("Only review."), "instructions alone open the agent");
+        quiet.profile = Some(profile(""));
+        quiet.task = "task".into();
+        let fresh = spec_for(&config, &mut quiet, LaunchMode::Fresh, &Homes::default());
+        assert_eq!(fresh.initial_input.as_deref(), Some("task"), "a profile without instructions adds nothing");
+        quiet.profile = None;
+        quiet.task = String::new();
+        let fresh = spec_for(&config, &mut quiet, LaunchMode::Fresh, &Homes::default());
+        assert_eq!(fresh.initial_input, None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_agents_that_launch_with_an_effort_take_one() {
+        let takers: Vec<AgentKind> = AgentKind::ALL.into_iter().filter(|kind| takes_effort(*kind)).collect();
+        assert_eq!(takers, [AgentKind::Claude, AgentKind::Codex]);
     }
 
     #[test]

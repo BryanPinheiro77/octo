@@ -1485,7 +1485,7 @@ impl App {
         self.set_notice(Tone::Info, format!("starting {} {name}{place}{mode}…", kind.label()));
         let _ = thread::Builder::new().name("orkai-launch".into()).spawn(move || {
             let created = match race {
-                Some(race) => launcher.create_in_race(draft, size, bypass, false, race),
+                Some(race) => launcher.create_in_race(draft, size, bypass, false, race, ModelChoice::default()),
                 None => launcher.create(draft, size, isolate, bypass, false, ModelChoice::default()),
             };
             let result = created.map_err(|e| e.to_string());

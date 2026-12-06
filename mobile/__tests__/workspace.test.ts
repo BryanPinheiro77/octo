@@ -521,6 +521,32 @@ describe('launching an agent with files from the phone', () => {
     expect(effects.open).toHaveBeenCalledTimes(2);
   });
 
+  it('starts an agent with the profile chosen on this computer, only while it fits the agent and the agent is not a terminal', () => {
+    const reviewer = { id: 3, name: 'Reviewer', agent: 'claude' as const, model: 'claude-opus-5-5', effort: 'high', hasInstructions: true };
+    const tests = { id: 4, name: 'Tests', agent: 'codex' as const, model: null, effort: null, hasInstructions: false };
+    const withProfiles = (kinds: AgentView['kind'][]): BridgeMsg => ({ ...(state([], kinds) as Extract<BridgeMsg, { type: 'state' }>), profiles: [reviewer, tests] });
+    const claude = setup({ who: 'claude', worktree: false, bypass: false, profile: 3 });
+    claude.hear(withProfiles(['claude', 'codex', 'terminal']));
+    expect(claude.workspace.currentProfile()).toEqual(reviewer);
+    claude.workspace.submit('check the login');
+    expect(claude.sent[claude.sent.length - 1]).toEqual({ type: 'start', kind: 'claude', session: 'main', cwd: '/w', task: 'check the login', worktree: false, bypass: false, profile: 3 });
+    const other = setup({ who: 'codex', worktree: false, bypass: false, profile: 3 });
+    other.hear(withProfiles(['claude', 'codex', 'terminal']));
+    expect(other.workspace.currentProfile()).toBeNull();
+    other.workspace.submit('write the tests');
+    expect(other.sent[other.sent.length - 1]).not.toHaveProperty('profile');
+    const shell = setup({ who: 'terminal', worktree: false, bypass: false, profile: 3 });
+    shell.hear(withProfiles(['claude', 'codex', 'terminal']));
+    shell.workspace.submit('');
+    expect(shell.sent[shell.sent.length - 1]).not.toHaveProperty('profile');
+    const gone = setup({ who: 'claude', worktree: false, bypass: false, profile: 9 });
+    gone.hear(withProfiles(['claude']));
+    expect(gone.workspace.currentProfile()).toBeNull();
+    const old = setup({ who: 'claude', worktree: false, bypass: false, profile: 3 });
+    old.hear(state([], ['claude']));
+    expect(old.workspace.currentProfile()).toBeNull();
+  });
+
   it('starts with the files alone, but still asks for a task when there is neither', async () => {
     const { workspace, sent, hear, effects } = setup();
     hear(welcome('0.2.39'));

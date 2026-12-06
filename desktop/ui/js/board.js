@@ -12,6 +12,7 @@ import {
   COLUMNS,
   SPINNER,
   activity,
+  agentTip,
   alive,
   changeParts,
   column,
@@ -120,7 +121,7 @@ function card(agent, handlers) {
     : null;
   return h(
     'article',
-    { class: classes, tabindex: '0', dataset: { agent: String(agent.id) }, onclick: handlers.open ? () => handlers.open(agent) : null, oncontextmenu: (event) => openAgentMuteMenu(event, agent) },
+    { class: classes, tabindex: '0', title: agent.profile ? agentTip(agent) : null, dataset: { agent: String(agent.id) }, onclick: handlers.open ? () => handlers.open(agent) : null, oncontextmenu: (event) => openAgentMuteMenu(event, agent) },
     tools(agent),
     h(
       'div',

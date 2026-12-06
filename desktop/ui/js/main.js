@@ -32,9 +32,10 @@ import { initNotes } from './notes.js';
 import { initOcto, renderOcto, renderOctoNav, showActivity, showInstructions, tickOcto } from './octo.js';
 import { needsCount, orchestratorView, viewRequest } from './orchestrator.js';
 import { openPairing, watchPhone } from './pair.js';
-import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, showRoutines, watchInstalls } from './settings.js';
+import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, showProfiles, showRoutines, watchInstalls } from './settings.js';
 import { showConsumption } from './consumptionview.js';
 import { initSearchView, onSearchResults } from './searchview.js';
+import { onModelsHeard, onProfile } from './profilesview.js';
 import { onRoutine } from './routinesview.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
 import { findAgent, inSession, now, saveTabs, selectSession, setGridSize, setView, state, visible } from './state.js';
@@ -394,7 +395,10 @@ function onMessage(message) {
       }
       raiseAlerts(message.agents);
       render();
-      if (state.active === 'settings') showRoutines();
+      if (state.active === 'settings') {
+        showRoutines();
+        showProfiles();
+      }
       if (remoteView) remoteView.settle();
       reopenTerminal();
       if (agentAfterReload !== null) {
@@ -450,6 +454,7 @@ function onMessage(message) {
     case 'models':
       state.models[message.kind] = { list: message.models, at: Date.now() };
       renderComposer();
+      onModelsHeard(message.kind);
       if (state.active === OCTO_TAB) renderOcto();
       break;
     case 'skills':
@@ -468,6 +473,9 @@ function onMessage(message) {
     case 'routine':
       onRoutine(message);
       showRoutines(true);
+      break;
+    case 'profile':
+      onProfile(message);
       break;
     case 'consumption':
       showConsumption(message);

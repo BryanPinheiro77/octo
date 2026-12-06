@@ -25,11 +25,12 @@ use crate::orchestrator::relay::{self, Follower};
 use crate::orchestrator::runner::Jobs;
 use crate::orchestrator::{CliEngine, Engine, Orchestrator, OrchestratorView, Sight, Sighting};
 use crate::paths::Home;
+use crate::profiles::{self, Profile, Profiles};
 use crate::protocol::{ClientMsg, HolderMsg};
 use crate::pullrequest::{self, PrState, Problem, Runner, Status, System};
 use crate::pwa::protocol::{
-    AgentView, BridgeMsg, ChangeCount, HandoffView, Overview, PhoneMsg, PrView, RoutineAlertView, RoutineLink,
-    SessionView, SubagentView, UsageEntry, UsageWindow,
+    AgentView, BridgeMsg, ChangeCount, HandoffView, Overview, PhoneMsg, PrView, ProfileLink, RoutineAlertView,
+    RoutineLink, SessionView, SubagentView, UsageEntry, UsageWindow,
 };
 use crate::pwa::push;
 use crate::queue::{self, Queue};
@@ -183,6 +184,11 @@ impl Tracked {
             pr: self.pr_view(),
             routine: None,
             tokens: self.token_view(),
+            profile: self
+                .record
+                .profile
+                .as_ref()
+                .map(|profile| ProfileLink { id: profile.id, name: profile.name.clone() }),
         }
     }
 
@@ -275,6 +281,23 @@ impl RememberedViews {
 
     fn refresh(&mut self, home: &Home) {
         if views::stamp(home) != self.stamp {
+            *self = Self::read(home);
+        }
+    }
+}
+
+struct RememberedProfiles {
+    profiles: Profiles,
+    stamp: profiles::Stamp,
+}
+
+impl RememberedProfiles {
+    fn read(home: &Home) -> Self {
+        Self { stamp: profiles::stamp(home), profiles: profiles::load(home) }
+    }
+
+    fn refresh(&mut self, home: &Home) {
+        if profiles::stamp(home) != self.stamp {
             *self = Self::read(home);
         }
     }
@@ -401,6 +424,7 @@ pub struct Hub {
     mutes: Mutex<Remembered>,
     views: Mutex<RememberedViews>,
     routines: Mutex<RememberedRoutines>,
+    profiles: Mutex<RememberedProfiles>,
     raised: Mutex<Raised>,
     jobs: Jobs,
     runner: Arc<dyn Runner>,
@@ -449,6 +473,7 @@ impl Hub {
             mutes: Mutex::new(Remembered::read(launcher.store().home())),
             views: Mutex::new(RememberedViews::read(launcher.store().home())),
             routines: Mutex::new(RememberedRoutines::read(launcher.store().home())),
+            profiles: Mutex::new(RememberedProfiles::read(launcher.store().home())),
             raised: Mutex::new(Raised::default()),
             store: launcher.store().clone(),
             scanners: Mutex::new(Scanners {
@@ -567,6 +592,48 @@ impl Hub {
             let home = self.store.home();
             remembered.views = views::edit(home, change)?;
             remembered.stamp = views::stamp(home);
+        }
+        self.nudge();
+        Ok(())
+    }
+
+    pub fn profiles(&self) -> Profiles {
+        let mut remembered = lock(&self.profiles);
+        remembered.refresh(self.store.home());
+        remembered.profiles.clone()
+    }
+
+    pub fn profile(&self, id: u64) -> Option<Profile> {
+        self.profiles().find(id).cloned()
+    }
+
+    fn check_profile(&self, draft: &profiles::Draft) -> Result<(), String> {
+        if self.kinds().contains(&draft.agent) {
+            return Ok(());
+        }
+        Err(format!("{} is not installed on {}", draft.agent.label(), self.host))
+    }
+
+    pub fn save_profile(&self, draft: &profiles::Draft) -> Result<(), String> {
+        self.check_profile(draft)?;
+        self.change_profiles(|profiles| profiles.add(draft).map(|_| ()))
+    }
+
+    pub fn update_profile(&self, id: u64, draft: &profiles::Draft) -> Result<(), String> {
+        self.check_profile(draft)?;
+        self.change_profiles(|profiles| profiles.update(id, draft))
+    }
+
+    pub fn delete_profile(&self, id: u64) -> Result<(), String> {
+        self.change_profiles(|profiles| profiles.remove(id))
+    }
+
+    fn change_profiles(&self, change: impl FnOnce(&mut Profiles) -> Result<(), String>) -> Result<(), String> {
+        {
+            let mut remembered = lock(&self.profiles);
+            let home = self.store.home();
+            remembered.profiles = profiles::edit(home, change)?.0;
+            remembered.stamp = profiles::stamp(home);
         }
         self.nudge();
         Ok(())
@@ -1490,6 +1557,7 @@ impl Hub {
             focus: mutes.focus(now),
             views: self.views().views().to_vec(),
             routines,
+            profiles: self.profiles().profiles().iter().map(Profile::summary).collect(),
             routine_alerts: lock(&self.raised).list.clone(),
             plan_warn: self.plan_warn(),
             handoff: self.handoff_views(inner),
@@ -1917,6 +1985,7 @@ mod tests {
             continued_in: None,
             pr: None,
             tokens: Default::default(),
+            profile: None,
         };
         let status = StatusReport {
             state: AgentState::Working,
@@ -5389,6 +5458,114 @@ mod tests {
         desktop.delete_routine(id).unwrap();
         assert!(bridge.routines().routines().is_empty());
         assert!(desktop.delete_routine(id).is_err(), "it is already gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn reviewer(agent: AgentKind) -> profiles::Draft {
+        profiles::Draft {
+            name: "Reviewer".into(),
+            agent,
+            model: Some("claude-opus-5-5".into()),
+            effort: Some("high".into()),
+            instructions: "Review the diff, do not edit files.".into(),
+        }
+    }
+
+    fn start_request(
+        kind: AgentKind,
+        dir: &std::path::Path,
+        profile: Option<u64>,
+    ) -> crate::pwa::protocol::StartRequest {
+        crate::pwa::protocol::StartRequest {
+            kind,
+            session: "default".into(),
+            cwd: dir.to_string_lossy().into_owned(),
+            task: "check the login".into(),
+            worktree: false,
+            bypass: false,
+            remote_control: false,
+            model: None,
+            effort: None,
+            attachments: Vec::new(),
+            profile,
+        }
+    }
+
+    #[test]
+    fn profiles_are_kept_across_hubs_shown_short_in_the_overview_and_refused_for_an_agent_that_is_not_installed() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-profiles-{}-{}", std::process::id(), now_ms()));
+        let (store, _record, desktop) = hub_with_kinds(&dir, vec![AgentKind::Claude, AgentKind::Codex]);
+        let bridge = open_hub(&store, vec![AgentKind::Claude]);
+        desktop.save_profile(&reviewer(AgentKind::Claude)).unwrap();
+        assert!(desktop.save_profile(&reviewer(AgentKind::Claude)).is_err(), "a repeated name changes nothing");
+        let codex = profiles::Draft { name: "Tests".into(), model: None, effort: None, ..reviewer(AgentKind::Codex) };
+        assert!(bridge.save_profile(&codex).unwrap_err().contains("not installed"));
+        desktop.save_profile(&codex).unwrap();
+        let id = bridge.profiles().profiles()[0].id;
+        bridge
+            .update_profile(id, &profiles::Draft { name: "Strict reviewer".into(), ..reviewer(AgentKind::Claude) })
+            .unwrap();
+        let shown = desktop.overview(&desktop.inner()).profiles;
+        let names: Vec<&str> = shown.iter().map(|profile| profile.name.as_str()).collect();
+        assert_eq!(names, ["Strict reviewer", "Tests"], "the desktop reads what the bridge changed");
+        assert!(shown[0].has_instructions);
+        assert!(!serde_json::to_string(&shown).unwrap().contains("Review the diff"), "the overview stays short");
+        assert_eq!(desktop.profile(id).unwrap().instructions, "Review the diff, do not edit files.");
+        desktop.delete_profile(id).unwrap();
+        assert!(bridge.profile(id).is_none());
+        assert!(desktop.delete_profile(id).is_err(), "it is already gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_profile_is_asked_for_by_id_and_answered_whole_and_a_missing_one_is_a_notice() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-profile-ask-{}-{}", std::process::id(), now_ms()));
+        let (_store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        hub.save_profile(&reviewer(AgentKind::Claude)).unwrap();
+        let id = hub.profiles().profiles()[0].id;
+        let (tx, heard) = std::sync::mpsc::channel();
+        crate::pwa::actions::handle(&hub, PhoneMsg::Profile { id }, &tx);
+        crate::pwa::actions::handle(&hub, PhoneMsg::Profile { id: 99 }, &tx);
+        match replies(&heard).as_slice() {
+            [BridgeMsg::Profile(profile), BridgeMsg::Notice { tone: crate::pwa::protocol::Tone::Error, text }] => {
+                assert_eq!(profile.instructions, "Review the diff, do not edit files.");
+                assert_eq!(text, "that profile no longer exists");
+            }
+            other => panic!("unexpected replies: {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn starting_with_a_profile_takes_its_model_effort_and_instructions_unless_the_request_chooses_its_own() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-profile-start-{}-{}", std::process::id(), now_ms()));
+        let (store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude, AgentKind::Codex]);
+        store.create_session("default").ok();
+        hub.save_profile(&reviewer(AgentKind::Claude)).unwrap();
+        let id = hub.profiles().profiles()[0].id;
+        let plain = crate::pwa::actions::prepare(&hub, start_request(AgentKind::Claude, &dir, None)).unwrap();
+        assert_eq!(plain.choice, crate::model::ModelChoice::default());
+        let launch = crate::pwa::actions::prepare(&hub, start_request(AgentKind::Claude, &dir, Some(id))).unwrap();
+        assert_eq!(launch.choice.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(launch.choice.effort.as_deref(), Some("high"));
+        let used = launch.choice.profile.unwrap();
+        assert_eq!((used.id, used.name.as_str()), (id, "Reviewer"));
+        assert_eq!(used.instructions, "Review the diff, do not edit files.");
+        assert_eq!(launch.draft.task, "check the login", "the task stays the one the person wrote");
+        let own = crate::pwa::protocol::StartRequest {
+            model: Some("claude-haiku-5".into()),
+            effort: Some("low".into()),
+            ..start_request(AgentKind::Claude, &dir, Some(id))
+        };
+        let launch = crate::pwa::actions::prepare(&hub, own).unwrap();
+        assert_eq!(
+            (launch.choice.model.as_deref(), launch.choice.effort.as_deref()),
+            (Some("claude-haiku-5"), Some("low"))
+        );
+        let wrong = crate::pwa::actions::prepare(&hub, start_request(AgentKind::Codex, &dir, Some(id)));
+        assert_eq!(wrong.err().unwrap(), "the profile Reviewer is for claude, not codex");
+        let missing = crate::pwa::actions::prepare(&hub, start_request(AgentKind::Claude, &dir, Some(99)));
+        assert_eq!(missing.err().unwrap(), "that profile no longer exists");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

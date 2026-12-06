@@ -19,6 +19,7 @@ import { openAppearance } from '../../sheets/Appearance';
 import { openAttach } from '../../sheets/Attach';
 import { openDiff } from '../../sheets/Diff';
 import { openOctoSettings } from '../../sheets/OctoSettings';
+import { openProfiles } from '../../sheets/Profiles';
 import { openPrompt } from '../../sheets/Prompt';
 import { openUsage } from '../../sheets/Usage';
 import { openWhere } from '../../sheets/Where';
@@ -204,7 +205,7 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
             </ScrollView>
           </Rise>
         )}
-        {composing ? <Composer ref={composer} onWho={() => openWho(scope)} onWhere={() => openWhere(scope)} onWorktree={toggleWorktree} onBypass={toggleBypass} onAttach={() => openAttach(scope)} /> : null}
+        {composing ? <Composer ref={composer} onProfile={() => openProfiles(scope)} onWho={() => openWho(scope)} onWhere={() => openWhere(scope)} onWorktree={toggleWorktree} onBypass={toggleBypass} onAttach={() => openAttach(scope)} /> : null}
       </View>
     </DeviceContext.Provider>
   );

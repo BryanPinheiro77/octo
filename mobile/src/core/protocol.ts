@@ -51,6 +51,21 @@ export type AgentView = {
   model?: string | null;
   queue?: QueuedView[];
   race?: number | null;
+  profile?: ProfileLink | null;
+};
+
+export type ProfileLink = {
+  id: number;
+  name: string;
+};
+
+export type ProfileSummary = {
+  id: number;
+  name: string;
+  agent: AgentKind;
+  model: string | null;
+  effort: string | null;
+  hasInstructions: boolean;
 };
 
 export type SessionView = {
@@ -76,6 +91,7 @@ export type Overview = {
   worktree: boolean;
   kinds: AgentKind[];
   views?: SavedView[];
+  profiles?: ProfileSummary[];
 };
 
 export type UsageWindow = {
@@ -250,7 +266,7 @@ export type PushTo = { token: string; device: string };
 
 export type DeviceMsg = { type: 'device'; model: string | null; osVersion: string | null; standalone: boolean; client: string | null; push?: PushTo | null };
 
-export type StartMsg = { type: 'start'; kind: AgentKind; session: string; cwd: string; task: string; worktree: boolean; bypass: boolean; attachments?: string[] };
+export type StartMsg = { type: 'start'; kind: AgentKind; session: string; cwd: string; task: string; worktree: boolean; bypass: boolean; attachments?: string[]; profile?: number };
 export type AttachMsg = { type: 'attach'; seq: number; name: string; part: number; last: boolean; data: string };
 export type OrchestratorSetMsg = {
   type: 'orchestratorSet';

@@ -8,7 +8,7 @@ import type { Asked, Choice } from './model';
 import model from './model';
 import type { OctoTab } from './octo';
 import { Orchestrator } from './orchestrator';
-import type { AgentKind, AgentView, BridgeMsg, ChatMsg, DiffMsg, FolderSearchMsg, FoldersMsg, Overview, PhoneMsg, Run, ScreenMsg, StartMsg, Tone } from './protocol';
+import type { AgentKind, AgentView, BridgeMsg, ChatMsg, DiffMsg, FolderSearchMsg, FoldersMsg, Overview, PhoneMsg, ProfileSummary, Run, ScreenMsg, StartMsg, Tone } from './protocol';
 import { Store } from './store';
 import type { Opener } from './uploads';
 import { Uploads } from './uploads';
@@ -174,6 +174,13 @@ export class Workspace {
     const chosen = this.effects.prefs().who;
     if (chosen && kinds.includes(chosen)) return chosen;
     return kinds.includes(PREFERRED_KIND) ? PREFERRED_KIND : kinds[0] || FALLBACK_KIND;
+  }
+
+  currentProfile(): ProfileSummary | null {
+    const overview = this.overview();
+    const chosen = this.effects.prefs().profile;
+    const who = this.currentWho();
+    return (overview && overview.profiles && overview.profiles.find(profile => profile.id === chosen && profile.agent === who)) || null;
   }
 
   currentWhere(): string {
@@ -349,6 +356,7 @@ export class Workspace {
       return null;
     }
     const prefs = this.effects.prefs();
+    const profile = ai ? this.currentProfile() : null;
     return {
       type: 'start',
       kind: who,
@@ -357,6 +365,7 @@ export class Workspace {
       task,
       worktree: prefs.worktree && ai,
       bypass: prefs.bypass && ai,
+      ...(profile ? { profile: profile.id } : {}),
     };
   }
 

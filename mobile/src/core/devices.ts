@@ -8,6 +8,7 @@ export type DevicePrefs = {
   who: AgentKind | null;
   worktree: boolean;
   bypass: boolean;
+  profile?: number | null;
 };
 
 export type Device = {

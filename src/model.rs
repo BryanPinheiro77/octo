@@ -181,12 +181,23 @@ pub struct AgentRecord {
     pub pr: Option<PullRequest>,
     #[serde(default)]
     pub tokens: Tokens,
+    #[serde(default)]
+    pub profile: Option<ProfileUse>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ProfileUse {
+    pub id: u64,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelChoice {
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub profile: Option<ProfileUse>,
 }
 
 fn started_before_remote_control_was_a_choice() -> bool {
@@ -603,6 +614,20 @@ mod tests {
         assert_eq!(record.project_dir(), Path::new("/repo/app"));
         let saved = serde_json::to_string(&record).unwrap();
         assert_eq!(serde_json::from_str::<AgentRecord>(&saved).unwrap(), record);
+    }
+
+    #[test]
+    fn an_agent_remembers_the_profile_it_was_opened_with_and_an_old_record_has_none() {
+        let mut record: AgentRecord = serde_json::from_str(
+            r#"{"id":1,"session":"s","name":"n","kind":"claude","cwd":"/repo/app","created_at_ms":1}"#,
+        )
+        .unwrap();
+        assert_eq!(record.profile, None);
+        record.profile = Some(ProfileUse { id: 2, name: "Reviewer".into(), instructions: "Only review.".into() });
+        let saved = serde_json::to_string(&record).unwrap();
+        assert_eq!(serde_json::from_str::<AgentRecord>(&saved).unwrap(), record);
+        record.profile = Some(ProfileUse { id: 2, name: "Reviewer".into(), instructions: String::new() });
+        assert!(!serde_json::to_string(&record).unwrap().contains("instructions"));
     }
 
     #[test]

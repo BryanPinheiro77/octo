@@ -342,6 +342,7 @@ mod tests {
             continued_in: None,
             pr: None,
             tokens: Default::default(),
+            profile: None,
         }
     }
 

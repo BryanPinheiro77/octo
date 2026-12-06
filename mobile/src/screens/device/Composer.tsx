@@ -24,6 +24,7 @@ export type ComposerHandle = {
 };
 
 type Props = {
+  onProfile: () => void;
   onWho: () => void;
   onWhere: () => void;
   onWorktree: () => void;
@@ -98,7 +99,7 @@ const Chip = React.memo(function Chip({ file, onRemove }: { file: Attachment; on
   );
 });
 
-export const Composer = React.forwardRef<ComposerHandle, Props>(function Composer({ onWho, onWhere, onWorktree, onBypass, onAttach }, ref) {
+export const Composer = React.forwardRef<ComposerHandle, Props>(function Composer({ onProfile, onWho, onWhere, onWorktree, onBypass, onAttach }, ref) {
   const { device, link, workspace } = useDevice();
   const t = useTheme();
   const s = useStyles(styles);
@@ -193,6 +194,8 @@ export const Composer = React.forwardRef<ComposerHandle, Props>(function Compose
 
   const prefs = device.prefs;
   const tint = kindColor(t, who);
+  const profile = workspace.currentProfile();
+  const profiled = Boolean(overview && overview.profiles && overview.profiles.length);
   return (
     <View style={[s.dock, s.floating, { bottom: keyboard, paddingBottom: bottom + 12 }]} pointerEvents="box-none">
       <View style={[s.composer, focused && s.focused]}>
@@ -207,6 +210,12 @@ export const Composer = React.forwardRef<ComposerHandle, Props>(function Compose
         <View style={s.bar}>
           {overview ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.picks} contentContainerStyle={s.picksContent} keyboardShouldPersistTaps="handled">
+              {profiled ? (
+                <Press style={s.pick} label={profile ? `profile ${profile.name}` : 'choose a profile'} onPress={onProfile}>
+                  <Icon name="menu" size={12} color={profile ? t.accent : t.textMuted} stroke={2.4} />
+                  <Text style={profile ? [s.pickText, { color: t.accent }] : s.pickText}>{profile ? profile.name : 'Profile'}</Text>
+                </Press>
+              ) : null}
               <Press style={[s.pick, { backgroundColor: mix(tint, 14) }]} onPress={onWho}>
                 <ProviderMark kind={who} size={PICK_ICON} style={[s.whoText, { color: tint }]} />
                 <Text style={[s.whoText, { color: tint }]}>{label(who)}</Text>

@@ -874,8 +874,8 @@ fn agents_of_a_race_each_get_their_own_worktree_and_share_the_race() {
         task: String::new(),
     };
     let size = TermSize { rows: 24, cols: 100 };
-    let first = launcher.create_in_race(racer("first"), size, false, false, 42).unwrap();
-    let second = launcher.create_in_race(racer("second"), size, false, false, 42).unwrap();
+    let first = launcher.create_in_race(racer("first"), size, false, false, 42, Default::default()).unwrap();
+    let second = launcher.create_in_race(racer("second"), size, false, false, 42, Default::default()).unwrap();
     for record in [&first, &second] {
         let saved = fx.store.load_agent(record.id).unwrap();
         assert_eq!(saved.race, Some(42));

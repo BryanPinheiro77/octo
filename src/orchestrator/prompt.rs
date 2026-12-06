@@ -364,6 +364,7 @@ mod tests {
             pr: None,
             tokens: None,
             routine: None,
+            profile: None,
         }
     }
 

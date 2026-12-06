@@ -20,6 +20,7 @@ pub mod nested_resume;
 pub mod notify;
 pub mod orchestrator;
 pub mod paths;
+pub mod profiles;
 pub mod project;
 pub mod protocol;
 pub mod pullrequest;

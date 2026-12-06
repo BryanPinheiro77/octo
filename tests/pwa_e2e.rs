@@ -562,6 +562,7 @@ fn the_phone_starts_stops_and_removes_agents() {
         model: None,
         effort: None,
         attachments: Vec::new(),
+        profile: None,
     }));
     let started = phone.overview_where(|overview| overview.agents.iter().any(running));
     let id = started.agents[0].id;
@@ -761,6 +762,7 @@ fn a_bad_request_from_the_phone_gets_a_notice_and_changes_nothing() {
         model: None,
         effort: None,
         attachments: Vec::new(),
+        profile: None,
     }));
     let text = phone.until(|message| match message {
         BridgeMsg::Notice { text, .. } => Some(text),
@@ -881,6 +883,7 @@ fn a_window_without_a_socket_drives_the_hub_through_its_inbox() {
         model: None,
         effort: None,
         attachments: Vec::new(),
+        profile: None,
     });
     peer.inbox().send(Event::Inbound(start)).unwrap();
     let started = pump_until(&mut peer, &mut window, |message| match message {
@@ -1160,6 +1163,7 @@ fn the_overview_counts_the_changes_of_each_worktree() {
         model: None,
         effort: None,
         attachments: Vec::new(),
+        profile: None,
     });
     peer.inbox().send(Event::Inbound(start)).unwrap();
     let id = pump_until(&mut peer, &mut window, |message| match message {
@@ -1367,6 +1371,7 @@ fn launch(fx: &Fixture, phone: &mut Phone, kind: AgentKind, dir: &str, task: &st
         model: None,
         effort: None,
         attachments: Vec::new(),
+        profile: None,
     }));
     cwd
 }
@@ -1487,6 +1492,7 @@ fn files_attached_to_a_task_reach_the_agent_and_a_missing_one_starts_nothing() {
             model: None,
             effort: None,
             attachments: vec![file.to_string_lossy().into_owned()],
+            profile: None,
         })
     };
 
@@ -1560,6 +1566,7 @@ fn a_file_sent_by_the_phone_is_stored_on_the_computer_and_can_be_attached_to_a_t
         model: None,
         effort: None,
         attachments: vec![brief.to_string_lossy().into_owned()],
+        profile: None,
     }));
     let mut trace = Trace::new();
     let id = follow(&mut phone, "uploaded", &mut trace, |view| !view.starting);

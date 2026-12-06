@@ -43,7 +43,7 @@ export const COMMANDS = [
   ['/cross-review [agent]', t('Another agent reviews the work')],
   ['/tests', t('Output of the last test run')],
   ['/trust', t('Run the tests of .orkai.json after each turn')],
-  ['/race <agents> <task>', t('Agents race the same task in worktrees')],
+  ['/race <agents> <task>', t('Agents or @profiles race the same task in worktrees')],
   ['/compare', t('Compare the agents of a race')],
   ['/pick', t('Merge the winner, delete the others')],
   ['/pwa [off|new]', t('Pair your phone')],

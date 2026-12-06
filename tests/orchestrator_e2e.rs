@@ -192,6 +192,7 @@ fn in_moderate_mode_octo_answers_a_paused_agent_through_the_engine_cli_and_logs_
         model: None,
         effort: None,
         attachments: Vec::new(),
+        profile: None,
     });
     peer.handle(start, &mut window).unwrap();
     let agent = state_of(&mut peer, &mut window, "asks", AgentState::Paused);

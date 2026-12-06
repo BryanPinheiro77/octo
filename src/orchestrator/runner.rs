@@ -1358,6 +1358,7 @@ impl Orchestrator {
                     model,
                     effort: None,
                     attachments: Vec::new(),
+                    profile: None,
                 };
                 let launch = match actions::prepare(hub, request) {
                     Ok(launch) => launch,
@@ -1602,6 +1603,7 @@ mod tests {
             pr: None,
             tokens: None,
             routine: None,
+            profile: None,
         }
     }
 

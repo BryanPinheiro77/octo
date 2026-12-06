@@ -10,6 +10,7 @@ use crate::model::{AgentId, AgentKind, AgentState, TestState};
 use crate::mute::{Focus, FocusOn, Rule, Target};
 use crate::notify::{Alert, Cause, Facts};
 use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserAnswer};
+use crate::profiles::{self, Profile};
 use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
 use crate::routines::{Draft, Routine, RunResult, Summary};
@@ -135,6 +136,19 @@ pub enum PhoneMsg {
         id: u64,
     },
     RunRoutine {
+        id: u64,
+    },
+    SaveProfile {
+        profile: profiles::Draft,
+    },
+    UpdateProfile {
+        id: u64,
+        profile: profiles::Draft,
+    },
+    DeleteProfile {
+        id: u64,
+    },
+    Profile {
         id: u64,
     },
     Consumption,
@@ -366,6 +380,8 @@ pub struct StartRequest {
     pub effort: Option<String>,
     #[serde(default)]
     pub attachments: Vec<String>,
+    #[serde(default)]
+    pub profile: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -465,6 +481,7 @@ pub enum BridgeMsg {
         problem: Option<String>,
     },
     Routine(Routine),
+    Profile(Profile),
     Consumption(Breakdown),
     SearchResults {
         id: u64,
@@ -539,6 +556,8 @@ pub struct Overview {
     pub views: Vec<SavedView>,
     #[serde(default)]
     pub routines: Vec<Summary>,
+    #[serde(default)]
+    pub profiles: Vec<profiles::Summary>,
     #[serde(default)]
     pub routine_alerts: Vec<RoutineAlertView>,
     #[serde(default = "default_plan_warn")]
@@ -637,6 +656,15 @@ pub struct AgentView {
     pub routine: Option<RoutineLink>,
     #[serde(default)]
     pub tokens: Option<TokenView>,
+    #[serde(default)]
+    pub profile: Option<ProfileLink>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileLink {
+    pub id: u64,
+    pub name: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -908,6 +936,16 @@ mod tests {
             (r#"{"type":"deleteRoutine","id":2}"#, PhoneMsg::DeleteRoutine { id: 2 }),
             (r#"{"type":"toggleRoutine","id":2,"enabled":false}"#, PhoneMsg::ToggleRoutine { id: 2, enabled: false }),
             (r#"{"type":"runRoutine","id":2}"#, PhoneMsg::RunRoutine { id: 2 }),
+            (
+                r#"{"type":"saveProfile","profile":{"name":"Reviewer","agent":"claude","model":"claude-opus-5-5","effort":"high","instructions":"review"}}"#,
+                PhoneMsg::SaveProfile { profile: profile_draft() },
+            ),
+            (
+                r#"{"type":"updateProfile","id":2,"profile":{"name":"Reviewer","agent":"claude","model":"claude-opus-5-5","effort":"high","instructions":"review"}}"#,
+                PhoneMsg::UpdateProfile { id: 2, profile: profile_draft() },
+            ),
+            (r#"{"type":"deleteProfile","id":2}"#, PhoneMsg::DeleteProfile { id: 2 }),
+            (r#"{"type":"profile","id":2}"#, PhoneMsg::Profile { id: 2 }),
             (r#"{"type":"scroll","lines":-3}"#, PhoneMsg::Scroll { lines: -3 }),
             (r#"{"type":"peek","agents":[2,5],"rows":6}"#, PhoneMsg::Peek { agents: vec![2, 5], rows: 6 }),
             (r#"{"type":"details","agent":4}"#, PhoneMsg::Details { agent: 4 }),
@@ -958,6 +996,7 @@ mod tests {
                     model: None,
                     effort: None,
                     attachments: Vec::new(),
+                    profile: None,
                 }),
             ),
             (
@@ -973,6 +1012,7 @@ mod tests {
                     model: None,
                     effort: None,
                     attachments: Vec::new(),
+                    profile: None,
                 }),
             ),
             (
@@ -988,6 +1028,7 @@ mod tests {
                     model: None,
                     effort: None,
                     attachments: Vec::new(),
+                    profile: None,
                 }),
             ),
             (
@@ -1018,6 +1059,7 @@ mod tests {
                     model: Some("gpt-6-luna".into()),
                     effort: Some("xhigh".into()),
                     attachments: Vec::new(),
+                    profile: None,
                 }),
             ),
             (
@@ -1033,6 +1075,7 @@ mod tests {
                     model: None,
                     effort: None,
                     attachments: vec!["/w/a.png".into(), "/w/b.pdf".into()],
+                    profile: None,
                 }),
             ),
             (
@@ -1358,6 +1401,57 @@ mod tests {
         assert_eq!(read.views, [view]);
     }
 
+    fn profile_draft() -> profiles::Draft {
+        profiles::Draft {
+            name: "Reviewer".into(),
+            agent: AgentKind::Claude,
+            model: Some("claude-opus-5-5".into()),
+            effort: Some("high".into()),
+            instructions: "review".into(),
+        }
+    }
+
+    #[test]
+    fn a_profile_draft_without_model_effort_or_instructions_still_reads() {
+        let draft: profiles::Draft = serde_json::from_str(r#"{"name":"Plain","agent":"codex"}"#).unwrap();
+        assert_eq!((draft.model, draft.effort, draft.instructions.as_str()), (None, None, ""));
+    }
+
+    #[test]
+    fn a_start_may_name_a_profile_and_an_old_one_does_not() {
+        let old = r#"{"type":"start","kind":"claude","session":"s","cwd":"~","task":"t","worktree":false}"#;
+        let PhoneMsg::Start(request) = serde_json::from_str::<PhoneMsg>(old).unwrap() else { panic!("not a start") };
+        assert_eq!(request.profile, None);
+        let named =
+            r#"{"type":"start","kind":"claude","session":"s","cwd":"~","task":"t","worktree":false,"profile":3}"#;
+        let PhoneMsg::Start(request) = serde_json::from_str::<PhoneMsg>(named).unwrap() else { panic!("not a start") };
+        assert_eq!(request.profile, Some(3));
+    }
+
+    #[test]
+    fn an_overview_without_profiles_still_reads_and_one_with_them_carries_only_the_summary() {
+        let old = r#"{"host":"pc","now":1,"session":"s","sessions":[],"agents":[],"whereDir":"/","dirs":{},"worktree":false,"kinds":[]}"#;
+        let overview: Overview = serde_json::from_str(old).unwrap();
+        assert!(overview.profiles.is_empty());
+        let profile = Profile {
+            id: 2,
+            name: "Reviewer".into(),
+            agent: AgentKind::Claude,
+            model: Some("claude-opus-5-5".into()),
+            effort: None,
+            instructions: "review".into(),
+        };
+        let sent = serde_json::to_value(Overview { profiles: vec![profile.summary()], ..overview }).unwrap();
+        assert_eq!(
+            sent["profiles"],
+            serde_json::json!([{"id": 2, "name": "Reviewer", "agent": "claude", "model": "claude-opus-5-5", "effort": null, "hasInstructions": true}])
+        );
+        let reply = serde_json::to_value(BridgeMsg::Profile(profile.clone())).unwrap();
+        assert_eq!(reply["type"], "profile");
+        assert_eq!(reply["instructions"], "review");
+        assert_eq!(serde_json::from_value::<BridgeMsg>(reply).unwrap(), BridgeMsg::Profile(profile));
+    }
+
     #[test]
     fn the_models_of_an_agent_go_out_as_plain_camel_case_json() {
         let models = BridgeMsg::Models {
@@ -1468,6 +1562,17 @@ mod tests {
         assert_eq!((agent.continued_from, agent.continued_in), (None, None));
         let sent = serde_json::to_value(AgentView { continued_from: Some(3), continued_in: Some(8), ..agent }).unwrap();
         assert_eq!((&sent["continuedFrom"], &sent["continuedIn"]), (&serde_json::json!(3), &serde_json::json!(8)));
+    }
+
+    #[test]
+    fn an_agent_without_a_profile_still_reads_and_one_with_it_carries_its_name_but_not_its_instructions() {
+        let old = r#"{"id":1,"session":"s","name":"n","kind":"claude","state":"idle","starting":false,"activity":"","task":"","cwd":"/","project":"p","color":"red","startedAt":null,"stateSince":null,"turnStarted":null,"lastTurn":null,"branch":null,"exit":null}"#;
+        let agent: AgentView = serde_json::from_str(old).unwrap();
+        assert_eq!(agent.profile, None);
+        let sent =
+            serde_json::to_value(AgentView { profile: Some(ProfileLink { id: 2, name: "Reviewer".into() }), ..agent })
+                .unwrap();
+        assert_eq!(sent["profile"], serde_json::json!({"id": 2, "name": "Reviewer"}));
     }
 
     #[test]

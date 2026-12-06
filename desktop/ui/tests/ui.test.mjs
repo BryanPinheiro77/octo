@@ -1341,7 +1341,7 @@ test('every text the app shows has a Portuguese version', async () => {
   assert.ok(keys.size > 200, `only ${keys.size} texts found`);
   for (const key of keys) assert.ok(Object.hasOwn(PT, key), `no Portuguese for: ${key}`);
   const shown = [
-    ...['Appearance', 'Agents', 'Alerts', 'Routines', 'Phone', 'Updates'],
+    ...['Appearance', 'Agents', 'Profiles', 'Alerts', 'Routines', 'Phone', 'Updates'],
     ...['running', 'passed', 'failed', 'untrusted'],
     ...[...rust('src/tui/render.rs').matchAll(/USAGE_(?:WEEKLY|MONTHLY)_LABEL: &str = "([^"]+)"/g)].map((match) => match[1]),
     ...[...rust('src/usage.rs').matchAll(/Problem::\w+ => "([^"]+)"/g)].map((match) => match[1]),
@@ -1619,7 +1619,7 @@ test('the three options left the row of the task box for a small button right af
   assert.doesNotMatch(html, /id="(worktree|remote|bypass)"/);
   const row = html.split('<div class="composer-options">')[1].split('</form>')[0];
   const ids = [...row.matchAll(/<button id="(\w+)"/g)].map((match) => match[1]);
-  assert.deepEqual(ids, ['who', 'model', 'effort', 'where', 'options', 'attach', 'launch']);
+  assert.deepEqual(ids, ['profile', 'who', 'model', 'effort', 'where', 'options', 'attach', 'launch']);
   assert.match(html, /<button id="options" class="toggle options-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-pressed="false"><\/button>/);
   const { ICON_OPTIONS } = await import('../js/icons.js');
   assert.match(ICON_OPTIONS, /d="M2 3h8M2 6h8M2 9h8"/, 'three horizontal bars');
@@ -2612,7 +2612,7 @@ test('installing asks first, sends only the kind and is out of reach of the phon
 
 test('settings show one section at a time, so every entry of the nav always does something', () => {
   const settings = readFileSync(join(REPO, 'desktop/ui/js/settings.js'), 'utf8');
-  assert.match(settings, /const SECTIONS = \{ Appearance: appearanceSection, Agents: agentsSection, Alerts: alertsSection, Routines: \(\) => routinesSection\(openAgent, render\), Phone: phoneSection, Updates: updatesSection \};/);
+  assert.match(settings, /const SECTIONS = \{ Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Routines: \(\) => routinesSection\(openAgent, render\), Phone: phoneSection, Updates: updatesSection \};/);
   assert.match(settings, /h\('div', \{ class: 'settings-content' \}, SECTIONS\[shownSection\]\(\)\)/, 'only the chosen section is on the page');
   assert.match(settings, /'aria-current': String\(name === shownSection\), onclick: \(\) => showSection\(name\)/);
   assert.doesNotMatch(settings, /scrollIntoView|addEventListener\('scroll'/, 'the nav depends on nothing that a short page cannot do');
@@ -4794,6 +4794,125 @@ test('the routine editor focuses the first weekday when no day is chosen and the
   assert.deepEqual(validateForm({ name: 'a', folder: '/w', agent: 'claude', instruction: 'go', kind: 'weekdays', time: '09:00', days: [], hours: 6, missed: 'skip' }), { field: 'days', message: 'Choose at least one day' });
 });
 
+const profileForm = (over = {}) => ({ name: 'Reviewer', agent: 'claude', model: 'claude-opus-5-5', effort: 'high', instructions: 'Review the diff', ...over });
+
+test('the profile editor refuses what the core would refuse, and says which field is wrong', async () => {
+  const { MAX_PROFILE_INSTRUCTIONS, MAX_PROFILE_NAME, MAX_PROFILES, validateForm } = await import('../js/profiles.js');
+  assert.equal(validateForm(profileForm()), null);
+  const field = (over, profiles, editing) => (validateForm(profileForm(over), profiles, editing) || {}).field;
+  assert.equal(field({ name: '  ' }), 'name');
+  assert.equal(field({ name: 'x'.repeat(MAX_PROFILE_NAME + 1) }), 'name');
+  assert.equal(field({ name: 'é'.repeat(MAX_PROFILE_NAME) }), undefined, 'the limit counts characters');
+  assert.equal(field({ name: 'a,b' }), 'name');
+  assert.equal(field({ agent: '' }), 'agent');
+  assert.equal(field({ instructions: '' }), undefined, 'a profile may only choose a model and an effort');
+  assert.equal(field({ instructions: 'x'.repeat(MAX_PROFILE_INSTRUCTIONS + 1) }), 'instructions');
+  assert.equal(field({ instructions: 'x'.repeat(MAX_PROFILE_INSTRUCTIONS) }), undefined);
+  const existing = [{ id: 3, name: 'Code Reviewer' }];
+  assert.equal(field({ name: 'code reviewer' }, existing, null), 'name', 'names are unique without regard to case');
+  assert.equal(field({ name: 'code-reviewer' }, existing, null), 'name', 'and by the handle a race types');
+  assert.equal(field({ name: 'Code Reviewer' }, existing, 3), undefined, 'a profile may keep its own name');
+  const full = Array.from({ length: MAX_PROFILES }, (_, id) => ({ id, name: `p${id}` }));
+  assert.equal(field({ name: 'one more' }, full, null), 'name');
+  assert.equal(field({ name: 'p1' }, full, 1), undefined, 'editing is allowed at the limit');
+  assert.equal(validateForm(profileForm({ name: '' })).message, 'Give the profile a name');
+});
+
+test('the profile editor builds the messages the core reads, leaves the effort out where the agent has none and loads a saved profile back', async () => {
+  const { deleteProfileMessage, draftOf, formOf, profileKinds, profileMessage, saveProfileMessage, takesEffort, updateProfileMessage } = await import('../js/profiles.js');
+  assert.deepEqual(saveProfileMessage(profileForm({ name: ' Reviewer ', instructions: ' go ' })), {
+    type: 'saveProfile', profile: { name: 'Reviewer', agent: 'claude', model: 'claude-opus-5-5', effort: 'high', instructions: 'go' },
+  });
+  assert.deepEqual(draftOf(profileForm({ model: '', effort: '' })), { name: 'Reviewer', agent: 'claude', model: null, effort: null, instructions: 'Review the diff' });
+  assert.equal(draftOf(profileForm({ agent: 'kilo', effort: 'high' })).effort, null, 'an agent without an effort setting never carries one');
+  assert.equal(updateProfileMessage(7, profileForm()).type, 'updateProfile');
+  assert.equal(updateProfileMessage(7, profileForm()).id, 7);
+  assert.deepEqual(deleteProfileMessage(7), { type: 'deleteProfile', id: 7 });
+  assert.deepEqual(profileMessage(7), { type: 'profile', id: 7 });
+  assert.deepEqual(formOf({ id: 1, name: 'Tests', agent: 'codex', model: null, effort: null, instructions: 'Only tests' }), { name: 'Tests', agent: 'codex', model: '', effort: '', instructions: 'Only tests' });
+  assert.deepEqual(profileKinds(['claude', 'terminal', 'codex']), ['claude', 'codex'], 'a terminal has no profile');
+  assert.deepEqual(profileKinds(undefined), []);
+  const launch = rust('src/launch.rs');
+  const rustKinds = [...launch.match(/pub fn takes_effort\(kind: AgentKind\) -> bool \{\n    matches!\(kind, ([^)]*)\)/)[1].matchAll(/AgentKind::(\w+)/g)].map((match) => match[1].toLowerCase());
+  for (const kind of ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'qwen', 'kimi', 'pi', 'cursor', 'terminal']) assert.equal(takesEffort(kind), rustKinds.includes(kind), kind);
+});
+
+test('the profile list is read from the short summary of the overview and says what each profile sets', async () => {
+  const { profileHandle, profileLine, profilesOf } = await import('../js/profiles.js');
+  const reviewer = { id: 1, name: 'Reviewer', agent: 'claude', model: 'claude-opus-5-5', effort: 'high', hasInstructions: true };
+  const tests = { id: 2, name: 'Tests', agent: 'codex', model: null, effort: null, hasInstructions: false };
+  const kilo = { id: 3, name: 'Docs', agent: 'kilo', model: 'x/y', effort: null, hasInstructions: true };
+  assert.deepEqual(profilesOf({ profiles: [reviewer, null] }), [reviewer], 'a hole in the list is ignored');
+  assert.deepEqual(profilesOf({}), []);
+  assert.deepEqual(profilesOf(null), []);
+  assert.equal(profileLine(reviewer), 'claude-opus-5-5 · high · With instructions');
+  assert.equal(profileLine(tests), 'Default model · Default effort · No instructions');
+  assert.equal(profileLine(kilo), 'x/y · With instructions', 'no effort is shown for an agent without one');
+  assert.equal(profileHandle('  Code   Reviewer '), 'code-reviewer');
+  const view = readFileSync(join(REPO, 'desktop/ui/js/profilesview.js'), 'utf8');
+  assert.match(view, /send\(profileMessage\(profile\.id\)\)/, 'the instructions are fetched only to edit');
+  assert.match(view, /export function onProfile\(profile\) \{\n  if \(!profile \|\| profile\.id === undefined\) return;/, 'a reply without a profile is ignored');
+  assert.match(view, /takesEffort\(form\.agent\) \? field\(t\('Effort'\)/, 'the effort is only offered where the agent takes one');
+  assert.match(view, /askModelsOf\(form\.agent\)/, 'the models of the chosen agent are asked for');
+});
+
+test('choosing a profile pre-fills the agent, model and effort of the task box and the start carries only a profile that fits the agent', async () => {
+  const { prefillOf, profileFor } = await import('../js/profiles.js');
+  const { applyProfile, currentProfile, currentWho, setWho, state } = await import('../js/state.js');
+  const reviewer = { id: 1, name: 'Reviewer', agent: 'claude', model: 'claude-opus-5-5', effort: 'high', hasInstructions: true };
+  const tests = { id: 2, name: 'Tests', agent: 'codex', model: null, effort: null, hasInstructions: true };
+  assert.deepEqual(prefillOf(reviewer), { kind: 'claude', model: 'claude-opus-5-5', effort: 'high' });
+  assert.deepEqual(prefillOf({ ...reviewer, agent: 'kilo' }), { kind: 'kilo', model: 'claude-opus-5-5', effort: null });
+  assert.equal(profileFor([reviewer, tests], 1, 'claude'), reviewer);
+  assert.equal(profileFor([reviewer, tests], 1, 'codex'), null, 'a profile of another agent is not used');
+  assert.equal(profileFor([reviewer], 9, 'claude'), null);
+  state.overview = { kinds: ['claude', 'codex', 'terminal'], profiles: [reviewer, tests], agents: [] };
+  applyProfile(reviewer);
+  assert.equal(currentWho(), 'claude');
+  assert.equal(state.model.claude, 'claude-opus-5-5');
+  assert.equal(state.effort.claude, 'high');
+  assert.equal(currentProfile(), reviewer);
+  setWho('codex');
+  assert.equal(currentProfile(), null, 'another agent leaves the profile aside');
+  setWho('claude');
+  assert.equal(currentProfile(), reviewer, 'and coming back brings it again');
+  applyProfile(tests);
+  assert.equal(currentWho(), 'codex');
+  assert.equal(state.model.codex, undefined, 'a profile without a model starts with the default one');
+  assert.equal(state.effort.codex, undefined);
+  assert.equal(state.profile, 2);
+  state.overview = { kinds: ['claude', 'codex'], profiles: [reviewer], agents: [] };
+  assert.equal(currentProfile(), null, 'a deleted profile is no longer used');
+  applyProfile(null);
+  assert.equal(state.profile, null);
+  state.overview = null;
+  const composer = readFileSync(join(REPO, 'desktop/ui/js/composer.js'), 'utf8');
+  assert.match(composer, /profile: ai \? currentProfile\(\)\?\.id \?\? null : null,/, 'a terminal never starts with a profile');
+  assert.match(composer, /button\.hidden = profiles\.length === 0;/, 'without profiles the picker is not there');
+  const state_ = readFileSync(join(REPO, 'desktop/ui/js/state.js'), 'utf8');
+  assert.match(state_, /const PROFILE_KEY = 'octo\.profile';/, 'the last profile is remembered by the device in use');
+});
+
+test('the card of an agent opened with a profile names it, and the race and the settings know the profiles', async () => {
+  const { agentTip } = await import('../js/format.js');
+  assert.equal(agentTip({ name: 'one', kind: 'claude', model: 'claude-opus-5-5', profile: { id: 1, name: 'Reviewer' } }), 'one · claude · claude-opus-5-5 · @Reviewer');
+  assert.equal(agentTip({ name: 'two', kind: 'claude', profile: null }), 'two · claude');
+  const board = readFileSync(join(REPO, 'desktop/ui/js/board.js'), 'utf8');
+  assert.match(board, /title: agent\.profile \? agentTip\(agent\) : null/);
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  assert.match(main, /case 'profile':\n      onProfile\(message\);/);
+  assert.match(main, /onModelsHeard\(message\.kind\);/);
+  const protocol = rust('src/pwa/protocol.rs');
+  for (const kind of ['SaveProfile', 'UpdateProfile', 'DeleteProfile', 'Profile']) assert.match(protocol, new RegExp(`${kind} \\{`), kind);
+  const { translateHub, PT } = await import('../js/i18n.js');
+  assert.equal(translateHub('pt-BR', 'usage: /race <agent,agent…|@profile…> <task>, 2 to 4 AI agents'), 'uso: /race <agente,agente…|@perfil…> <tarefa>, de 2 a 4 agentes de IA');
+  assert.equal(translateHub('pt-BR', 'the profile Reviewer is for claude, not codex'), 'o perfil Reviewer é para claude, não para codex');
+  assert.equal(translateHub('pt-BR', 'there is no profile called @nobody'), 'não existe um perfil chamado @nobody');
+  assert.equal(translateHub('pt-BR', 'that profile no longer exists'), 'esse perfil não existe mais');
+  assert.equal(translateHub('en', 'that profile no longer exists'), 'that profile no longer exists');
+  for (const text of ['Profiles', 'New profile', 'No profile', 'Profile the agent starts with']) assert.ok(Object.hasOwn(PT, text), text);
+});
+
 test('a view that was just saved becomes the active one and the previous view is no longer offered for an update', async () => {
   const { SAVE_WAIT_MS, savedViewOf } = await import('../js/views.js');
   const { applyViewSetup, currentView, expectSavedView, setFilter, setSort, state } = await import('../js/state.js');
@@ -4910,7 +5029,7 @@ test('the routine limits, messages and words match the core and have pt-BR texts
 
 test('the routines have their own section in the settings and the overview redraws it', () => {
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
-  assert.match(main, /if \(state\.active === 'settings'\) showRoutines\(\);/);
+  assert.match(main, /if \(state\.active === 'settings'\) \{\n        showRoutines\(\);\n        showProfiles\(\);\n      \}/);
   assert.match(main, /for \(const item of ended\.alerts\)/);
   assert.match(main, /case 'routine':\n      onRoutine\(message\);\n      showRoutines\(true\);/);
   const protocol = rust('src/pwa/protocol.rs');

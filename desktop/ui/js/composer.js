@@ -7,9 +7,12 @@ import { MAX_ATTACHMENTS, fileName, kindColor, label, optionsTone, withAttachmen
 import { t } from './i18n.js';
 import { ICON_ATTACH, ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_OPTIONS, ICON_REMOTE, ICON_SHIELD } from './icons.js';
 import { flash } from './motion.js';
+import { profileLine, profilesOf } from './profiles.js';
 import {
+  applyProfile,
   currentEffort,
   currentModel,
+  currentProfile,
   currentWhere,
   currentWho,
   effortsOf,
@@ -166,6 +169,44 @@ function openWhoMenu() {
     ),
   );
   openMenu($('who'), items, true);
+}
+
+function profileItem(profile, current) {
+  const active = (profile ? profile.id : null) === (current ? current.id : null);
+  return h(
+    'button',
+    {
+      class: `menu-item${active ? ' active' : ''}`,
+      type: 'button',
+      role: 'menuitem',
+      title: profile ? profileLine(profile) : t('Start with the agent, model and effort chosen here'),
+      onclick: () => {
+        applyProfile(profile);
+        closeMenu();
+        renderComposer();
+        renderPalette();
+        $('task').focus();
+      },
+    },
+    profile ? h('span', { style: `color:${kindColor(profile.agent)}` }, profile.name) : h('span', null, t('No profile')),
+    active ? h('span', { class: 'check' }, '✓') : null,
+  );
+}
+
+function openProfileMenu() {
+  const current = currentProfile();
+  openMenu($('profile'), [profileItem(null, current), ...profilesOf(state.overview).map((profile) => profileItem(profile, current))], true);
+}
+
+function renderProfile() {
+  const button = $('profile');
+  const profiles = profilesOf(state.overview);
+  button.hidden = profiles.length === 0;
+  const current = currentProfile();
+  const name = current ? current.name : t('No profile');
+  button.replaceChildren(h('span', { class: 'value' }, name), svg(ICON_CHEVRON_DOWN));
+  button.setAttribute('aria-label', `${t('Profile the agent starts with')}: ${name}`);
+  button.title = current ? profileLine(current) : t('Profile the agent starts with');
 }
 
 function modelItem(kind, model, current) {
@@ -430,6 +471,7 @@ function submit(event) {
     remoteControl: state.remote && kind === 'claude',
     model: ai ? currentModel()?.id || null : null,
     effort: ai ? currentEffort()?.id || null : null,
+    profile: ai ? currentProfile()?.id ?? null : null,
     attachments: ai ? state.attachments : [],
   });
   if (ai) state.attachments = [];
@@ -470,6 +512,7 @@ function onKey(event) {
 
 export function renderComposer() {
   const who = currentWho();
+  renderProfile();
   $('who').replaceChildren(
     h('span', { class: 'value', style: `color:${kindColor(who)}` }, label(who)),
     svg(ICON_CHEVRON_DOWN),
@@ -492,6 +535,11 @@ export function initComposer() {
   $('task').addEventListener('input', () => {
     grow();
     renderPalette();
+  });
+  $('profile').addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (!menuShown()) openProfileMenu();
+    else closeMenu();
   });
   $('who').addEventListener('click', (event) => {
     event.stopPropagation();

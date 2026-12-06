@@ -1,5 +1,6 @@
 import { deviceStorage as storage } from './device.js';
 import { emptyFilter, filterAgents, formatFilter, migrateProjects, parseFilter } from './filter.js';
+import { profileFor, profilesOf, takesEffort } from './profiles.js';
 import { SAVE_WAIT_MS, canSaveView, savedViewOf, viewStatus, viewsOf } from './views.js';
 import { DEFAULT_GRID_SIZE, DEFAULT_SORT, GRID_SIZES, OCTO_TAB, OVERVIEW_TAB, SORTS, arrangeTabs, chosenEffort, chosenModel, effortChoices, inOrder, sortAgents } from './format.js';
 
@@ -13,6 +14,7 @@ const BYPASS_KEY = 'orkai.bypass';
 const REMOTE_KEY = 'orkai.remote';
 const MODEL_KEY = 'octo.model';
 const EFFORT_KEY = 'octo.effort';
+const PROFILE_KEY = 'octo.profile';
 const TABS_KEY = 'orkai.tabs';
 const PINNED_TABS_KEY = 'octo.pinnedTabs';
 const OCTO_TAB_KEY = 'octo.octoTab';
@@ -61,6 +63,7 @@ export const state = {
   remote: storage.get(REMOTE_KEY) === 'on',
   model: savedModels && typeof savedModels === 'object' && !Array.isArray(savedModels) ? savedModels : {},
   effort: savedEfforts && typeof savedEfforts === 'object' && !Array.isArray(savedEfforts) ? savedEfforts : {},
+  profile: Number(storage.get(PROFILE_KEY)) || null,
   models: {},
   attachments: [],
   history: [],
@@ -285,6 +288,23 @@ export function setEffort(kind, id) {
   if (id) state.effort[kind] = id;
   else delete state.effort[kind];
   storage.set(EFFORT_KEY, JSON.stringify(state.effort));
+}
+
+export function currentProfile() {
+  return profileFor(profilesOf(state.overview), state.profile, currentWho());
+}
+
+export function setProfile(id) {
+  state.profile = id;
+  storage.set(PROFILE_KEY, id === null ? null : String(id));
+}
+
+export function applyProfile(profile) {
+  if (!profile) return setProfile(null);
+  setWho(profile.agent);
+  setModel(profile.agent, profile.model || null);
+  setEffort(profile.agent, takesEffort(profile.agent) ? profile.effort || null : null);
+  return setProfile(profile.id);
 }
 
 export function setRemote(on) {

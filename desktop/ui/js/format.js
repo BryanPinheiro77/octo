@@ -239,7 +239,7 @@ export function shortModel(id) {
   return claude ? claude[1] : name.split('-').slice(0, 2).join('-');
 }
 
-export const agentTip = (agent) => [agent.name, label(agent.kind), agent.model].filter(Boolean).join(' · ');
+export const agentTip = (agent) => [agent.name, label(agent.kind), agent.model, agent.profile ? `@${agent.profile.name}` : null].filter(Boolean).join(' · ');
 export const agentsTip = (list) => list.map(agentTip).join('\n');
 
 const pad2 = (value) => String(value).padStart(2, '0');

@@ -15,6 +15,7 @@ use crate::model::{AgentId, AgentKind, AgentRecord, AgentState, ModelChoice, New
 use crate::models;
 use crate::orchestrator::{relay, runner};
 use crate::paths::{expand_tilde, user_home};
+use crate::profiles::{self, Profile, Racer, parse_racers};
 use crate::project;
 use crate::protocol::{ClientMsg, Snapshot};
 use crate::pullrequest::{self, Problem, Request};
@@ -157,6 +158,15 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
             None => notice(reply, Tone::Error, "that routine no longer exists"),
         },
         PhoneMsg::RunRoutine { id } => reported(hub.run_routine_now(id), reply),
+        PhoneMsg::SaveProfile { profile } => reported(hub.save_profile(&profile), reply),
+        PhoneMsg::UpdateProfile { id, profile } => reported(hub.update_profile(id, &profile), reply),
+        PhoneMsg::DeleteProfile { id } => reported(hub.delete_profile(id), reply),
+        PhoneMsg::Profile { id } => match hub.profile(id) {
+            Some(profile) => {
+                let _ = reply.send(Event::Reply(BridgeMsg::Profile(profile)));
+            }
+            None => notice(reply, Tone::Error, "that profile no longer exists"),
+        },
         PhoneMsg::Consumption => {
             let _ = reply.send(Event::Reply(BridgeMsg::Consumption(hub.consumption())));
         }
@@ -357,11 +367,11 @@ pub fn task_with_attachments(task: &str, files: &[PathBuf]) -> String {
 }
 
 pub(crate) struct Launch {
-    draft: NewAgent,
+    pub(crate) draft: NewAgent,
     isolate: bool,
     bypass: bool,
     remote_control: bool,
-    choice: ModelChoice,
+    pub(crate) choice: ModelChoice,
 }
 
 impl Launch {
@@ -384,8 +394,19 @@ pub(crate) fn prepare(hub: &Hub, request: StartRequest) -> Result<Launch, String
 }
 
 fn prepare_named(hub: &Hub, request: StartRequest, named: Option<String>) -> Result<Launch, String> {
-    let StartRequest { kind, session, cwd, task, worktree, bypass, remote_control, model, effort, attachments } =
-        request;
+    let StartRequest {
+        kind,
+        session,
+        cwd,
+        task,
+        worktree,
+        bypass,
+        remote_control,
+        model,
+        effort,
+        attachments,
+        profile,
+    } = request;
     if !hub.kinds().contains(&kind) {
         return Err(format!("{} is not installed on {}", kind.label(), hub.host()));
     }
@@ -397,6 +418,19 @@ fn prepare_named(hub: &Hub, request: StartRequest, named: Option<String>) -> Res
         return Err(format!("session {session} does not exist"));
     }
     let files = resolve_attachments(if kind.is_ai() { &attachments } else { &[] })?;
+    let profile = match profile {
+        Some(id) => Some(hub.profile(id).ok_or_else(|| "that profile no longer exists".to_string())?),
+        None => None,
+    };
+    if let Some(profile) = profile.as_ref().filter(|profile| profile.agent != kind) {
+        return Err(format!("the profile {} is for {}, not {}", profile.name, profile.agent.label(), kind.label()));
+    }
+    let model = model
+        .filter(|model| !model.trim().is_empty())
+        .or_else(|| profile.as_ref().and_then(|profile| profile.model.clone()));
+    let effort = effort
+        .filter(|effort| !effort.trim().is_empty())
+        .or_else(|| profile.as_ref().and_then(|profile| profile.effort.clone()));
     let model = model.map(|model| model.trim().to_string()).filter(|model| !model.is_empty() && kind.is_ai());
     if model.as_deref().is_some_and(|model| !models::is_valid_id(model)) {
         return Err("that model name is not valid".to_string());
@@ -412,7 +446,7 @@ fn prepare_named(hub: &Hub, request: StartRequest, named: Option<String>) -> Res
         isolate: worktree && kind.is_ai(),
         bypass: bypass && kind.is_ai(),
         remote_control: remote_control && kind == AgentKind::Claude,
-        choice: ModelChoice { model, effort },
+        choice: ModelChoice { model, effort, profile: profile.map(|profile| profile.usage()) },
     })
 }
 
@@ -430,6 +464,7 @@ pub(crate) fn start_routine(hub: &Hub, routine: &Routine, at: u64) -> Result<Age
         model: None,
         effort: None,
         attachments: Vec::new(),
+        profile: None,
     };
     prepare_named(hub, request, Some(name))?.run(hub).map_err(|err| format!("could not start the agent: {err}"))
 }
@@ -798,6 +833,7 @@ fn cross_review(hub: &Arc<Hub>, agent: AgentId, reviewer: &str, reply: &Sender<E
             model: None,
             effort: None,
             attachments: Vec::new(),
+            profile: None,
         },
         reply,
     );
@@ -867,6 +903,7 @@ fn run_skill(hub: &Arc<Hub>, run: SkillRun, reply: &Sender<Event>) {
         model: run.model,
         effort: run.effort,
         attachments: Vec::new(),
+        profile: None,
     };
     start(hub, request, reply);
 }
@@ -881,6 +918,22 @@ pub fn race_kinds(kinds: &[AgentKind], installed: &[AgentKind]) -> Result<(), St
     }
 }
 
+pub fn race_entries(
+    known: &profiles::Profiles,
+    racers: Vec<Racer>,
+) -> Result<Vec<(AgentKind, Option<Profile>)>, String> {
+    racers
+        .into_iter()
+        .map(|racer| match racer {
+            Racer::Kind(kind) => Ok((kind, None)),
+            Racer::Profile(name) => known
+                .by_handle(&name)
+                .map(|profile| (profile.agent, Some(profile.clone())))
+                .ok_or_else(|| format!("there is no profile called @{name}")),
+        })
+        .collect()
+}
+
 fn race(
     hub: &Arc<Hub>,
     session: String,
@@ -890,9 +943,20 @@ fn race(
     remote_control: bool,
     reply: &Sender<Event>,
 ) {
-    let Some((kinds, task)) = parse_race(line) else {
-        return notice(reply, Tone::Error, format!("usage: /race <agent,agent…> <task>, 2 to {MAX_RACERS} AI agents"));
+    let racers = parse_racers(line)
+        .or_else(|| parse_race(line).map(|(kinds, task)| (kinds.into_iter().map(Racer::Kind).collect(), task)));
+    let Some((racers, task)) = racers else {
+        return notice(
+            reply,
+            Tone::Error,
+            format!("usage: /race <agent,agent…|@profile…> <task>, 2 to {MAX_RACERS} AI agents"),
+        );
     };
+    let entries = match race_entries(&hub.profiles(), racers) {
+        Ok(entries) => entries,
+        Err(err) => return notice(reply, Tone::Error, err),
+    };
+    let kinds: Vec<AgentKind> = entries.iter().map(|(kind, _)| *kind).collect();
     if let Err(err) = race_kinds(&kinds, &hub.kinds()) {
         return notice(reply, Tone::Error, err);
     }
@@ -903,21 +967,27 @@ fn race(
     let race = now_ms();
     let mut chosen: Vec<String> = Vec::new();
     let mut drafts = Vec::new();
-    for kind in kinds {
-        let text = format!("{} {task}", kind.label());
+    for (kind, profile) in entries {
+        let who = profile.as_ref().map_or_else(|| kind.label().to_string(), |profile| profile.name.clone());
+        let text = format!("{who} {task}");
         let name =
             default_agent_name(kind, &text, |name| hub.name_taken(&session, name) || chosen.iter().any(|c| c == name));
         chosen.push(name.clone());
-        drafts.push(NewAgent { session: session.clone(), name, kind, cwd: cwd.clone(), task: task.clone() });
+        let choice = ModelChoice {
+            model: profile.as_ref().and_then(|profile| profile.model.clone()),
+            effort: profile.as_ref().and_then(|profile| profile.effort.clone()),
+            profile: profile.map(|profile| profile.usage()),
+        };
+        drafts.push((NewAgent { session: session.clone(), name, kind, cwd: cwd.clone(), task: task.clone() }, choice));
     }
     notice(reply, Tone::Info, format!("racing {} in their own worktrees…", chosen.join(", ")));
     let (hub, reply) = (Arc::clone(hub), reply.clone());
     spawn("orkai-pwa-race", move || {
-        for draft in drafts {
+        for (draft, choice) in drafts {
             let bypass = bypass && draft.kind.is_ai();
             let remote_control = remote_control && draft.kind == AgentKind::Claude;
             let name = draft.name.clone();
-            if let Err(err) = hub.launcher().create_in_race(draft, DEFAULT_SIZE, bypass, remote_control, race) {
+            if let Err(err) = hub.launcher().create_in_race(draft, DEFAULT_SIZE, bypass, remote_control, race, choice) {
                 notice(&reply, Tone::Error, format!("could not start {name}: {err}"));
             }
             hub.nudge();
@@ -1474,6 +1544,39 @@ rm -rf",
         assert!(resolve_attachments(&many).unwrap_err().contains("up to 20"));
         assert_eq!(resolve_attachments(&many[..MAX_ATTACHMENTS]).unwrap(), [shot]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_race_of_profiles_runs_each_racer_as_the_agent_of_its_profile_and_refuses_a_name_nobody_has() {
+        let draft = |name: &str, agent: AgentKind| profiles::Draft {
+            name: name.into(),
+            agent,
+            model: None,
+            effort: None,
+            instructions: format!("be {name}"),
+        };
+        let mut known = profiles::Profiles::default();
+        known.add(&draft("Reviewer", AgentKind::Claude)).unwrap();
+        known.add(&draft("Test Writer", AgentKind::Codex)).unwrap();
+        let (racers, task) = parse_racers("@reviewer @test-writer,cc write the tests").unwrap();
+        assert_eq!(task, "write the tests");
+        let entries = race_entries(&known, racers).unwrap();
+        let shown: Vec<(AgentKind, Option<&str>)> =
+            entries.iter().map(|(kind, profile)| (*kind, profile.as_ref().map(|p| p.name.as_str()))).collect();
+        assert_eq!(
+            shown,
+            [(AgentKind::Claude, Some("Reviewer")), (AgentKind::Codex, Some("Test Writer")), (AgentKind::Claude, None)]
+        );
+        let (racers, _) = parse_racers("@reviewer @nobody go").unwrap();
+        assert_eq!(race_entries(&known, racers).unwrap_err(), "there is no profile called @nobody");
+        let (racers, _) = parse_racers("@reviewer,codex go").unwrap();
+        let kinds: Vec<AgentKind> = race_entries(&known, racers).unwrap().iter().map(|(kind, _)| *kind).collect();
+        assert!(
+            race_kinds(&kinds, &[AgentKind::Claude]).unwrap_err().contains("codex"),
+            "an agent that is not installed"
+        );
+        assert!(parse_racers("cc,codex fix").is_none(), "the plain syntax is still parsed by parse_race");
+        assert!(parse_race("cc,codex fix").is_some());
     }
 
     #[test]
