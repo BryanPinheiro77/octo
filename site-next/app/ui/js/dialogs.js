@@ -23,6 +23,7 @@ function close() {
 
 const MENU_GAP = 6;
 const MENU_MARGIN = 8;
+const MENU_MIN_HEIGHT = 120;
 
 export function menuShown() {
   return !$('menu').hidden && menuClosing === null;
@@ -46,6 +47,22 @@ export function closeMenu() {
   }, motionMs('--motion-fast'));
 }
 
+export function menuItem(text, act) {
+  return h(
+    'button',
+    {
+      class: 'menu-item',
+      type: 'button',
+      role: 'menuitem',
+      onclick: () => {
+        closeMenu();
+        act();
+      },
+    },
+    h('span', null, text),
+  );
+}
+
 export function openMenu(anchor, items, above, onClose = null) {
   const menu = $('menu');
   menuEnded();
@@ -57,6 +74,9 @@ export function openMenu(anchor, items, above, onClose = null) {
   menu.replaceChildren(...items);
   menu.hidden = false;
   const box = anchor.getBoundingClientRect();
+  const frame = floating(menu);
+  const room = above ? box.top - MENU_GAP - MENU_MARGIN : frame.view.height - box.bottom - MENU_GAP - MENU_MARGIN;
+  menu.style.maxHeight = `${Math.max(MENU_MIN_HEIGHT, room) / frame.scale}px`;
   const spot = floating(menu);
   const left = Math.min(box.left, spot.view.width - spot.width - MENU_MARGIN);
   spot.moveTo(Math.max(MENU_MARGIN, left), above ? Math.max(MENU_MARGIN, box.top - spot.height - MENU_GAP) : box.bottom + MENU_GAP);
@@ -81,10 +101,10 @@ export function confirm({ title, text, code, action, danger }) {
   });
 }
 
-export function ask({ title, text, value, action, placeholder }) {
+export function ask({ title, text, value, action, placeholder, maxLength }) {
   return new Promise((resolve) => {
     const dialog = $('dialog');
-    const field = h('input', { class: 'field', value: value || '', placeholder: placeholder || '', spellcheck: 'false' });
+    const field = h('input', { class: 'field', value: value || '', placeholder: placeholder || '', spellcheck: 'false', maxlength: maxLength ? String(maxLength) : null });
     const done = (answer) => {
       dialog.removeEventListener('close', cancel);
       close();

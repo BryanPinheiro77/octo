@@ -1,10 +1,11 @@
 import { deviceStorage } from './device.js';
 import { $, h, keep, place, svg } from './dom.js';
 import { tools } from './board.js';
-import { activity, alive, arrangeGrid, column, elapsed, glyph, gridShape, kindColor, label, previewRows } from './format.js';
+import { DEFAULT_SORT, activity, alive, arrangeGrid, column, elapsed, glyph, gridShape, kindColor, label, previewRows } from './format.js';
 import { t } from './i18n.js';
 import { ICON_EXPAND, ICON_PLUS } from './icons.js';
-import { agents, now, state, visible } from './state.js';
+import { noMatches } from './filterbar.js';
+import { agents, currentSort, inSession, now, state, visible } from './state.js';
 import { Terminal, run } from './terminal.js';
 import { toast } from './toast.js';
 
@@ -25,7 +26,8 @@ export function gridAgents() {
   if (next.order.join() !== arrangement.order.join()) deviceStorage.set(ORDER_KEY, JSON.stringify(next.order));
   arrangement = next;
   const position = new Map(next.order.map((id, index) => [id, index]));
-  return [...visible()].sort((a, b) => position.get(a.id) - position.get(b.id));
+  const shown = visible();
+  return currentSort() === DEFAULT_SORT ? [...shown].sort((a, b) => position.get(a.id) - position.get(b.id)) : shown;
 }
 
 export function rowsOnScreen() {
@@ -158,7 +160,7 @@ export function renderGrid(handlers) {
     else showScreen(node, agent);
     return node;
   });
-  place(grid, nodes.length ? nodes : [newAgentTile()]);
+  place(grid, nodes.length ? nodes : [inSession().length ? noMatches('grid') : newAgentTile()]);
   if (focused && live.agent !== null) live.terminal.focus();
   const current = list.find((agent) => agent.id === live.agent);
   if (current && alive(current) && !current.starting && live.terminal.stale(current.id)) {

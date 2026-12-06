@@ -1,13 +1,22 @@
 import { nextAttention, rename, renderAgent, renderAgentHead, renderStatus, restartWhenStopped } from './agent.js';
 import { checkAgentUpdates, watchAgentUpdates } from './agentupdates.js';
 import { detectAlerts, notice, windowTitle } from './alerts.js';
-import { openProjectMenu, renderBoard, renderHead, spinBoard, stopOrRemove, tickBoard } from './board.js';
+import { filterContext, focusFacts } from './filter.js';
+import { outsideFocus } from './focus.js';
+import { currentScope } from './focusmenu.js';
+import { DESKTOP_CHANNEL, alertFires, quietHere, rulesOf } from './mute.js';
+import { renderBoard, renderHead, spinBoard, stopOrRemove, tickBoard } from './board.js';
 import { mark, usesKai } from './brand.js';
+import { checksAlert, checksNotice, detectChecksAlerts } from './pr.js';
+import { detectRoutineAlerts, failedRoutineAlert, failedRoutineNotice, freshRoutineFailures, readRoutineSeen, ROUTINE_SEEN_KEY, routineAlert, routineNotice } from './routines.js';
+import { askPrPreview, askToFix } from './prmenu.js';
+import { initQueue } from './queue.js';
 import { initComposer, renderComposer, renderPalette, setCommandRunner, toggleWorktree } from './composer.js';
 import { renameSession, runCommand } from './commands.js';
-import { activeDevice, agentToReopen, switchDevice } from './device.js';
+import { activeDevice, agentToReopen, scopedKey, switchDevice } from './device.js';
 import { currentDevice, linkStopped, renderLinkProblem, watchDevices } from './devices.js';
-import { closeMenu, confirm, menuShown, showCompare, showDiff, showTests } from './dialogs.js';
+import { confirm, showCompare, showDiff, showTests } from './dialogs.js';
+import { focusFilterBar, initFilterBar, renderFilterBar } from './filterbar.js';
 import { showFolderMade, showFolderSearch, showFolders } from './folders.js';
 import { $, svg } from './dom.js';
 import { initAgentDrag } from './drag.js';
@@ -23,9 +32,15 @@ import { initNotes } from './notes.js';
 import { initOcto, renderOcto, renderOctoNav, showActivity, showInstructions, tickOcto } from './octo.js';
 import { needsCount, orchestratorView, viewRequest } from './orchestrator.js';
 import { openPairing, watchPhone } from './pair.js';
-import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, watchInstalls } from './settings.js';
+import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, showProfiles, showRoutines, watchInstalls } from './settings.js';
+import { showConsumption } from './consumptionview.js';
+import { initSearchView, onSearchResults } from './searchview.js';
+import { onModelsHeard, onProfile } from './profilesview.js';
+import { onRoutine } from './routinesview.js';
+import { onTrash, trashShown } from './trashview.js';
+import { trashMessage, trashedNotice } from './trash.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
-import { findAgent, inSession, saveTabs, selectSession, setGridSize, setView, state, visible } from './state.js';
+import { findAgent, inSession, now, saveTabs, selectSession, setGridSize, setView, state, visible } from './state.js';
 import { initStatusBar, renderStatusBar } from './statusbar.js';
 import { RemoteView } from './remoteterm.js';
 import { initTabs, renderTabs, tabShown } from './tabs.js';
@@ -57,7 +72,7 @@ let terminal = null;
 let watchedState = null;
 let pageAfterReload = null;
 let agentAfterReload = null;
-const alerting = { previous: new Map(), last: new Map(), title: null };
+const alerting = { previous: new Map(), last: new Map(), checks: new Map(), remembered: new Map(), routines: new Map(), routineSeen: readRoutineSeen(window.sessionStorage, scopedKey(ROUTINE_SEEN_KEY, REMOTE)), title: null };
 
 function sessionNames() {
   return state.overview ? state.overview.sessions.map((session) => session.name) : [];
@@ -221,8 +236,9 @@ function openTab(id) {
   else openAgent(findAgent(id));
 }
 
-function openAgent(agent) {
+function openAgent(agent, hitLine = null) {
   if (!agent) return;
+  const line = Number.isInteger(hitLine) ? hitLine : null;
   deactivateGrid();
   if (agent.session !== state.session) selectSession(agent.session);
   if (!state.tabs.includes(agent.id)) {
@@ -238,9 +254,11 @@ function openAgent(agent) {
     state.details = null;
     state.detailsAt = 0;
     askDetails();
-    terminal.open(agent.id).catch((err) => toast(t('could not open the terminal: {error}', { error: err }), 'error'));
+    terminal.open(agent.id, true, line).catch((err) => toast(t('could not open the terminal: {error}', { error: err }), 'error'));
     watchedState = agent.state;
     if (agent.state === 'done') send({ type: 'seen', agent: agent.id });
+  } else if (line !== null) {
+    terminal.scrollToLine(line);
   }
   terminal.focus();
 }
@@ -282,13 +300,36 @@ function markSeenWhileWatching() {
 }
 
 function raiseAlerts(agents) {
-  const { alerts, states } = detectAlerts(alerting.previous, agents, watching() && document.hasFocus() ? state.active : null, Date.now(), alerting.last);
+  const { alerts: finished, states } = detectAlerts(alerting.previous, agents, watching() && document.hasFocus() ? state.active : null, Date.now(), alerting.last);
   alerting.previous = states;
-  if (alerts.length) {
-    for (const alert of alerts) toast(notice(alert).text, notice(alert).tone);
-    invoke('alert', { alerts, language: language() }).catch((err) => toast(t('could not alert: {error}', { error: err }), 'warn'));
+  const failing = detectChecksAlerts(alerting.checks, agents, alerting.remembered);
+  alerting.checks = failing.signatures;
+  alerting.remembered = failing.remembered;
+  for (const item of failing.remember) send({ type: 'prAlerted', agent: item.agent, signature: item.signature });
+  const ended = detectRoutineAlerts(alerting.routines, agents);
+  alerting.routines = ended.results;
+  const raised = freshRoutineFailures(alerting.routineSeen, state.overview);
+  if (raised.seen !== alerting.routineSeen && raised.seen !== null) {
+    try {
+      window.sessionStorage.setItem(scopedKey(ROUTINE_SEEN_KEY, REMOTE), String(raised.seen));
+    } catch {}
   }
-  const title = windowTitle(agents);
+  alerting.routineSeen = raised.seen;
+  const alerts = [...finished, ...failing.alerts.map(checksAlert), ...ended.alerts.map(routineAlert), ...raised.fresh.map((item) => failedRoutineAlert(item, hubText))];
+  const scope = currentScope();
+  if (alerts.length) {
+    const rules = rulesOf(state.overview);
+    const byId = new Map(agents.map((agent) => [agent.id, agent]));
+    const outside = (alert) => outsideFocus(scope, byId.get(alert.id));
+    const context = filterContext(agents, state.usage || [], agents);
+    for (const alert of finished) if (alertFires(rules, alert, DESKTOP_CHANNEL, now(), outside)) toast(notice(alert).text, notice(alert).tone);
+    for (const agent of failing.alerts) if (alertFires(rules, checksAlert(agent), DESKTOP_CHANNEL, now(), outside)) toast(checksNotice(agent), 'warn', { label: t('Ask the agent to fix'), run: () => askToFix(agent) });
+    for (const item of ended.alerts) if (alertFires(rules, routineAlert(item), DESKTOP_CHANNEL, now(), outside)) toast(routineNotice(item).text, routineNotice(item).tone);
+    for (const item of raised.fresh) toast(failedRoutineNotice(item).text, failedRoutineNotice(item).tone);
+    const facts = (alert) => ({ ...alert, facts: focusFacts(byId.get(alert.id) || alert, context) });
+    invoke('alert', { alerts: alerts.map(facts), language: language(), remote: Boolean(REMOTE) }).catch((err) => toast(t('could not alert: {error}', { error: err }), 'warn'));
+  }
+  const title = windowTitle(agents, (agent) => quietHere(rulesOf(state.overview), agent, now()) || outsideFocus(scope, agent));
   if (title !== alerting.title) {
     alerting.title = title;
     currentWindow().setTitle(title).catch(() => {});
@@ -356,6 +397,10 @@ function onMessage(message) {
       }
       raiseAlerts(message.agents);
       render();
+      if (state.active === 'settings') {
+        showRoutines();
+        showProfiles();
+      }
       if (remoteView) remoteView.settle();
       reopenTerminal();
       if (agentAfterReload !== null) {
@@ -370,7 +415,8 @@ function onMessage(message) {
     case 'usage':
       state.usage = message.entries;
       state.usageAt = Date.now();
-      renderSidebar(onSelect, openAgent);
+      render();
+      if (state.active === null) renderFilterBar();
       renderStatusBar();
       break;
     case 'orchestrator':
@@ -410,6 +456,7 @@ function onMessage(message) {
     case 'models':
       state.models[message.kind] = { list: message.models, at: Date.now() };
       renderComposer();
+      onModelsHeard(message.kind);
       if (state.active === OCTO_TAB) renderOcto();
       break;
     case 'skills':
@@ -421,6 +468,31 @@ function onMessage(message) {
       break;
     case 'trustAsk':
       confirmTrust(message);
+      break;
+    case 'prPreview':
+      askPrPreview(message);
+      break;
+    case 'routine':
+      onRoutine(message);
+      showRoutines(true);
+      break;
+    case 'profile':
+      onProfile(message);
+      break;
+    case 'consumption':
+      showConsumption(message);
+      break;
+    case 'trash':
+      onTrash(message);
+      break;
+    case 'trashed': {
+      const trashed = trashedNotice(message);
+      toast(trashed.text, 'info', { label: trashed.action.label, run: () => send(trashed.action.message) });
+      if (trashShown()) send(trashMessage());
+      break;
+    }
+    case 'searchResults':
+      if (onSearchResults(message)) render();
       break;
     case 'tests':
       showTests(message);
@@ -514,6 +586,7 @@ function overviewShortcut(event) {
   else if (plain && key === 't') toggleWorktree();
   else if (plain && key === 'r') send({ type: 'recover', session: state.session });
   else if (plain && key === 'p') openPairing();
+  else if (plain && key === 'k') focusFilterBar();
   else if (plain && key === 'e' && focused) rename(focused);
   else if (event.key === 'Delete' && !event.ctrlKey && !event.altKey && focused) stopOrRemove(focused);
   else if (event.altKey && !event.ctrlKey && event.key === 'ArrowUp') switchSession(-1);
@@ -658,6 +731,7 @@ function start() {
   initAgentDrag(render);
   initTerminal();
   initComposer();
+  initQueue(() => findAgent(state.active));
   initUiZoom();
   initTooltips();
   initFlyout();
@@ -667,11 +741,8 @@ function start() {
   $('recover').addEventListener('click', () => send({ type: 'recover', session: state.session }));
   $('session-title').addEventListener('dblclick', () => state.session && renameSession(state.session));
   $('agent-title').addEventListener('dblclick', () => watching() && findAgent(state.active) && rename(findAgent(state.active)));
-  $('project').addEventListener('click', (event) => {
-    event.stopPropagation();
-    if (!menuShown()) openProjectMenu(onFilter);
-    else closeMenu();
-  });
+  initFilterBar(onFilter);
+  initSearchView(({ agent, line }) => openAgent(findAgent(agent), line));
   for (const button of $('views').children) {
     button.addEventListener('click', () => {
       setView(button.dataset.view);

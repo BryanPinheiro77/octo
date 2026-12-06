@@ -1,11 +1,16 @@
 import { rename } from './agent.js';
 import { $, h, svg } from './dom.js';
 import { closeMenu, menuShown, openMenu } from './dialogs.js';
+import { muteFlag, muteSignature, rulesOf } from './mute.js';
+import { handoffItems, planFlag, planSignature } from './handoffmenu.js';
+import { prSignature } from './pr.js';
+import { prFlag, prItems } from './prmenu.js';
+import { agentMuteItems } from './mutemenu.js';
 import { initTabDrag } from './drag.js';
 import { OVERVIEW_TAB, glyph, moveTab, tabRange } from './format.js';
 import { t } from './i18n.js';
 import { ICON_CHEVRON_DOWN, ICON_OVERVIEW, ICON_PIN } from './icons.js';
-import { agents, findAgent, pinTab, saveTabs, state } from './state.js';
+import { agents, findAgent, now, pinTab, saveTabs, state } from './state.js';
 
 let actions = null;
 let rowPainters = [];
@@ -114,6 +119,9 @@ function tabMenu(event, id) {
     item(pinned ? t('Unpin tab') : t('Pin tab'), () => setTabPinned(id, !pinned)),
     at > low ? item(t('Move left'), () => shiftTab(id, -1)) : null,
     at < high ? item(t('Move right'), () => shiftTab(id, 1)) : null,
+    ...(findAgent(id) ? agentMuteItems(findAgent(id)) : []),
+    ...(findAgent(id) ? handoffItems(findAgent(id)) : []),
+    ...(findAgent(id) ? prItems(findAgent(id)) : []),
     closable(id) ? item(t('Close'), () => actions.close(id)) : null,
   ];
   openMenu(event.currentTarget, items.filter(Boolean), false);
@@ -142,6 +150,9 @@ function tabButton(id) {
     },
     info.mark,
     h('span', { class: info.labelClass }, info.name),
+    findAgent(id) ? muteFlag(rulesOf(state.overview), findAgent(id), now()) : null,
+    findAgent(id) ? planFlag(findAgent(id), true) : null,
+    findAgent(id) ? prFlag(findAgent(id), true) : null,
     info.badge ? h('span', { class: 'tab-badge' }, String(info.badge)) : null,
     pinned ? unpinner(id, info.name) : closable(id) ? closer(id, info.name) : null,
   );
@@ -195,7 +206,7 @@ export function renderTabs() {
     if (id === OVERVIEW_TAB) return id;
     if (Object.hasOwn(actions.pages, id)) return [id, pageBadge(id)];
     const agent = findAgent(id);
-    return agent ? [id, agent.name, agent.state, agent.kind, agent.starting] : null;
+    return agent ? [id, agent.name, agent.state, agent.kind, planSignature(agent), prSignature(agent), agent.starting, muteSignature(rulesOf(state.overview), agent, now())] : null;
   })]);
   if (host.dataset.signature === signature) return;
   host.dataset.signature = signature;

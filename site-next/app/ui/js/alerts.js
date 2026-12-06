@@ -1,4 +1,5 @@
 import { t } from './i18n.js';
+import { runsAgent } from './routines.js';
 
 export const ALERT_REPEAT_MS = 15_000;
 export const APP_TITLE = 'Octo';
@@ -12,7 +13,7 @@ export function detectAlerts(previous, agents, viewing, now, lastAlerts) {
     states.set(agent.id, agent.state);
     const before = previous.get(agent.id);
     if (!ai(agent) || before === undefined || agent.id === viewing) continue;
-    const finished = agent.state === 'done' && before !== 'done';
+    const finished = agent.state === 'done' && before !== 'done' && !runsAgent(agent);
     const needsYou = agent.state === 'paused' && before !== 'paused';
     if (!finished && !needsYou) continue;
     const last = lastAlerts.get(agent.id);
@@ -24,6 +25,7 @@ export function detectAlerts(previous, agents, viewing, now, lastAlerts) {
       kind: agent.kind,
       state: agent.state,
       session: agent.session,
+      project: agent.project,
       cwd: agent.cwd,
       activity: agent.activity,
     });
@@ -31,9 +33,9 @@ export function detectAlerts(previous, agents, viewing, now, lastAlerts) {
   return { alerts, states };
 }
 
-export function windowTitle(agents) {
+export function windowTitle(agents, quiet = () => false) {
   const waiting = agents.filter((agent) => ai(agent) && agent.state === 'paused').length;
-  const done = agents.filter((agent) => ai(agent) && agent.state === 'done').length;
+  const done = agents.filter((agent) => ai(agent) && agent.state === 'done' && !quiet(agent)).length;
   const parts = [waiting ? `‖${waiting}` : '', done ? `✔${done}` : ''].filter(Boolean);
   return parts.length ? `${parts.join(' ')} · ${APP_TITLE}` : APP_TITLE;
 }

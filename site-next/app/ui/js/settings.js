@@ -1,11 +1,14 @@
 import { ACCENT_DEFAULT, ACCENT_PRESETS, HUE_MAX, hexToRgb, hueOf, normalizeHex, rgbToHex, withHue } from './accent.js';
 import { $, floating, h, storage, svg } from './dom.js';
 import { confirm } from './dialogs.js';
+import { clampWarn } from './handoff.js';
 import { alive, installKind, joinArgs, kindColor, label, soundFlip, soundOn, splitArgs, volumeChanges } from './format.js';
 import { LANGUAGES, language, setLanguage, t } from './i18n.js';
 import { ICON_BELL, ICON_BELL_OFF } from './icons.js';
 import { choose, hideTip, motion, reducedMotion, rise, settle, slideThumb } from './motion.js';
 import { NOTES, noteBlock } from './notes.js';
+import { profilesSection, profilesSignature } from './profilesview.js';
+import { routinesSection, routinesSignature } from './routinesview.js';
 import { agents, state } from './state.js';
 import { ACCENT_KEY, DEFAULT_THEME, KAI_KEY, KAI_ON, OLD_THEME, THEME_KEY, accentChoice, applyAccent, applyTheme, kaiChoice, shownAccent, shownTheme, themeChoice } from './theme.js';
 import { toast } from './toast.js';
@@ -43,6 +46,8 @@ let openAgent = () => {};
 const pendingInstalls = new Map();
 let shownSection = 'Appearance';
 let update = null;
+let shownRoutines = '';
+let shownProfiles = '';
 
 export { accentChoice, applyTheme, kaiChoice, themeChoice };
 
@@ -564,6 +569,8 @@ function alertsSection() {
       t('Falling tone when an agent waits for you, rising when it finishes. Off plays no sound.'),
       h('div', { class: 'setting-controls' }, h('button', { class: 'link-button', type: 'button', onclick: playChimes }, t('Play')), toggle(config.notify_sound, (on) => save({ notify_sound: on }), t('Octo chime'))),
     ),
+    row(t('Warn when a plan is running out'), t('An agent shows a warning, with a way to continue its task in another agent, once its plan passes this percent.'), field(String(config.plan_warn_percent), '80', (value) => save({ plan_warn_percent: clampWarn(value) }), 'narrow')),
+    row(t('Continue by itself when a plan is full'), t('When the plan of a working agent reaches 100%, an agent of another plan takes over in the same folder. Once per agent.'), toggle(config.plan_auto_continue, (on) => save({ plan_auto_continue: on }), t('Continue by itself when a plan is full'))),
     row(t('Volume'), soundOn(config) ? t('How loud the chime plays. The volume of the system stays as it is.') : t('The sound is off. Moving this turns it back on.'), volumeControl()),
     h(
       'div',
@@ -610,7 +617,7 @@ function updatesSection() {
   );
 }
 
-const SECTIONS = { Appearance: appearanceSection, Agents: agentsSection, Alerts: alertsSection, Phone: phoneSection, Updates: updatesSection };
+const SECTIONS = { Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Routines: () => routinesSection(openAgent, render), Phone: phoneSection, Updates: updatesSection };
 
 export function pickSection(name) {
   shownSection = name;
@@ -635,9 +642,21 @@ function nav() {
   );
 }
 
+export function showRoutines(force = false) {
+  if (shownSection !== 'Routines' || (!force && routinesSignature() === shownRoutines)) return;
+  render();
+}
+
+export function showProfiles(force = false) {
+  if (shownSection !== 'Profiles' || (!force && profilesSignature() === shownProfiles)) return;
+  render();
+}
+
 function render() {
   const host = $('settings-view');
   if (!current || dragging) return;
+  shownRoutines = routinesSignature();
+  shownProfiles = profilesSignature();
   const scroll = host.scrollTop;
   const onSlider = host.contains(document.activeElement) && document.activeElement.matches('.volume-slider');
   host.replaceChildren(h('div', { class: 'settings' }, nav(), h('div', { class: 'settings-content' }, SECTIONS[shownSection]())));

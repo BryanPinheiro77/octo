@@ -4,9 +4,10 @@ import { closeDialog, confirm, openDialog } from './dialogs.js';
 import { SPINNER } from './format.js';
 import { t } from './i18n.js';
 import { ICON_PAIR } from './icons.js';
-import { state } from './state.js';
+import { PHONE_CHANNEL, PHONE_TARGET, channelMuted, muteMessage, rulesOf } from './mute.js';
+import { now, state } from './state.js';
 import { toast } from './toast.js';
-import { invoke } from './transport.js';
+import { invoke, send } from './transport.js';
 
 const POLL_MS = 1000;
 const PHONE_POLL_MS = 3000;
@@ -150,6 +151,19 @@ function deviceCard(device) {
     device.sinceMs ? h('span', { class: 'pair-device-since', dataset: { since: device.sinceMs } }, connectedFor(device.sinceMs)) : null);
 }
 
+const phoneMuted = () => channelMuted(rulesOf(state.overview), PHONE_CHANNEL, now());
+
+function phoneAlerts() {
+  const muted = phoneMuted();
+  return h(
+    'div',
+    { class: 'pair-detail pair-mute' },
+    h('span', { class: 'pair-label' }, t('alerts')),
+    h('span', { class: 'pair-value' }, muted ? t('Finished alerts are muted · questions still come') : t('Every alert is pushed to the phones')),
+    h('button', { class: 'button small', type: 'button', onclick: () => send(muteMessage(PHONE_TARGET, muted ? null : 'always', now())) }, muted ? t('Unmute') : t('Mute')),
+  );
+}
+
 function paired(pairing) {
   return Boolean(pairing.enabled && pairing.link && pairing.qr);
 }
@@ -168,6 +182,7 @@ function body(pairing) {
       detail(t('tunnel'), `${pairing.tunnel} · ${t('ready')}`),
       detail(t('link'), h('span', { class: 'pair-link', title: pairing.link }, pairing.link), h('button', { class: 'button small', type: 'button', onclick: () => copy(pairing.link) }, t('Copy'))),
       detail(t('phones'), phones),
+      phoneAlerts(),
       pairing.phones > 0 ? h('ul', { class: 'pair-devices', 'aria-label': t('Connected devices') }, ...(pairing.devices?.length ? pairing.devices : Array.from({ length: pairing.phones }, () => ({}))).map(deviceCard)) : null,
       detail(t('privacy'), h('span', { class: 't-faint' }, PRIVACY)),
     ),
@@ -215,7 +230,7 @@ function markPhone(pairing) {
 
 function render(pairing) {
   markPhone(pairing);
-  const signature = JSON.stringify(pairing);
+  const signature = JSON.stringify([pairing, phoneMuted()]);
   if (signature === shown && $('dialog').open) return;
   shown = signature;
   const title = [h('span', null, t('Pair your phone')), statusPill(pairing)];

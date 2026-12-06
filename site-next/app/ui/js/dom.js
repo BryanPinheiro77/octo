@@ -22,6 +22,7 @@ export function floating(node) {
     width: node.offsetWidth * frame.scale,
     height: node.offsetHeight * frame.scale,
     view: { width: window.innerWidth, height: window.innerHeight },
+    scale: frame.scale,
     moveTo(left, top) {
       node.style.left = `${(left - frame.x) / frame.scale}px`;
       node.style.top = `${(top - frame.y) / frame.scale}px`;

@@ -129,6 +129,54 @@ export function inOrder(list, order) {
   return [...list].sort((a, b) => rank(a) - rank(b));
 }
 
+export const SORTS = ['manual', 'waiting', 'activity', 'lines', 'name', 'usage'];
+export const DEFAULT_SORT = 'manual';
+
+const waitingForYou = (agent) => agent.state === 'paused' && !agent.starting;
+const lastActivity = (agent) => agent.stateSince || agent.startedAt || 0;
+const linesChanged = (agent) => (agent.changes ? (agent.changes.insertions || 0) + (agent.changes.deletions || 0) : 0);
+const spentTokens = (agent) => (agent.tokens ? freshTokens(agent.tokens.total) : 0);
+const waitingSince = (agent) => agent.stateSince || Infinity;
+const newest = (a, b) => lastActivity(b) - lastActivity(a);
+
+const COMPARATORS = {
+  waiting: (a, b) => {
+    if (waitingForYou(a) !== waitingForYou(b)) return waitingForYou(a) ? -1 : 1;
+    if (!waitingForYou(a)) return newest(a, b);
+    const [first, second] = [waitingSince(a), waitingSince(b)];
+    return first === second ? 0 : first < second ? -1 : 1;
+  },
+  activity: newest,
+  lines: (a, b) => linesChanged(b) - linesChanged(a),
+  name: (a, b) => String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base', numeric: true }),
+  usage: (a, b) => spentTokens(b) - spentTokens(a),
+};
+
+export const freshTokens = (counts) => (counts.input || 0) + (counts.output || 0) + (counts.cacheWrite || 0);
+
+export function compactCount(value) {
+  let amount = Math.max(0, Number(value) || 0);
+  for (const suffix of ['', 'k', 'M', 'B']) {
+    if (amount < 999.5 || suffix === 'B') {
+      if (!suffix) return String(Math.round(amount));
+      return `${amount >= 10 ? Math.round(amount) : Math.round(amount * 10) / 10}${suffix}`;
+    }
+    amount /= 1000;
+  }
+  return String(amount);
+}
+
+export function cacheHitRate(counts) {
+  const read = counts.cacheRead || 0;
+  const all = (counts.input || 0) + read + (counts.cacheWrite || 0);
+  return read > 0 && all > 0 ? Math.round((100 * read) / all) : null;
+}
+
+export function sortAgents(list, sort) {
+  const compare = COMPARATORS[sort];
+  return compare ? [...list].sort(compare) : list;
+}
+
 export function placeAgent(ids, id, to) {
   const rest = ids.filter((other) => other !== id);
   rest.splice(Math.min(Math.max(to, 0), rest.length), 0, id);
@@ -191,7 +239,7 @@ export function shortModel(id) {
   return claude ? claude[1] : name.split('-').slice(0, 2).join('-');
 }
 
-export const agentTip = (agent) => [agent.name, label(agent.kind), agent.model].filter(Boolean).join(' · ');
+export const agentTip = (agent) => [agent.name, label(agent.kind), agent.model, agent.profile ? `@${agent.profile.name}` : null].filter(Boolean).join(' · ');
 export const agentsTip = (list) => list.map(agentTip).join('\n');
 
 const pad2 = (value) => String(value).padStart(2, '0');

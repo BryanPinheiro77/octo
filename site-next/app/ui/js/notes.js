@@ -7,6 +7,36 @@ const SEEN_KEY = 'octo.notesSeen';
 
 export const NOTES = [
   {
+    version: '0.2.57',
+    date: '2026-12-06',
+    en: [
+      'Filter every view from one bar: type words or use is:, agent:, project:, has:worktree, tests:fail, usage:>80% and more, sort the agents, and save the result as a view in the sidebar that also reaches your phone.',
+      'Focus: only the agents in the current filter or view alert you for a while. Questions and approvals from any agent always get through.',
+      'Queue messages for an agent while it works; Octo sends the next one when its turn ends and you are not typing.',
+      'Mute the alerts of an agent, a project or a device, for an hour, until tomorrow or for good.',
+      'When a plan is running out, continue the task in another logged-in agent in the same worktree, by hand or automatically.',
+      'Open a pull request from an agent\'s worktree: review the files, title and description first, then follow its checks on the card. Failing checks alert you.',
+      'Scheduled routines run an agent in a new worktree daily, on chosen weekdays or every few hours, run your trusted tests at the end and alert you only when something fails.',
+      'See how many tokens each agent, project and day used, the share of the 5-hour window and the cache hit rate per model.',
+      'Search what agents said and did from the filter bar, and open the agent right at that line. Use text:"..." to filter by it.',
+      'Save agent profiles with kind, model, effort and starting instructions, pick one when you start an agent, or race profiles with /race @Reviewer @Tests.',
+      'Deleted agents and sessions stay in a trash for 7 days with their worktrees and history, so you can undo or restore them.',
+    ],
+    'pt-BR': [
+      'Filtre todas as vistas por uma barra só: digite palavras ou use is:, agent:, project:, has:worktree, tests:fail, usage:>80% e mais, ordene os agentes e salve o resultado como uma vista na barra lateral, que também chega ao celular.',
+      'Foco: por um tempo, só os agentes do filtro ou da vista atual chamam você. Perguntas e aprovações de qualquer agente sempre passam.',
+      'Deixe mensagens na fila de um agente enquanto ele trabalha; o Octo envia a próxima quando o turno acaba e você não está digitando.',
+      'Silencie os alertas de um agente, de um projeto ou de um aparelho, por uma hora, até amanhã ou de vez.',
+      'Quando um plano está acabando, continue a tarefa em outro agente logado no mesmo worktree, à mão ou automaticamente.',
+      'Abra um pull request a partir do worktree de um agente: revise antes os arquivos, o título e a descrição e depois acompanhe as verificações no card. Verificações falhando avisam você.',
+      'Rotinas agendadas rodam um agente num worktree novo todo dia, em dias da semana escolhidos ou a cada algumas horas, rodam os testes confiáveis no fim e só chamam você quando algo falha.',
+      'Veja quantos tokens cada agente, projeto e dia usou, a parte da janela de 5 horas e a taxa de acerto do cache por modelo.',
+      'Busque o que os agentes disseram e fizeram pela barra de filtro e abra o agente direto naquela linha. Use text:"..." para filtrar por isso.',
+      'Salve perfis de agente com tipo, modelo, esforço e instruções iniciais, escolha um ao iniciar um agente ou faça corridas entre perfis com /race @Reviewer @Tests.',
+      'Agentes e sessões apagados ficam numa lixeira por 7 dias com seus worktrees e histórico, para você desfazer ou restaurar.',
+    ],
+  },
+  {
     version: '0.2.56',
     date: '2026-12-04',
     en: [

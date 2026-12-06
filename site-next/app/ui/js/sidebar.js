@@ -3,13 +3,22 @@ import { stopOrRemove } from './board.js';
 import { deleteSession, renameSession } from './commands.js';
 import { $, floating, h, keep, place, storage, svg } from './dom.js';
 import { ask, closeMenu, openMenu } from './dialogs.js';
+import { chooseView } from './filterbar.js';
+import { handoffItems } from './handoffmenu.js';
+import { prItems } from './prmenu.js';
+import { agentMuteItems } from './mutemenu.js';
 import { DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN, OCTO_RAIL_DEFAULT, OCTO_RAIL_MAX, OCTO_RAIL_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, SPINNER, USAGE_FOLDED, USAGE_WARN, WEEKLY_USAGE, agentTip, alive, detailsWidth, duration, flyoutPlace, glyph, kindColor, kindMark, label, octoRailWidth, plural, resetMoment, sessionMark, shortModel, sidebarWidth, subagentLine, usageColor, usageOrder, usageShown } from './format.js';
 import { language, t } from './i18n.js';
-import { ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_DETAILS_COLLAPSE, ICON_DETAILS_EXPAND, ICON_PLUS, ICON_SIDEBAR_COLLAPSE, ICON_SIDEBAR_EXPAND, providerIcon } from './icons.js';
+import { ICON_BOOKMARK, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_DETAILS_COLLAPSE, ICON_DETAILS_EXPAND, ICON_PLUS, ICON_SIDEBAR_COLLAPSE, ICON_SIDEBAR_EXPAND, ICON_TRASH, providerIcon } from './icons.js';
 import { hideTip, motionMs } from './motion.js';
-import { agents, inSession, now, selectSession, sessionAgents, state, toggleExpanded, toggleUsage } from './state.js';
+import { agents, currentView, currentViews, inSession, now, selectSession, sessionAgents, state, toggleExpanded, toggleUsage } from './state.js';
 import { send } from './transport.js';
 import { ringTip, usageRing } from './usageview.js';
+import { consumptionMessage } from './consumptionview.js';
+import { openViewMenu } from './viewmenu.js';
+import { viewCounts } from './views.js';
+import { openTrash } from './trashview.js';
+import { KEEP_DAYS, trashCount } from './trash.js';
 
 const WIDTH_KEY = 'octo.sidebar';
 const DETAILS_WIDTH_KEY = 'octo.details';
@@ -158,7 +167,7 @@ function agentMenu(event, agent) {
   event.preventDefault();
   event.stopPropagation();
   const removeLabel = alive(agent) ? t('Stop') : t('Remove');
-  openMenu(event.currentTarget, [menuItem(t('Rename'), () => rename(agent)), menuItem(removeLabel, () => stopOrRemove(agent))], false);
+  openMenu(event.currentTarget, [menuItem(t('Rename'), () => rename(agent)), ...agentMuteItems(agent), ...handoffItems(agent), ...prItems(agent), menuItem(removeLabel, () => stopOrRemove(agent))], false);
 }
 
 function sessionItem(session, onSelect, onOpen) {
@@ -332,7 +341,8 @@ function usageHead(total, hidden) {
         svg(ICON_CHEVRON_DOWN),
       )
     : null;
-  return h('div', { class: 'usage-head' }, h('span', { class: 'caps' }, t('Plan usage')), h('span', { class: 'usage-note usage-ago' }), toggle);
+  const breakdown = h('button', { class: 'usage-toggle', type: 'button', title: t('Token usage by agent and project'), onclick: () => send(consumptionMessage()) }, t('Tokens'));
+  return h('div', { class: 'usage-head' }, h('span', { class: 'caps' }, t('Plan usage')), h('span', { class: 'usage-note usage-ago' }), breakdown, toggle);
 }
 
 function renderUsage() {
@@ -361,6 +371,64 @@ function renderUsage() {
   tickResets(host);
 }
 
+function viewRow(view, count, active, modified) {
+  return h(
+    'button',
+    {
+      class: `session-row view-row${active ? ' active' : ''}`,
+      type: 'button',
+      dataset: { view: String(view.id) },
+      'aria-pressed': String(active),
+      title: modified ? t('{name} · changed since it was saved', { name: view.name }) : view.name,
+      onclick: () => chooseView(view),
+      oncontextmenu: (event) => openViewMenu(event, view),
+    },
+    h('span', { class: 'chevron' }, svg(ICON_BOOKMARK)),
+    h('span', { class: 'session-name' }, view.name),
+    modified ? h('span', { class: 'view-modified', role: 'img', 'aria-label': t('Changed since it was saved') }, '•') : null,
+    h('span', { class: 'session-count' }, String(count)),
+  );
+}
+
+function renderViews() {
+  const views = currentViews();
+  const section = $('views-section');
+  section.hidden = views.length === 0;
+  if (!views.length) {
+    $('saved-views').dataset.signature = '';
+    return;
+  }
+  const counts = viewCounts(views, inSession(), state.usage || [], agents());
+  const { view: active, modified } = currentView();
+  const signature = JSON.stringify([views, [...counts], active && active.id, modified]);
+  const host = $('saved-views');
+  if (host.dataset.signature === signature) return;
+  host.dataset.signature = signature;
+  host.replaceChildren(...views.map((view) => viewRow(view, counts.get(view.id), Boolean(active) && active.id === view.id, modified && active.id === view.id)));
+}
+
+function renderTrash() {
+  const count = trashCount(state.overview);
+  const section = $('trash-section');
+  section.hidden = count === 0;
+  const host = $('trash-entry');
+  if (!count) {
+    host.dataset.signature = '';
+    return;
+  }
+  if (host.dataset.signature === String(count)) return;
+  host.dataset.signature = String(count);
+  host.replaceChildren(
+    h(
+      'button',
+      { class: 'session-row view-row', type: 'button', title: t('Deleted agents and sessions stay here for {days} days, with their worktrees and history.', { days: KEEP_DAYS }), onclick: openTrash },
+      h('span', { class: 'chevron' }, svg(ICON_TRASH)),
+      h('span', { class: 'session-name' }, t('Trash')),
+      h('span', { class: 'session-count' }, String(count)),
+    ),
+  );
+}
+
 export function renderSidebar(onSelect, onOpen) {
   $('host').textContent = state.host;
   const overview = state.overview;
@@ -385,6 +453,8 @@ export function renderSidebar(onSelect, onOpen) {
     host.replaceChildren(...items, create);
     renderRail(overview.sessions, onSelect, onOpen);
   }
+  renderViews();
+  renderTrash();
   renderUsage();
   paintFlyout();
 }

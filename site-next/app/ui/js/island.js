@@ -2,9 +2,12 @@ import { mark, spinner, usesKai } from './brand.js';
 import { $, h, svg } from './dom.js';
 import { SPINNER, activity, elapsed, glyph, kindColor, kindMark, nameTone, plural, usageOrder, usageShown } from './format.js';
 import { applyStatic, language, languageStale, t } from './i18n.js';
-import { providerIcon } from './icons.js';
+import { focusNote, focusScope, outsideFocus } from './focus.js';
+import { ICON_EYE, providerIcon } from './icons.js';
 import { islandAgents, islandCounts, islandGroups, islandShape } from './islandview.js';
+import { planChip, planWarning, warnPercent } from './handoff.js';
 import { glyph as kai, moodOf } from './kai.js';
+import { muteFlag, muteSignature, quietHere, rulesOf } from './mute.js';
 import { applyTheme } from './theme.js';
 import { channel, invoke } from './transport.js';
 import { ringTip, systemMeters, usageRing, watchSystemUsage } from './usageview.js';
@@ -45,6 +48,10 @@ function chips(counts) {
   return list;
 }
 
+const focusInfo = (scope, agents) => (scope ? { title: focusNote(scope, agents, now()) } : null);
+
+const focusPill = (focus) => (focus ? h('span', { class: 'island-focus', title: focus.title }, svg(ICON_EYE), t('Focus')) : null);
+
 function paint(host, signature, build) {
   if (host.dataset.signature === signature) return;
   host.dataset.signature = signature;
@@ -62,15 +69,15 @@ function usageRings(entries) {
   })) : null;
 }
 
-function renderPill(counts, mood, look, entries) {
-  paint($('island-pill'), JSON.stringify([counts, mood, look, entries]), () => [
+function renderPill(counts, mood, look, entries, focus) {
+  paint($('island-pill'), JSON.stringify([counts, mood, look, entries, focus && focus.title]), () => [
     h('span', { class: 'island-leading' },
       h('span', { class: 'island-mark' }, brand(mood)),
       systemMeters(),
       usageRings(entries),
     ),
     view.notch ? h('span', { class: 'island-gap' }) : null,
-    h('span', { class: 'island-chips' }, chips(counts)),
+    h('span', { class: 'island-chips' }, [focusPill(focus), ...chips(counts)].filter(Boolean)),
   ].filter(Boolean));
 }
 
@@ -79,11 +86,11 @@ function summary(counts, projects) {
   return t('{agents} across {projects}', { agents: plural(counts.total, t('agent'), t('agents')), projects: plural(projects, t('project'), t('projects')) });
 }
 
-function renderHead(counts, mood, look, projects, entries) {
-  paint($('island-head'), JSON.stringify([counts, mood, look, projects, entries]), () => [
+function renderHead(counts, mood, look, projects, entries, focus) {
+  paint($('island-head'), JSON.stringify([counts, mood, look, projects, entries, focus && focus.title]), () => [
     h('span', { class: 'island-mark' }, brand(mood)),
     h('span', { class: 'island-heading' }, h('span', { class: 'island-title-line' }, h('span', { class: 'island-title' }, 'Octo'), systemMeters(), usageRings(entries)), h('span', { class: 'island-sub' }, summary(counts, projects))),
-    h('span', { class: 'island-chips' }, chips(counts)),
+    h('span', { class: 'island-chips' }, [focusPill(focus), ...chips(counts)].filter(Boolean)),
   ]);
 }
 
@@ -97,6 +104,13 @@ function time(agent) {
   return h('span', { class: `island-time ${spent ? spent.tone : ''}`, dataset: { agent: String(agent.id) } }, spent ? spent.text : '');
 }
 
+const planOf = (agent) => planWarning(agent, view.usage, warnPercent(view.overview), now(), view.overview ? view.overview.agents : []);
+
+function planMark(agent) {
+  const warning = planOf(agent);
+  return warning ? planChip(warning, { short: true }) : null;
+}
+
 function row(agent, index) {
   const sign = glyph(agent, view.frame);
   const doing = activity(agent);
@@ -106,13 +120,15 @@ function row(agent, index) {
     h('span', { class: `glyph ${sign.tone}`, dataset: sign.spin ? { spin: '1' } : {} }, sign.text),
     icon(agent.kind),
     h('span', { class: `island-name ${nameTone(agent)}` }, agent.name),
+    muteFlag(rulesOf(view.overview), agent, now()),
+    planMark(agent),
     h('span', { class: `island-doing ${doing.tone}` }, doing.text || ''),
     time(agent),
   );
 }
 
 function renderList(layout) {
-  const signature = JSON.stringify([layout.more, layout.groups.map((group) => [group.project, group.color, group.agents.map((agent) => [agent.id, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.exit])])]);
+  const signature = JSON.stringify([layout.more, layout.groups.map((group) => [group.project, group.color, group.agents.map((agent) => [agent.id, agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.exit, planOf(agent), muteSignature(rulesOf(view.overview), agent, now())])])]);
   paint($('island-list'), signature, () => {
     let index = 0;
     const groups = layout.groups.map((group) =>
@@ -170,14 +186,16 @@ function keepSpinning(on) {
 
 function render() {
   const agents = shown();
-  const counts = islandCounts(agents);
+  const scope = focusScope(view.overview, agents, view.usage, now());
+  const counts = islandCounts(agents, (agent) => quietHere(rulesOf(view.overview), agent, now()) || outsideFocus(scope, agent));
   const mood = moodOf(agents);
   const layout = islandGroups(agents);
   const look = [usesKai(), document.documentElement.dataset.theme, language()];
   const usage = usageOrder(view.usage, agents.map((agent) => agent.kind));
   $('island').dataset.mood = mood;
-  renderPill(counts, mood, look, usage);
-  renderHead(counts, mood, look, layout.projects, usage);
+  const focus = focusInfo(scope, agents);
+  renderPill(counts, mood, look, usage, focus);
+  renderHead(counts, mood, look, layout.projects, usage, focus);
   renderList(layout);
   keepSpinning(counts.working > 0);
   fit();

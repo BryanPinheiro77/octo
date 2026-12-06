@@ -1,5 +1,5 @@
 import { h, svg } from './dom.js';
-import { duration, kindColor, kindMark, label, resetMoment, usageColor } from './format.js';
+import { cacheHitRate, compactCount, duration, freshTokens, kindColor, kindMark, label, resetMoment, usageColor } from './format.js';
 import { language, t } from './i18n.js';
 import { ICON_CPU, ICON_MEMORY, providerIcon } from './icons.js';
 
@@ -49,6 +49,28 @@ export function ringTip(entry, at) {
   return [label(entry.kind), ...lines].join('\n');
 }
 
+export function tokenReading(agent) {
+  const tokens = agent.tokens;
+  if (!tokens) return null;
+  const { total } = tokens;
+  const fresh = freshTokens(total);
+  if (!fresh && !total.cacheRead) return null;
+  const share = tokens.planShare ? t('≈{percent}% of 5h', { percent: tokens.planShare }) : null;
+  const text = share || t('{count} tok', { count: compactCount(fresh) });
+  const lines = [
+    t('{count} tok in total', { count: compactCount(fresh) }),
+    tokens.model || null,
+    t('in {input} · out {output}', { input: compactCount(total.input), output: compactCount(total.output) }),
+    t('cache {read} read · {write} written', { read: compactCount(total.cacheRead), write: compactCount(total.cacheWrite) }),
+  ].filter(Boolean);
+  if (share) lines.push(t('Estimate: the use of the window split by the tokens Octo saw'));
+  return { text, tip: lines.join('\n'), fresh };
+}
+
+export function tokenFlag(agent) {
+  const reading = tokenReading(agent);
+  return reading ? h('div', { class: 'card-tokens', title: reading.tip }, reading.text) : null;
+}
 
 export function systemReadings(sample) {
   return SYSTEM_METERS.map((meter) => {

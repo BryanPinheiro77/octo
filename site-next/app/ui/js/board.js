@@ -1,10 +1,18 @@
 import { $, h, keep, place, svg } from './dom.js';
 import { merge } from './agent.js';
-import { closeMenu, confirm, openMenu } from './dialogs.js';
+import { confirm } from './dialogs.js';
+import { continuedNotes } from './handoff.js';
+import { planFlag, planSignature } from './handoffmenu.js';
+import { prFlag } from './prmenu.js';
+import { tokenFlag } from './usageview.js';
+import { prSignature } from './pr.js';
+import { muteFlag, muteSignature, rulesOf } from './mute.js';
+import { openAgentMuteMenu } from './mutemenu.js';
 import {
   COLUMNS,
   SPINNER,
   activity,
+  agentTip,
   alive,
   changeParts,
   column,
@@ -20,11 +28,14 @@ import {
   testMark,
 } from './format.js';
 import { t } from './i18n.js';
-import { ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_STOP, ICON_TRASH } from './icons.js';
+import { ICON_BRANCH, ICON_STOP, ICON_TRASH } from './icons.js';
 import { mark, usesKai } from './brand.js';
 import { sleeping } from './kai.js';
+import { KEEP_DAYS } from './trash.js';
 import { glide, motion, reducedMotion, rise, slideThumb } from './motion.js';
-import { currentProject, inSession, now, projectsInSession, setProject, state, visible } from './state.js';
+import { renderFilterBar, noMatches } from './filterbar.js';
+import { queueable, queued } from './queue.js';
+import { inSession, now, state, visible } from './state.js';
 import { send } from './transport.js';
 
 async function stopAgent(agent) {
@@ -37,15 +48,8 @@ async function stopAgent(agent) {
   if (sure) send({ type: 'stop', agent: agent.id });
 }
 
-async function removeAgent(agent) {
-  const worktree = agent.branch ? ` ${t('Its worktree and the {branch} branch are deleted too.', { branch: agent.branch })}` : '';
-  const sure = await confirm({
-    title: t('Remove {name}?', { name: agent.name }),
-    text: `${t('The agent and its recorded output are deleted.')}${worktree}`,
-    action: t('Remove'),
-    danger: true,
-  });
-  if (sure) send({ type: 'remove', agent: agent.id });
+function removeAgent(agent) {
+  send({ type: 'remove', agent: agent.id });
 }
 
 export function stopOrRemove(agent) {
@@ -84,6 +88,7 @@ function card(agent, handlers) {
     const line = subagentLine(sub, now());
     return h('div', { class: 'card-sub' }, h('span', { class: 'card-sub-role' }, `↳ ${line.role}`), h('span', { class: 'card-sub-time' }, line.time), sub.activity ? h('span', { class: 't-faint' }, `· ${sub.activity}`) : null);
   });
+  const queue = queueable(agent) ? queued(agent) : [];
   const parts = changeParts(agent.changes);
   const test = testMark(agent.test);
   const settled = agent.state === 'done' || agent.state === 'idle' || !alive(agent);
@@ -110,13 +115,14 @@ function card(agent, handlers) {
     : null;
   return h(
     'article',
-    { class: classes, tabindex: '0', dataset: { agent: String(agent.id) }, onclick: handlers.open ? () => handlers.open(agent) : null },
+    { class: classes, tabindex: '0', title: agent.profile ? agentTip(agent) : null, dataset: { agent: String(agent.id) }, onclick: handlers.open ? () => handlers.open(agent) : null, oncontextmenu: (event) => openAgentMuteMenu(event, agent) },
     tools(agent),
     h(
       'div',
       { class: 'card-top' },
       h('span', { class: `glyph ${mark.tone}`, dataset: mark.spin ? { spin: '1' } : {} }, mark.text),
       h('span', { class: `card-name ${nameTone(agent)}` }, agent.name),
+      muteFlag(rulesOf(state.overview), agent, now()),
       h('span', { class: `card-time ${time ? time.tone : ''}` }, time ? time.text : ''),
     ),
     h(
@@ -127,9 +133,14 @@ function card(agent, handlers) {
       h('span', { class: 't-faint' }, '·'),
       h('span', { style: `color:${kindColor(agent.kind)}` }, label(agent.kind)),
     ),
+    tokenFlag(agent),
+    planFlag(agent),
+    continuedNotes(agent).length ? h('div', { class: 'card-continued' }, continuedNotes(agent).join(' · ')) : null,
+    prFlag(agent),
     text,
     subagents.length ? h('div', { class: 'card-subs' }, subagents) : null,
     waiting ? open : null,
+    queue.length ? h('div', { class: 'card-queue', title: queue.map((item) => item.text).join(' · ') }, t('{count} queued', { count: queue.length })) : null,
     branch,
   );
 }
@@ -166,10 +177,9 @@ async function stopIdle() {
 async function removeStopped() {
   const targets = idleStopped(visible());
   if (!targets.length) return;
-  const worktrees = targets.some((agent) => agent.branch) ? ` ${t('Their worktrees and branches are deleted too.')}` : '';
   const sure = await confirm({
     title: t('Remove {agents}?', { agents: plural(targets.length, t('stopped agent'), t('stopped agents')) }),
-    text: `${t('The agents and their recorded output are deleted.')}${worktrees}`,
+    text: t('They move to the trash for {days} days, with their worktrees and history.', { days: KEEP_DAYS }),
     action: t('Remove all'),
     danger: true,
   });
@@ -211,16 +221,17 @@ function settleCards(board, before) {
 }
 
 function cardSignature(agent, handlers) {
-  return JSON.stringify([agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.project, agent.color, agent.branch, agent.exit, agent.changes, agent.test, agent.subagents, Boolean(handlers.open)]);
+  return JSON.stringify([agent.name, agent.kind, agent.state, agent.starting, agent.activity, agent.project, agent.color, agent.branch, agent.exit, agent.changes, agent.test, agent.subagents, agent.queue, agent.continuedIn, agent.continuedFrom, planSignature(agent), prSignature(agent), agent.tokens, Boolean(handlers.open), muteSignature(rulesOf(state.overview), agent, now())]);
 }
 
 export function renderBoard(handlers) {
   const board = $('board');
   const list = visible();
   if (!list.length) {
-    const signature = `empty:${state.session}:${usesKai()}`;
+    const unmatched = inSession().length > 0;
+    const signature = unmatched ? 'no-match' : `empty:${state.session}:${usesKai()}`;
     if (board.dataset.signature !== signature) {
-      board.replaceChildren(empty(state.session));
+      board.replaceChildren(unmatched ? noMatches('board') : empty(state.session));
       board.dataset.signature = signature;
     }
     cards.clear();
@@ -269,50 +280,12 @@ export function renderHead() {
   const recover = $('recover');
   recover.hidden = lost === 0;
   recover.textContent = t('Recover {agents}', { agents: plural(lost, t('interrupted agent'), t('interrupted agents')) });
-  renderFilter(list);
+  renderFilterBar();
   for (const button of $('views').children) button.setAttribute('aria-pressed', String(button.dataset.view === state.view));
   $('grid-size').hidden = state.view !== 'grid' || list.length === 0;
   for (const button of $('grid-size').children) button.setAttribute('aria-pressed', String(button.dataset.size === state.gridSize));
   slideThumb($('views'));
   slideThumb($('grid-size'));
-}
-
-function renderFilter(list) {
-  const filter = $('project');
-  const project = currentProject();
-  const signature = JSON.stringify([project, list.length > 0]);
-  if (filter.dataset.signature === signature) return;
-  filter.dataset.signature = signature;
-  filter.hidden = list.length === 0;
-  filter.classList.toggle('active', project !== null);
-  filter.replaceChildren(project || t('All projects'), svg(ICON_CHEVRON_DOWN));
-}
-
-export function openProjectMenu(onPick) {
-  const list = inSession();
-  const current = currentProject();
-  const item = (project, text, count, color) =>
-    h(
-      'button',
-      {
-        class: `menu-item${project === current ? ' active' : ''}`,
-        type: 'button',
-        role: 'menuitem',
-        onclick: () => {
-          setProject(project);
-          closeMenu();
-          onPick();
-        },
-      },
-      color ? h('span', { class: 'swatch', style: `background:${color}` }) : null,
-      h('span', null, text),
-      h('span', { class: 'check' }, project === current ? '✓' : String(count)),
-    );
-  const items = projectsInSession().map((project) => {
-    const members = list.filter((agent) => agent.project === project);
-    return item(project, project, members.length, members[0].color);
-  });
-  openMenu($('project'), [item(null, t('All projects'), list.length, null), ...items], false);
 }
 
 export function tickBoard() {

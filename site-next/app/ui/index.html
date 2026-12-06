@@ -54,11 +54,18 @@
               <div id="sessions" class="session-list"></div>
             </section>
             <nav id="session-rail" class="session-rail" aria-label="Sessions" data-i18n-label="Sessions"></nav>
+            <section id="views-section" class="sessions" hidden>
+              <span class="caps" data-i18n="Views">Views</span>
+              <div id="saved-views" class="session-list"></div>
+            </section>
             <section class="sessions">
               <span class="caps" data-i18n="Devices">Devices</span>
               <div id="devices" class="session-list"></div>
             </section>
             <nav id="device-rail" class="session-rail device-rail" aria-label="Devices" data-i18n-label="Devices" hidden></nav>
+            <section id="trash-section" class="sessions" hidden>
+              <div id="trash-entry" class="session-list"></div>
+            </section>
           </div>
           <section id="usage" class="usage" hidden></section>
           <section id="usage-rings" class="usage-rings" hidden></section>
@@ -85,7 +92,6 @@
               </div>
               <div class="head-actions">
                 <button id="recover" class="button warn" type="button" hidden></button>
-                <button id="project" class="filter" type="button" aria-haspopup="menu"></button>
                 <div id="grid-size" class="segmented" role="group" aria-label="Agents on screen" data-i18n-label="Agents on screen" hidden>
                   <button type="button" data-size="4">4</button>
                   <button type="button" data-size="6">6</button>
@@ -101,6 +107,24 @@
                 </div>
               </div>
             </header>
+            <div id="filterbar" class="filterbar" hidden>
+              <label class="octo-search filter-search">
+                <span id="filter-icon" class="filter-icon"></span>
+                <input id="filter-text" class="octo-search-input" type="text" spellcheck="false" placeholder="Filter agents" aria-label="Filter agents" data-i18n-placeholder="Filter agents" data-i18n-label="Filter agents" />
+                <span class="kbd">ctrl K</span>
+              </label>
+              <div id="filter-chips" class="filter-chips"></div>
+              <button id="filter-more" class="filter" type="button" aria-haspopup="menu"></button>
+              <label class="filter-sort">
+                <span class="caps" data-i18n="Sort">Sort</span>
+                <select id="sort-by" class="filter-sort-select" aria-label="Sort agents" data-i18n-label="Sort agents"></select>
+              </label>
+              <button id="focus-toggle" class="filter" type="button" aria-pressed="false" hidden></button>
+              <button id="view-save" class="link-button" type="button" hidden></button>
+              <button id="view-update" class="link-button" type="button" hidden></button>
+              <div id="search-hits" class="search-hits" role="listbox" aria-label="In sessions" data-i18n-label="In sessions" hidden></div>
+              <button id="filter-clear" class="link-button" type="button" title="Clear filters" aria-label="Clear filters" data-i18n-title="Clear filters" data-i18n-label="Clear filters" hidden></button>
+            </div>
             <div id="board" class="board"></div>
             <div id="list" class="list" hidden>
               <div class="list-head">
@@ -129,6 +153,7 @@
               </div>
               <div id="attachments" class="attachments" hidden></div>
               <div class="composer-options">
+                <button id="profile" class="chip" type="button" aria-haspopup="menu" hidden></button>
                 <button id="who" class="chip" type="button" aria-haspopup="menu"></button>
                 <button id="model" class="chip" type="button" aria-haspopup="menu" hidden></button>
                 <button id="effort" class="chip" type="button" aria-haspopup="menu" hidden></button>
@@ -153,6 +178,13 @@
               <div class="term-column">
                 <div id="term-info" class="term-info"></div>
                 <div id="terminal" class="term-frame"></div>
+                <div id="queue" class="queue" hidden>
+                  <div id="queue-list" class="queue-list" hidden></div>
+                  <form id="queue-form" class="queue-form" autocomplete="off">
+                    <textarea id="queue-text" class="task queue-input" rows="1" maxlength="4000" placeholder="Message the agent…" aria-label="Message the agent" data-i18n-placeholder="Message the agent…" data-i18n-label="Message the agent" spellcheck="false"></textarea>
+                    <button id="queue-send" class="button small primary" type="submit"></button>
+                  </form>
+                </div>
               </div>
               <div id="details-resize" class="sidebar-resize details-resize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize the agent panel" title="Drag to resize, double click to reset" data-i18n-label="Resize the agent panel" data-i18n-title="Drag to resize, double click to reset"></div>
               <aside id="details" class="details"></aside>

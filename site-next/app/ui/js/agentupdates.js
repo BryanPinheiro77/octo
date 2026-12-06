@@ -82,7 +82,7 @@ async function finish(card, agent) {
   card.phase = 'updated';
   card.version = version;
   paint(card);
-  if (agent) send({ type: 'remove', agent: agent.id });
+  if (agent) send({ type: 'erase', agent: agent.id });
   setTimeout(() => close(card, false), UPDATED_MS);
 }
 

@@ -4,6 +4,7 @@ import { ask, confirm } from './dialogs.js';
 import { SPINNER, alive, duration, glyph, kindColor, label, plural, shortModel } from './format.js';
 import { hubText, t } from './i18n.js';
 import { ICON_BRANCH } from './icons.js';
+import { renderQueue } from './queue.js';
 import { agents, now, state } from './state.js';
 import { toast } from './toast.js';
 import { invoke, send } from './transport.js';
@@ -66,15 +67,8 @@ async function stop(agent) {
   if (sure) send({ type: 'stop', agent: agent.id });
 }
 
-async function remove(agent) {
-  const worktree = agent.branch ? ` ${t('Its worktree and the {branch} branch are deleted too.', { branch: agent.branch })}` : '';
-  const sure = await confirm({
-    title: t('Remove {name}?', { name: agent.name }),
-    text: `${t('The agent and its recorded output are deleted.')}${worktree}`,
-    action: t('Remove'),
-    danger: true,
-  });
-  if (sure) send({ type: 'remove', agent: agent.id });
+function remove(agent) {
+  send({ type: 'remove', agent: agent.id });
 }
 
 export async function merge(agent) {
@@ -365,6 +359,7 @@ export function renderAgent(agent) {
   refresh($('agent-actions'), JSON.stringify([agent.id, agent.name, agent.kind, agent.branch, alive(agent)]), () => actions(agent));
   const info = state.details && state.details.agent === agent.id ? state.details : null;
   refresh($('details'), detailsSignature(agent, info), () => details(agent, info));
+  renderQueue(agent);
   renderStatus(agent);
 }
 

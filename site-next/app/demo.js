@@ -1,5 +1,5 @@
 export const HOST = 'lucas@studio';
-export const FALLBACK_VERSION = '0.2.56';
+export const FALLBACK_VERSION = '0.2.57';
 export const MAIN_SESSION = 'launch-week';
 export const SIDE_SESSION = 'api-v2';
 export const THEME = 'gray';
@@ -225,6 +225,8 @@ export function agentName(kind, task, taken) {
   }
 }
 
+const EMPTY_EXTRAS = { race: null, queue: [], continuedFrom: null, continuedIn: null, pr: null, routine: null, tokens: null, profile: null };
+
 function seedAgent(seed, id, now) {
   const since = now - seed.age * SECOND;
   const ai = seed.kind !== TERMINAL;
@@ -250,6 +252,7 @@ function seedAgent(seed, id, now) {
     test: seed.test || null,
     subagents: (seed.subagents || []).map((sub) => ({ role: sub.role, description: sub.description, activity: sub.activity, startedAt: now - sub.age * SECOND })),
     model: seed.model || null,
+    ...EMPTY_EXTRAS,
   };
 }
 
@@ -392,6 +395,7 @@ function start(state, message) {
     test: null,
     subagents: [],
     model: message.model || null,
+    ...EMPTY_EXTRAS,
   };
   const sessions = state.sessions.includes(session) ? state.sessions : [...state.sessions, session];
   return { ...state, agents: [...state.agents, agent], sessions, nextId: state.nextId + 1 };
@@ -579,6 +583,8 @@ export function finalState(now) {
   return SCRIPT.reduce((state, beat) => (beat.step ? applyStep(state, beat.step, now) : state), initialState(now));
 }
 
+const PLAN_WARN = 80;
+
 export function stateMessage(state, now) {
   return {
     type: 'state',
@@ -591,6 +597,15 @@ export function stateMessage(state, now) {
     dirs: Object.fromEntries(state.sessions.filter((name) => SESSION_DIRS[name]).map((name) => [name, SESSION_DIRS[name]])),
     worktree: true,
     kinds: KINDS,
+    mutes: [],
+    focus: null,
+    views: [],
+    routines: [],
+    profiles: [],
+    trash: 0,
+    routineAlerts: [],
+    planWarn: PLAN_WARN,
+    handoff: {},
   };
 }
 
@@ -664,6 +679,9 @@ const REPLIES = {
     },
   ],
   details: (state, message) => detailsOf(state, message.agent),
+  search: (state, message) => [{ type: 'searchResults', id: message.id, hits: [], truncated: false, searched: state.agents.map((agent) => agent.id) }],
+  consumption: () => [{ type: 'consumption', today: 0, week: 0, agents: [], projects: [] }],
+  trash: () => [{ type: 'trash', items: [] }],
   models: (state, message) => [{ type: 'models', kind: message.kind, models: MODELS[message.kind] || [] }],
   skills: (state, message) => [{ type: 'skills', kind: message.kind, cwd: message.cwd, skills: [] }],
   diff: (state, message) => {
