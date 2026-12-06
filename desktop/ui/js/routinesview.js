@@ -6,16 +6,19 @@ import { kindColor, label } from './format.js';
 import { hubText, t } from './i18n.js';
 import { ICON_FOLDER, ICON_PLUS } from './icons.js';
 import {
-  MAX_EVERY_HOURS, MAX_ROUTINES, MAX_ROUTINE_FOLDER, MAX_ROUTINE_HISTORY, MAX_ROUTINE_INSTRUCTION, MAX_ROUTINE_NAME, MISSED_POLICIES, SCHEDULE_KINDS, WEEK_ORDER,
-  deleteRoutineMessage, emptyForm, formOf, lastResultText, nextRunText, resultText, resultTone, routineAgents, routinesOf, runRoutineMessage, saveRoutineMessage, scheduleText,
-  toggleRoutineMessage, updateRoutineMessage, validateForm, weekdayName, whenText,
+  KEEP_ROUTINE_AGENTS, MAX_EVERY_HOURS, MAX_ROUTINES, MAX_ROUTINE_FOLDER, MAX_ROUTINE_HISTORY, MAX_ROUTINE_INSTRUCTION, MAX_ROUTINE_NAME, MISSED_POLICIES, SCHEDULE_KINDS, WEEK_ORDER,
+  deleteRoutineMessage, emptyForm, fieldToFocus, formOf, lastResultText, lastRun, nextRunText, resultText, resultTone, routineAgents, routineMessage, routinesOf, runRoutineMessage, saveRoutineMessage,
+  scheduleText, summaryStamp, toggleRoutineMessage, updateRoutineMessage, validateForm, waitingForYou, weekdayName, whenText,
 } from './routines.js';
 import { toggle } from './settings.js';
 import { currentWhere, findAgent, state } from './state.js';
 import { send } from './transport.js';
 
 const expanded = new Set();
-const TONES = { good: 't-green', bad: 't-red', busy: 't-working', quiet: 't-faint' };
+const details = new Map();
+const requested = new Map();
+let editWanted = null;
+const TONES = { good: 't-green', bad: 't-red', busy: 't-working', waiting: 't-yellow', quiet: 't-faint' };
 
 export const routinesSignature = () => JSON.stringify([routinesOf(state.overview), state.overview ? state.overview.kinds : null, Boolean(activeDevice())]);
 
@@ -106,7 +109,8 @@ function openEditor(routine) {
       const found = validateForm(form, routines, editing);
       problem.textContent = found ? found.message : '';
       if (found) {
-        $('dialog').querySelector(`[data-field="${found.field}"]`)?.focus();
+        const control = fieldToFocus($('dialog'), found.field);
+        if (control) control.focus();
         return;
       }
       send(routine ? updateRoutineMessage(editing, form) : saveRoutineMessage(form));
@@ -135,7 +139,7 @@ async function deleteRoutine(routine) {
   if (sure) send(deleteRoutineMessage(routine.id));
 }
 
-function historyRows(routine, openAgent, redraw) {
+function historyRows(routine, openAgent) {
   const runs = routine.history.slice(0, MAX_ROUTINE_HISTORY);
   if (!runs.length) return h('p', { class: 'routine-empty' }, t('Never ran'));
   return h(
@@ -148,29 +152,57 @@ function historyRows(routine, openAgent, redraw) {
         : agent
           ? h('button', { class: 'link-button', type: 'button', onclick: () => openAgent(agent) }, `#${run.agent}`)
           : h('span', { class: 't-faint' }, `#${run.agent}`);
+      const waiting = waitingForYou(run, agent);
       return h(
         'li',
         null,
         h('span', { class: 'routine-when' }, whenText(run.at, now())),
         link,
-        h('span', { class: TONES[resultTone(run.result)] }, resultText(run.result)),
+        h('span', { class: TONES[resultTone(run.result, waiting)] }, resultText(run.result, waiting)),
         run.note ? h('span', { class: 't-faint routine-note' }, hubText(run.note)) : null,
       );
     }),
   );
 }
 
+const detailsOf = (routine) => details.get(routine.id) || (Array.isArray(routine.history) ? routine : null);
+
+function wantDetails(routine) {
+  if (Array.isArray(routine.history)) return;
+  const stamp = summaryStamp(routine);
+  if (requested.get(routine.id) === stamp) return;
+  requested.set(routine.id, stamp);
+  send(routineMessage(routine.id));
+}
+
+function askToEdit(routine) {
+  if (Array.isArray(routine.history) && routine.instruction !== undefined) return openEditor(routine);
+  editWanted = routine.id;
+  return send(routineMessage(routine.id));
+}
+
+export function onRoutine(routine) {
+  details.set(routine.id, routine);
+  if (editWanted !== routine.id) return;
+  editWanted = null;
+  openEditor(routine);
+}
+
 function routineRow(routine, openAgent, redraw, editable) {
   const open = expanded.has(routine.id);
-  const run = routine.history[0];
-  const last = h('span', { class: run ? TONES[resultTone(run.result)] : 't-faint' }, lastResultText(routine, now()));
+  const full = open ? detailsOf(routine) : null;
+  if (open) wantDetails(routine);
+  const run = lastRun(routine);
+  const runAgent = run && run.agent !== null && run.agent !== undefined ? findAgent(run.agent) : null;
+  const waiting = waitingForYou(run, runAgent);
+  const last = h('span', { class: run ? TONES[resultTone(run.result, waiting)] : 't-faint' }, lastResultText(routine, now(), waiting));
   const actions = editable
     ? h(
       'div',
       { class: 'setting-controls' },
       toggle(routine.enabled, (on) => send(toggleRoutineMessage(routine.id, on)), t('Enabled')),
       h('button', { class: 'link-button', type: 'button', onclick: () => send(runRoutineMessage(routine.id)) }, t('Run now')),
-      h('button', { class: 'link-button', type: 'button', onclick: () => openEditor(routine) }, t('Edit')),
+      h('button', { class: 'link-button', type: 'button', onclick: () => askToEdit(routine) }, t('Edit')),
       h('button', { class: 'link-button', type: 'button', onclick: () => deleteRoutine(routine) }, t('Delete')),
     )
     : null;
@@ -186,17 +218,19 @@ function routineRow(routine, openAgent, redraw, editable) {
         h('span', { class: 'setting-title' }, routine.name, ' ', h('span', { class: 'routine-agent', style: `color:${kindColor(routine.agent)}` }, label(routine.agent))),
         h('span', { class: 'setting-description' }, `${scheduleText(routine.schedule)} · ${t('Next')}: ${nextRunText(routine, now())}`),
         h('span', { class: 'setting-description routine-last' }, t('Last'), ': ', last),
-        h('span', { class: 'setting-description mono-inline routine-folder-text' }, routine.folder),
+        full ? h('span', { class: 'setting-description mono-inline routine-folder-text' }, full.folder) : null,
       ),
       actions,
     ),
     h('button', { class: 'link-button routine-history-toggle', type: 'button', 'aria-expanded': String(open), onclick: () => { if (open) expanded.delete(routine.id); else expanded.add(routine.id); redraw(); } }, open ? t('Hide history') : t('Show history')),
-    open ? historyRows(routine, openAgent, redraw) : null,
+    open ? (full ? historyRows(full, openAgent) : h('p', { class: 'routine-empty' }, t('Loading…'))) : null,
   );
 }
 
 export function routinesSection(openAgent, redraw) {
   const routines = routinesOf(state.overview);
+  for (const id of [...details.keys()]) if (!routines.some((routine) => routine.id === id)) details.delete(id);
+  for (const id of [...requested.keys()]) if (!routines.some((routine) => routine.id === id)) requested.delete(id);
   const editable = !activeDevice();
   const agents = routineAgents(state.overview && state.overview.kinds);
   const full = routines.length >= MAX_ROUTINES;
@@ -214,6 +248,7 @@ export function routinesSection(openAgent, redraw) {
       { class: 'settings-heading with-text' },
       h('h2', null, t('Routines')),
       h('p', null, t('An agent starts on a schedule in a new worktree of a project and runs its tests when it finishes. Octo only calls you when a run fails.')),
+      h('p', null, t('Octo keeps the agents of the last {count} runs of each routine. Older ones are removed when their worktree has nothing to review: no uncommitted changes and no commits waiting to be merged.', { count: KEEP_ROUTINE_AGENTS })),
     ),
     h('div', { class: 'routine-bar' }, add, h('span', { class: 'setting-description' }, t('{count} of {max} routines', { count: routines.length, max: MAX_ROUTINES }))),
     editable ? null : h('p', { class: 'routine-empty' }, t('Routines belong to each computer. Switch back to this computer to change them.')),

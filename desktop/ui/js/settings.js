@@ -640,8 +640,8 @@ function nav() {
   );
 }
 
-export function showRoutines() {
-  if (shownSection !== 'Routines' || routinesSignature() === shownRoutines) return;
+export function showRoutines(force = false) {
+  if (shownSection !== 'Routines' || (!force && routinesSignature() === shownRoutines)) return;
   render();
 }
 

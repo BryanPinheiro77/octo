@@ -19,6 +19,7 @@ use crate::model::{
     UiState, Worktree,
 };
 use crate::mute::{self, FocusOn, Mutes, Target};
+use crate::notify::Alert;
 use crate::orchestrator::relay::{self, Follower};
 use crate::orchestrator::runner::Jobs;
 use crate::orchestrator::{CliEngine, Engine, Orchestrator, OrchestratorView, Sight, Sighting};
@@ -26,11 +27,12 @@ use crate::paths::Home;
 use crate::protocol::{ClientMsg, HolderMsg};
 use crate::pullrequest::{self, PrState, Problem, Runner, Status, System};
 use crate::pwa::protocol::{
-    AgentView, BridgeMsg, ChangeCount, HandoffView, Overview, PhoneMsg, PrView, RoutineLink, SessionView, SubagentView,
-    UsageEntry, UsageWindow,
+    AgentView, BridgeMsg, ChangeCount, HandoffView, Overview, PhoneMsg, PrView, RoutineAlertView, RoutineLink,
+    SessionView, SubagentView, UsageEntry, UsageWindow,
 };
+use crate::pwa::push;
 use crate::queue::{self, Queue};
-use crate::routines::{self, Draft, Routines, RunResult};
+use crate::routines::{self, Draft, Routine, Routines, RunResult};
 use crate::store::Store;
 use crate::subagents::{self, Subagent, SubagentWatcher};
 use crate::tui::format::{display_path, project_label};
@@ -46,6 +48,7 @@ const RESCAN_EVERY: Duration = Duration::from_secs(1);
 const SCAN_EVERY: Duration = Duration::from_secs(2);
 const FRESH_RECORD_MS: u64 = 60_000;
 const ROUTINES_EVERY: Duration = Duration::from_secs(30);
+const MAX_RAISED_ALERTS: usize = 20;
 const STARTING: &str = "starting…";
 const INTERRUPTED: &str = "interrupted";
 
@@ -283,6 +286,12 @@ impl RememberedRoutines {
     }
 }
 
+#[derive(Default)]
+struct Raised {
+    seq: u64,
+    list: Vec<RoutineAlertView>,
+}
+
 struct Scanners {
     changes: ChangeWatcher,
     subagents: SubagentWatcher,
@@ -377,6 +386,7 @@ pub struct Hub {
     mutes: Mutex<Remembered>,
     views: Mutex<RememberedViews>,
     routines: Mutex<RememberedRoutines>,
+    raised: Mutex<Raised>,
     jobs: Jobs,
     runner: Arc<dyn Runner>,
 }
@@ -423,6 +433,7 @@ impl Hub {
             mutes: Mutex::new(Remembered::read(launcher.store().home())),
             views: Mutex::new(RememberedViews::read(launcher.store().home())),
             routines: Mutex::new(RememberedRoutines::read(launcher.store().home())),
+            raised: Mutex::new(Raised::default()),
             store: launcher.store().clone(),
             scanners: Mutex::new(Scanners {
                 changes: ChangeWatcher::default(),
@@ -524,7 +535,11 @@ impl Hub {
     }
 
     pub fn delete_view(&self, id: u64) -> Result<(), String> {
-        self.change_views(|views| views.remove(id))
+        self.change_views(|views| views.remove(id))?;
+        self.change_mutes(|mutes, _| {
+            mutes.end_focus_on_view(id);
+            Ok(())
+        })
     }
 
     fn change_views(&self, change: impl FnOnce(&mut Views) -> Result<(), String>) -> Result<(), String> {
@@ -542,6 +557,10 @@ impl Hub {
         let mut remembered = lock(&self.routines);
         remembered.refresh(self.store.home());
         remembered.routines.clone()
+    }
+
+    pub fn routine(&self, id: u64) -> Option<Routine> {
+        self.routines().find(id).cloned()
     }
 
     fn check_routine(&self, draft: &Draft) -> Result<(), String> {
@@ -613,11 +632,13 @@ impl Hub {
                 Ok(record) => routines::attach(home, routine.id, at, record.id),
                 Err(problem) => routines::fail(home, routine.id, at, &problem),
             };
+            hub.raise_routine_alerts();
             hub.nudge();
         });
     }
 
     fn run_routines(self: &Arc<Self>) {
+        self.raise_routine_alerts();
         self.settle_routines(false);
         {
             let mut inner = self.inner();
@@ -628,14 +649,16 @@ impl Hub {
         }
         self.settle_routines(true);
         let now = now_ms();
-        if let Ok(claimed) = routines::claim_due(self.store.home(), now, &local_offset_ms) {
+        if let Ok(claimed) =
+            routines::claim_due(self.store.home(), now, &local_offset_ms, routines::MAX_LAUNCHES_PER_TICK)
+        {
             for routine in claimed {
                 self.start_routine(routine, now);
             }
         }
     }
 
-    fn settle_routines(&self, check_removed: bool) {
+    fn settle_routines(self: &Arc<Self>, check_removed: bool) {
         let running = {
             let mut remembered = lock(&self.routines);
             remembered.refresh(self.store.home());
@@ -672,9 +695,89 @@ impl Hub {
         if verdicts.is_empty() && !check_removed {
             return;
         }
-        if routines::settle(self.store.home(), now, &verdicts).is_ok() && !verdicts.is_empty() {
-            self.nudge();
+        let Ok(settled) = routines::settle(self.store.home(), now, &verdicts) else { return };
+        if settled.is_empty() && verdicts.is_empty() {
+            return;
         }
+        self.raise_routine_alerts();
+        self.nudge();
+        self.retire_routine_agents(&settled);
+    }
+
+    fn raise_routine_alerts(&self) {
+        if !self.drains_queues() {
+            return;
+        }
+        {
+            let mut remembered = lock(&self.routines);
+            remembered.refresh(self.store.home());
+            if !remembered.routines.has_failures() {
+                return;
+            }
+        }
+        let Ok(failures) = routines::take_failures(self.store.home()) else { return };
+        if failures.is_empty() {
+            return;
+        }
+        let session = self.routine_session();
+        let views: Vec<RoutineAlertView> = {
+            let mut raised = lock(&self.raised);
+            let views: Vec<RoutineAlertView> = failures
+                .iter()
+                .map(|failure| {
+                    raised.seq += 1;
+                    self.routine_alert_view(raised.seq, failure, &session)
+                })
+                .collect();
+            raised.list.extend(views.iter().cloned());
+            let excess = raised.list.len().saturating_sub(MAX_RAISED_ALERTS);
+            raised.list.drain(..excess);
+            views
+        };
+        let alerts: Vec<Alert> = views.iter().map(RoutineAlertView::alert).collect();
+        push::notify(self.store.home(), &alerts, false);
+        self.nudge();
+    }
+
+    fn routine_alert_view(&self, seq: u64, failure: &routines::Failure, session: &str) -> RoutineAlertView {
+        let record = failure.run.agent.and_then(|agent| self.store.load_agent(agent).ok());
+        let folder = crate::pwa::actions::resolve_dir(&failure.folder);
+        let (id, name, kind, session, project, cwd) = match record {
+            Some(record) => (
+                record.id,
+                record.name.clone(),
+                record.kind,
+                record.session.clone(),
+                project_label(record.project_dir()),
+                record.cwd.clone(),
+            ),
+            None => (0, failure.name.clone(), failure.kind, session.to_string(), project_label(&folder), folder),
+        };
+        RoutineAlertView {
+            seq,
+            id,
+            name,
+            kind,
+            session,
+            project,
+            cwd: cwd.to_string_lossy().into_owned(),
+            activity: failure.run.note.clone(),
+        }
+    }
+
+    fn retire_routine_agents(self: &Arc<Self>, settled: &[u64]) {
+        let stale = {
+            let mut remembered = lock(&self.routines);
+            remembered.refresh(self.store.home());
+            remembered.routines.stale_agents(settled)
+        };
+        if stale.is_empty() {
+            return;
+        }
+        let hub = Arc::clone(self);
+        crate::pwa::actions::spawn("orkai-routine-retire", move || {
+            crate::pwa::actions::retire_agents(&hub, &stale);
+        });
     }
 
     pub fn resume_routines(self: &Arc<Self>) {
@@ -1301,8 +1404,12 @@ impl Hub {
         let mut tracked: Vec<&Tracked> = inner.agents.values().collect();
         tracked.sort_by_key(|t| Reverse(t.record.last_used_ms(t.status.as_ref())));
         let mut agents: Vec<AgentView> = tracked.into_iter().map(Tracked::view).collect();
-        let routines = self.routines();
-        let links = routines.links();
+        let (links, routines) = {
+            let mut remembered = lock(&self.routines);
+            remembered.refresh(self.store.home());
+            let list = remembered.routines.routines();
+            (remembered.routines.links(), list.iter().map(Routine::summary).collect())
+        };
         for agent in &mut agents {
             agent.routine = links.get(&agent.id).map(|(id, result)| RoutineLink { id: *id, result: *result });
         }
@@ -1341,7 +1448,8 @@ impl Hub {
             mutes: mutes.active(now),
             focus: mutes.focus(now),
             views: self.views().views().to_vec(),
-            routines: routines.routines().to_vec(),
+            routines,
+            routine_alerts: lock(&self.raised).list.clone(),
             plan_warn: self.plan_warn(),
             handoff: self.handoff_views(inner),
         }
@@ -1984,6 +2092,29 @@ mod tests {
         hub.clear_focus().unwrap();
         assert!(hub.overview(&hub.inner()).focus.is_none());
         assert!(!mute::path(hub.store().home()).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_view_made_after_the_focused_one_was_deleted_does_not_inherit_its_focus() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-focus-id-{}-{}", std::process::id(), now_ms()));
+        let (store, _) = record_of(&dir, 1, 1);
+        let launcher = Launcher::new(store, Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::new(launcher, "host".into());
+        hub.save_view("Work", "project:dev/app", "manual").unwrap();
+        let first = hub.views().views()[0].id;
+        hub.set_focus(FocusOn::View(first), None).unwrap();
+        hub.delete_view(first).unwrap();
+        assert!(hub.overview(&hub.inner()).focus.is_none(), "the focus went with its view");
+        hub.save_view("Other", "is:done", "manual").unwrap();
+        let second = hub.views().views()[0].id;
+        assert_ne!(first, second, "an id is not handed out twice");
+        assert!(hub.mutes().focus(now_ms()).is_none());
+        hub.set_focus(FocusOn::View(second), None).unwrap();
+        hub.save_view("Third", "is:idle", "manual").unwrap();
+        let third = hub.views().views()[1].id;
+        hub.delete_view(third).unwrap();
+        assert!(hub.mutes().focus(now_ms()).is_some(), "deleting another view leaves the focus alone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5007,6 +5138,225 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_failed_run_raises_one_alert_for_the_window_and_the_phone_even_when_it_never_got_an_agent() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-alert-{}-{}", std::process::id(), now_ms()));
+        let (store, record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let id = started_run(&store, &hub, record.id);
+        hub.inner().agents.insert(
+            record.id,
+            tracked_agent(record.clone(), live_link(), Some(finished_with(Some(TestState::Failed), 1))),
+        );
+        hub.settle_routines(false);
+        let raised = hub.overview(&hub.inner()).routine_alerts;
+        assert_eq!(raised.len(), 1, "{raised:?}");
+        assert_eq!((raised[0].id, raised[0].activity.as_str()), (record.id, routines::TESTS_FAILED));
+        assert_eq!(raised[0].alert().cause, crate::notify::Cause::Routine);
+        hub.settle_routines(false);
+        hub.run_routines();
+        assert_eq!(hub.overview(&hub.inner()).routine_alerts.len(), 1, "a run is announced once");
+        assert!(!hub.routines().find(id).unwrap().history[0].pending_alert);
+
+        let at = now_ms() + 5;
+        let missed = routines::claim_now(store.home(), id, at).unwrap();
+        routines::fail(store.home(), id, at, "could not start the agent: /work is not inside a git repository")
+            .unwrap();
+        hub.run_routines();
+        let raised = hub.overview(&hub.inner()).routine_alerts;
+        assert_eq!(raised.len(), 2);
+        assert_eq!((raised[1].id, raised[1].name.as_str(), raised[1].seq), (0, missed.name.as_str(), 2));
+        assert!(raised[1].activity.contains("not inside a git repository"));
+        let again = open_hub(&store, vec![AgentKind::Claude]);
+        again.run_routines();
+        assert!(again.overview(&again.inner()).routine_alerts.is_empty(), "a restart does not repeat it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_list_of_raised_alerts_stays_bounded() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-alert-cap-{}-{}", std::process::id(), now_ms()));
+        let (store, record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let id = started_run(&store, &hub, record.id);
+        routines::settle(store.home(), now_ms(), &HashMap::from([(record.id, (RunResult::Passed, String::new()))]))
+            .unwrap();
+        for step in 0..MAX_RAISED_ALERTS as u64 + 5 {
+            let at = now_ms() + 10 + step;
+            routines::claim_now(store.home(), id, at).unwrap();
+            routines::fail(store.home(), id, at, "boom").unwrap();
+            hub.raise_routine_alerts();
+        }
+        let raised = hub.overview(&hub.inner()).routine_alerts;
+        assert!(raised.len() <= MAX_RAISED_ALERTS);
+        assert_eq!(raised.last().unwrap().seq, raised.first().unwrap().seq + raised.len() as u64 - 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hub_beside_an_open_desktop_leaves_the_alert_to_the_desktop() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-alert-bridge-{}-{}", std::process::id(), now_ms()));
+        let (store, record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let id = started_run(&store, &hub, record.id);
+        routines::settle(store.home(), now_ms(), &HashMap::from([(record.id, (RunResult::Passed, String::new()))]))
+            .unwrap();
+        let at = now_ms() + 5;
+        routines::claim_now(store.home(), id, at).unwrap();
+        routines::fail(store.home(), id, at, "boom").unwrap();
+        let _desktop = relay::hold(store.home()).unwrap();
+        hub.raise_routine_alerts();
+        assert!(hub.overview(&hub.inner()).routine_alerts.is_empty());
+        assert!(hub.routines().find(id).unwrap().history[0].pending_alert, "still waiting for the desktop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_overview_lists_routines_in_short_and_a_routine_is_fetched_whole_on_demand() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-summary-{}-{}", std::process::id(), now_ms()));
+        let (store, record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let id = started_run(&store, &hub, record.id);
+        let sent = serde_json::to_value(hub.overview(&hub.inner())).unwrap();
+        let listed = sent["routines"][0].as_object().unwrap();
+        assert!(
+            listed.get("instruction").is_none() && listed.get("history").is_none() && listed.get("folder").is_none()
+        );
+        assert_eq!((listed["running"].clone(), listed["last"]["result"].clone()), (true.into(), "running".into()));
+        assert_eq!(hub.routine(id).unwrap().instruction, "update the dependencies");
+        assert!(hub.routine(id + 1).is_none());
+        let (tx, heard) = std::sync::mpsc::channel();
+        crate::pwa::actions::handle(&hub, PhoneMsg::Routine { id }, &tx);
+        crate::pwa::actions::handle(&hub, PhoneMsg::Routine { id: id + 1 }, &tx);
+        let said: Vec<Event> = heard.try_iter().collect();
+        assert!(matches!(&said[0], Event::Reply(BridgeMsg::Routine(routine)) if routine.history.len() == 1));
+        assert!(matches!(&said[1], Event::Reply(BridgeMsg::Notice { tone: crate::pwa::protocol::Tone::Error, .. })));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn git_here(dir: &std::path::Path, args: &[&str]) {
+        let status = std::process::Command::new("git").arg("-C").arg(dir).args(args).status().unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn routine_agent_in_a_worktree(store: &Store, hub: &Arc<Hub>, dir: &std::path::Path, id: AgentId) -> AgentRecord {
+        use crate::model::NewAgent;
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        if !repo.join(".git").exists() {
+            git_here(&repo, &["init", "-q", "-b", "main"]);
+            git_here(&repo, &["config", "user.email", "a@b.c"]);
+            git_here(&repo, &["config", "user.name", "orkai"]);
+            git_here(&repo, &["config", "core.autocrlf", "false"]);
+            std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+            git_here(&repo, &["add", "."]);
+            git_here(&repo, &["commit", "-q", "-m", "init"]);
+        }
+        let draft = NewAgent {
+            session: "default".into(),
+            name: format!("Nightly {id}"),
+            kind: AgentKind::Claude,
+            cwd: repo.clone(),
+            task: "update".into(),
+        };
+        let mut record = store.create_agent(draft).unwrap();
+        let (worktree, cwd) = crate::worktree::create(store.home(), record.id, &record.name, &repo).unwrap();
+        record.worktree = Some(worktree);
+        record.cwd = cwd;
+        store.save_agent(&record).unwrap();
+        hub.inner().agents.insert(
+            record.id,
+            tracked_agent(record.clone(), Link::Exited(ExitInfo { code: Some(0), error: None, at_ms: 1 }), None),
+        );
+        record
+    }
+
+    #[test]
+    fn old_routine_agents_are_removed_only_when_their_worktree_has_nothing_to_review() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-retire-{}-{}", std::process::id(), now_ms()));
+        let (store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let clean = routine_agent_in_a_worktree(&store, &hub, &dir, 11);
+        let dirty = routine_agent_in_a_worktree(&store, &hub, &dir, 12);
+        let committed = routine_agent_in_a_worktree(&store, &hub, &dir, 13);
+        let dirty_tree = dirty.worktree.clone().unwrap();
+        std::fs::write(dirty_tree.path.join("new.txt"), "work").unwrap();
+        let committed_tree = committed.worktree.clone().unwrap();
+        std::fs::write(committed_tree.path.join("done.txt"), "work").unwrap();
+        git_here(&committed_tree.path, &["add", "."]);
+        git_here(&committed_tree.path, &["commit", "-q", "-m", "work"]);
+        crate::pwa::actions::retire_agents(&hub, &[clean.id, dirty.id, committed.id, 999]);
+        assert!(store.load_agent(clean.id).is_err(), "nothing to review: gone");
+        assert!(wait_until(10, || !clean.worktree.as_ref().unwrap().path.exists()), "and so is its worktree");
+        assert!(
+            store.load_agent(dirty.id).is_ok() && dirty_tree.path.join("new.txt").exists(),
+            "uncommitted work stays"
+        );
+        assert!(store.load_agent(committed.id).is_ok(), "commits that were not merged stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_routine_agent_that_is_still_working_or_whose_worktree_is_shared_is_never_retired() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-retire-keep-{}-{}", std::process::id(), now_ms()));
+        let (store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let working = routine_agent_in_a_worktree(&store, &hub, &dir, 21);
+        hub.inner().agents.insert(
+            working.id,
+            tracked_agent(working.clone(), live_link(), Some(report_of_a_run(1, AgentState::Working))),
+        );
+        let shared = routine_agent_in_a_worktree(&store, &hub, &dir, 22);
+        let mut follower = store
+            .create_agent(crate::model::NewAgent {
+                session: "default".into(),
+                name: "follows".into(),
+                kind: AgentKind::Claude,
+                cwd: shared.cwd.clone(),
+                task: String::new(),
+            })
+            .unwrap();
+        follower.worktree = shared.worktree.clone();
+        store.save_agent(&follower).unwrap();
+        crate::pwa::actions::retire_agents(&hub, &[working.id, shared.id]);
+        assert!(store.load_agent(working.id).is_ok(), "a working agent is not touched");
+        assert!(store.load_agent(shared.id).is_ok(), "another agent still uses that worktree");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn many_due_routines_start_two_per_check_and_not_all_at_once() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-stagger-{}-{}", std::process::id(), now_ms()));
+        let (store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        for number in 0..5 {
+            let draft = Draft {
+                name: format!("r{number}"),
+                missed: routines::Missed::RunOnOpen,
+                ..nightly(&dir, AgentKind::Claude)
+            };
+            hub.save_routine(&draft).unwrap();
+        }
+        let due = now_ms() - routines::ON_TIME_MS - 1_000;
+        routines::edit(store.home(), |file| {
+            let mut changed = file.clone();
+            for number in 0..5 {
+                changed.set_enabled(file.routines()[number].id, false, 1, &|_| 0)?;
+                changed.set_enabled(file.routines()[number].id, true, 1, &|_| 0)?;
+            }
+            *file = changed;
+            Ok(())
+        })
+        .unwrap();
+        let text = std::fs::read_to_string(routines::path(store.home())).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for number in 0..5 {
+            json["routines"][number]["nextDue"] = serde_json::json!(due);
+        }
+        std::fs::write(routines::path(store.home()), serde_json::to_vec(&json).unwrap()).unwrap();
+        let started =
+            |hub: &Hub| hub.routines().routines().iter().filter(|routine| !routine.history.is_empty()).count();
+        hub.run_routines();
+        assert_eq!(started(&hub), 2);
+        hub.inner().routines_at = None;
+        hub.run_routines();
+        assert_eq!(started(&hub), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn last_result(hub: &Hub, id: u64) -> RunResult {
         hub.routines().find(id).unwrap().history[0].result
     }
@@ -5031,7 +5381,7 @@ mod tests {
         assert_eq!((failed.result, failed.agent), (RunResult::TestsFailed, Some(record.id)));
         let shown = hub.overview(&hub.inner());
         assert_eq!(shown.agents[0].routine, Some(RoutineLink { id, result: RunResult::TestsFailed }));
-        assert_eq!(shown.routines[0].history[0].result, RunResult::TestsFailed);
+        assert_eq!(shown.routines[0].last.unwrap().result, RunResult::TestsFailed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

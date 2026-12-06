@@ -506,6 +506,15 @@ fn owned_by_orkai(home: &Home, worktree: &Worktree) -> bool {
     inside && (worktree.branch.starts_with(BRANCH_PREFIX) || worktree.branch.starts_with(LEGACY_BRANCH_PREFIX))
 }
 
+pub fn nothing_to_review(worktree: &Worktree) -> io::Result<bool> {
+    if !run(&worktree.path, &["status", "--porcelain"])?.is_empty() {
+        return Ok(false);
+    }
+    let base = worktree.base_branch.as_deref().unwrap_or(&worktree.base);
+    let unmerged = run(&worktree.path, &["rev-list", "--count", HEAD, "--not", base, "--"])?;
+    Ok(unmerged.trim() == "0")
+}
+
 pub fn discard(home: &Home, worktree: &Worktree) -> io::Result<()> {
     if !owned_by_orkai(home, worktree) {
         return Err(invalid(format!("{} was not created by Octo", worktree.path.display())));
@@ -672,6 +681,38 @@ mod tests {
         let (_, deep) = create(&r.home, 9, "Deep", &nested).unwrap();
         assert_eq!(deep, r.home.worktree_dir(9).join("app").join("deep"));
         assert_eq!(changes(&worktree).unwrap(), Changes::default());
+    }
+
+    #[test]
+    fn a_worktree_has_nothing_to_review_only_when_it_is_clean_and_all_it_committed_is_in_the_base_branch() {
+        let r = repo();
+        let (worktree, _) = create(&r.home, 7, "Fix Login", &r.repo.join("app")).unwrap();
+        assert!(nothing_to_review(&worktree).unwrap(), "untouched");
+        fs::write(
+            worktree.path.join("app").join("new.txt"),
+            "x
+",
+        )
+        .unwrap();
+        assert!(!nothing_to_review(&worktree).unwrap(), "a new file is work to review");
+        git_in(&worktree.path, &["add", "."]);
+        assert!(!nothing_to_review(&worktree).unwrap(), "so is a staged one");
+        git_in(&worktree.path, &["commit", "-q", "-m", "work"]);
+        assert!(!nothing_to_review(&worktree).unwrap(), "a commit that is not in the base branch yet");
+        git_in(&r.repo, &["merge", "-q", &worktree.branch]);
+        assert!(nothing_to_review(&worktree).unwrap(), "merged into the base branch");
+        fs::write(
+            worktree.path.join("app").join("lib.txt"),
+            "changed
+",
+        )
+        .unwrap();
+        assert!(!nothing_to_review(&worktree).unwrap(), "an edited tracked file");
+        let worktree_path = worktree.path.clone();
+        let unknown = Worktree { base_branch: Some("no-such-branch".into()), ..worktree.clone() };
+        assert!(nothing_to_review(&Worktree { path: r.dir.join("missing"), ..worktree }).is_err());
+        git_in(&worktree_path, &["checkout", "-q", "--", "."]);
+        assert!(nothing_to_review(&unknown).is_err(), "when the base cannot be read it is not safe to delete");
     }
 
     fn subjects(commits: &[Commit]) -> Vec<&str> {

@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::chat::{self, ChatPage};
 use crate::cli::DEFAULT_SIZE;
@@ -142,6 +143,12 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         PhoneMsg::UpdateRoutine { id, routine } => reported(hub.update_routine(id, &routine), reply),
         PhoneMsg::DeleteRoutine { id } => reported(hub.delete_routine(id), reply),
         PhoneMsg::ToggleRoutine { id, enabled } => reported(hub.toggle_routine(id, enabled), reply),
+        PhoneMsg::Routine { id } => match hub.routine(id) {
+            Some(routine) => {
+                let _ = reply.send(Event::Reply(BridgeMsg::Routine(routine)));
+            }
+            None => notice(reply, Tone::Error, "that routine no longer exists"),
+        },
         PhoneMsg::RunRoutine { id } => reported(hub.run_routine_now(id), reply),
         PhoneMsg::Orchestrator => match hub.orchestrator() {
             Some(octo) => octo.show(hub, reply),
@@ -195,6 +202,43 @@ fn stop(hub: &Hub, agent: AgentId, reply: &Sender<Event>) {
 
 pub(crate) fn is_stopped(hub: &Hub, agent: AgentId) -> bool {
     matches!(hub.state(agent), Some(AgentState::Exited | AgentState::Lost))
+}
+
+const RETIRE_WAIT: Duration = Duration::from_secs(10);
+const RETIRE_STEP: Duration = Duration::from_millis(100);
+
+pub(crate) fn retire_agents(hub: &Hub, agents: &[AgentId]) {
+    let (quiet, _) = mpsc::channel();
+    for agent in agents {
+        let Some(record) = hub.record(*agent) else { continue };
+        let Some(worktree) = record.worktree.clone() else { continue };
+        let others = hub.store().list_agents().unwrap_or_default().into_iter().filter(|other| other.id != *agent);
+        if worktree::used_by(&others.collect::<Vec<_>>(), &worktree).is_some() {
+            continue;
+        }
+        if !matches!(
+            hub.state(*agent),
+            Some(AgentState::Idle | AgentState::Done | AgentState::Exited | AgentState::Lost)
+        ) {
+            continue;
+        }
+        if !worktree::nothing_to_review(&worktree).unwrap_or(false) {
+            continue;
+        }
+        if !is_stopped(hub, *agent) {
+            if hub.send(*agent, &ClientMsg::Kill).is_err() {
+                continue;
+            }
+            let started = Instant::now();
+            while !is_stopped(hub, *agent) && started.elapsed() < RETIRE_WAIT {
+                thread::sleep(RETIRE_STEP);
+            }
+            if !is_stopped(hub, *agent) {
+                continue;
+            }
+        }
+        let _ = remove_stopped(hub, record, &quiet);
+    }
 }
 
 pub(crate) fn remove_stopped(hub: &Hub, record: AgentRecord, reply: &Sender<Event>) -> std::io::Result<()> {

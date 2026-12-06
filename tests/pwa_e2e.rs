@@ -1709,11 +1709,7 @@ fn run_a_routine(test: Option<&str>) -> (Fixture, Overview) {
     let saved = phone.overview_where(|overview| !overview.routines.is_empty());
     phone.send(&PhoneMsg::RunRoutine { id: saved.routines[0].id });
     let shown = phone.overview_where(|overview| {
-        overview
-            .routines
-            .first()
-            .and_then(|routine| routine.history.first())
-            .is_some_and(|run| run.result != RunResult::Running)
+        overview.routines.first().and_then(|routine| routine.last).is_some_and(|run| run.result != RunResult::Running)
     });
     (fx, shown)
 }
@@ -1721,7 +1717,7 @@ fn run_a_routine(test: Option<&str>) -> (Fixture, Overview) {
 #[test]
 fn a_routine_started_by_hand_runs_its_agent_in_a_new_worktree_and_ends_done_without_a_test_command() {
     let (fx, shown) = run_a_routine(None);
-    let run = shown.routines[0].history[0].clone();
+    let run = shown.routines[0].last.unwrap();
     assert_eq!(run.result, RunResult::Done, "{run:?}");
     let id = run.agent.expect("the run names its agent");
     let view = agent(&shown, id).expect("the agent is in the overview");
@@ -1737,10 +1733,28 @@ fn a_routine_started_by_hand_runs_its_agent_in_a_new_worktree_and_ends_done_with
 
 #[test]
 fn a_routine_whose_tests_fail_is_marked_failed_and_one_whose_tests_pass_is_passed() {
-    let (_fx, failed) = run_a_routine(Some("exit 1"));
-    let run = failed.routines[0].history[0].clone();
-    assert_eq!((run.result, run.note.as_str()), (RunResult::TestsFailed, orkai::routines::TESTS_FAILED), "{run:?}");
+    let (fx, failed) = run_a_routine(Some("exit 1"));
+    let run = failed.routines[0].last.unwrap();
+    assert_eq!(run.result, RunResult::TestsFailed, "{run:?}");
     assert_eq!(agent(&failed, run.agent.unwrap()).unwrap().test, Some(orkai::model::TestState::Failed));
-    let (_fx, passed) = run_a_routine(Some("exit 0"));
-    assert_eq!(passed.routines[0].history[0].result, RunResult::Passed);
+    let mut phone = Phone::pair(fx.port, &fx.secret);
+    let alerted = phone.overview_where(|overview| !overview.routine_alerts.is_empty());
+    assert_eq!(alerted.routine_alerts.len(), 1, "a failed run raises one alert: {:?}", alerted.routine_alerts);
+    assert_eq!(alerted.routine_alerts[0].id, run.agent.unwrap());
+    assert_eq!(alerted.routine_alerts[0].activity, orkai::routines::TESTS_FAILED);
+    phone.send(&PhoneMsg::Routine { id: failed.routines[0].id });
+    let whole = phone.until(|message| match message {
+        BridgeMsg::Routine(routine) => Some(routine),
+        _ => None,
+    });
+    assert_eq!(whole.instruction, "update the dependencies");
+    assert_eq!(
+        (whole.history[0].result, whole.history[0].note.as_str()),
+        (RunResult::TestsFailed, orkai::routines::TESTS_FAILED)
+    );
+    assert!(!whole.history[0].pending_alert, "the failure was announced");
+    let (fx2, passed) = run_a_routine(Some("exit 0"));
+    assert_eq!(passed.routines[0].last.unwrap().result, RunResult::Passed);
+    let mut quiet = Phone::pair(fx2.port, &fx2.secret);
+    assert!(quiet.overview_where(|_| true).routine_alerts.is_empty(), "a run that passed raises no alert");
 }

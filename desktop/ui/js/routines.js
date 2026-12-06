@@ -7,6 +7,7 @@ export const MAX_ROUTINE_FOLDER = 1024;
 export const MAX_ROUTINE_INSTRUCTION = 4000;
 export const MAX_EVERY_HOURS = 24;
 export const MAX_ROUTINE_HISTORY = 20;
+export const KEEP_ROUTINE_AGENTS = 10;
 export const SCHEDULE_KINDS = ['daily', 'weekdays', 'every'];
 export const MISSED_POLICIES = ['skip', 'runOnOpen'];
 export const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
@@ -129,9 +130,9 @@ export function nextRunText(routine, now) {
   return whenText(routine.nextDue, now);
 }
 
-export function resultText(result) {
+export function resultText(result, waiting = false) {
   switch (result) {
-    case 'running': return t('Running');
+    case 'running': return waiting ? t('Waiting for you') : t('Running');
     case 'done': return t('Done');
     case 'passed': return t('Tests passed');
     case 'testsFailed': return t('Tests failed');
@@ -141,18 +142,31 @@ export function resultText(result) {
   }
 }
 
-export function resultTone(result) {
+export function resultTone(result, waiting = false) {
   if (FAILED_RESULTS.includes(result)) return 'bad';
   if (result === 'passed' || result === 'done') return 'good';
-  return result === 'running' ? 'busy' : 'quiet';
+  if (result === 'running') return waiting ? 'waiting' : 'busy';
+  return 'quiet';
 }
 
-export const lastRun = (routine) => (routine.history && routine.history.length ? routine.history[0] : null);
+export function lastRun(routine) {
+  if (routine.last) return routine.last;
+  return routine.history && routine.history.length ? routine.history[0] : null;
+}
 
-export function lastResultText(routine, now) {
+export const waitingForYou = (run, agent) => Boolean(run) && run.result === 'running' && Boolean(agent) && agent.state === 'paused';
+
+export function lastResultText(routine, now, waiting = false) {
   const run = lastRun(routine);
   if (!run) return t('Never ran');
-  return `${resultText(run.result)} · ${whenText(run.at, now)}`;
+  return `${resultText(run.result, waiting)} · ${whenText(run.at, now)}`;
+}
+
+export const summaryStamp = (routine) => JSON.stringify([routine.last || null, routine.running || false, routine.enabled, routine.nextDue]);
+
+export function fieldToFocus(root, field) {
+  const control = root.querySelector(`[data-field="${field}"]`);
+  return control ? control.querySelector('button') || control : null;
 }
 
 export const routineFailed = (result) => FAILED_RESULTS.includes(result);
@@ -162,6 +176,7 @@ export const updateRoutineMessage = (id, form) => ({ type: 'updateRoutine', id, 
 export const deleteRoutineMessage = (id) => ({ type: 'deleteRoutine', id });
 export const toggleRoutineMessage = (id, enabled) => ({ type: 'toggleRoutine', id, enabled });
 export const runRoutineMessage = (id) => ({ type: 'runRoutine', id });
+export const routineMessage = (id) => ({ type: 'routine', id });
 
 export function routineAgents(kinds) {
   return (kinds || []).filter((kind) => kind !== 'terminal').map((kind) => [kind, label(kind)]);
@@ -173,30 +188,50 @@ export function detectRoutineAlerts(previous, agents) {
   for (const agent of agents) {
     const result = agent.routine ? agent.routine.result : null;
     if (result) results.set(agent.id, result);
-    if (!result || previous.get(agent.id) !== 'running' || !FINAL_RESULTS.includes(result)) continue;
-    alerts.push({ agent, failed: routineFailed(result) });
+    if (!result || previous.get(agent.id) !== 'running' || !FINAL_RESULTS.includes(result) || routineFailed(result)) continue;
+    alerts.push({ agent });
   }
   return { alerts, results };
 }
 
-export function routineAlert({ agent, failed }) {
+export function routineAlert({ agent }) {
   return {
     id: agent.id,
     name: agent.name,
     kind: agent.kind,
     state: 'done',
-    ...(failed ? { cause: 'routine' } : {}),
     session: agent.session,
     project: agent.project,
     cwd: agent.cwd,
-    activity: failed ? t('Routine failed') : agent.activity,
+    activity: agent.activity,
   };
 }
 
-export function routineNotice({ agent, failed }) {
-  return failed
-    ? { text: t('{name}: routine failed · alt+n opens it', { name: agent.name }), tone: 'error' }
-    : { text: t('{name} finished · alt+n opens it', { name: agent.name }), tone: 'success' };
+export const routineNotice = ({ agent }) => ({ text: t('{name} finished · alt+n opens it', { name: agent.name }), tone: 'success' });
+
+export const routineAlertsOf = (overview) => (overview && Array.isArray(overview.routineAlerts) ? overview.routineAlerts : []);
+
+export function freshRoutineFailures(seen, overview, baseline) {
+  const raised = routineAlertsOf(overview);
+  const top = raised.reduce((most, item) => Math.max(most, item.seq), 0);
+  const from = seen === null ? (baseline ? top : 0) : seen;
+  return { fresh: raised.filter((item) => item.seq > from), seen: Math.max(from, top) };
 }
+
+export function failedRoutineAlert(item, hubText) {
+  return {
+    id: item.id,
+    name: item.name,
+    kind: item.kind,
+    state: 'done',
+    cause: 'routine',
+    session: item.session,
+    project: item.project,
+    cwd: item.cwd,
+    activity: item.activity ? hubText(item.activity) : t('Routine failed'),
+  };
+}
+
+export const failedRoutineNotice = (item) => ({ text: item.id ? t('{name}: routine failed · alt+n opens it', { name: item.name }) : t('{name}: routine failed', { name: item.name }), tone: 'error' });
 
 export const runsAgent = (agent) => Boolean(agent.routine) && agent.routine.result === 'running';

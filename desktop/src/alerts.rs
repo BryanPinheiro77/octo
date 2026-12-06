@@ -81,6 +81,10 @@ pub fn summary(alerts: &[Alert], language: Language) -> Option<String> {
     }
 }
 
+pub fn for_the_phones(alerts: &[Alert]) -> Vec<Alert> {
+    alerts.iter().filter(|alert| alert.cause != Cause::Routine).cloned().collect()
+}
+
 pub fn plan(config: &Config, alerts: &[Alert], language: Language) -> Delivery {
     if !config.notify {
         return Delivery { chime: None, notification: None };
@@ -124,7 +128,7 @@ pub fn alert(
         let _ = app.notification().builder().title(NOTIFICATION_TITLE).body(body).show();
         bounce_in_the_dock(&app);
     }
-    push::notify(hub.store().home(), &everything, remote);
+    push::notify(hub.store().home(), &for_the_phones(&everything), remote);
     let notifier = Notifier::start(launcher.config());
     for alert in alerts {
         notifier.send(alert);
@@ -243,10 +247,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_routine_is_not_pushed_again_because_the_hub_already_pushed_it() {
+        let failed = Alert { cause: Cause::Routine, ..alert("nightly", AgentState::Done) };
+        let finished = alert("fix-login", AgentState::Done);
+        let pushed = for_the_phones(&[failed, finished.clone()]);
+        assert_eq!(pushed, vec![finished]);
+    }
+
+    #[test]
     fn every_alert_also_reaches_the_paired_phones_whatever_the_desktop_settings() {
         let code = include_str!("alerts.rs").split("#[cfg(test)]").next().unwrap();
         let command = code.split("pub fn alert(").nth(1).unwrap();
-        assert!(command.contains("push::notify(hub.store().home(), &everything, remote);"), "the alert command pushes");
+        assert!(
+            command.contains("push::notify(hub.store().home(), &for_the_phones(&everything), remote);"),
+            "the alert command pushes"
+        );
         let notified =
             command.split("if let Some(body) = delivery.notification {").nth(1).unwrap().split('}').next().unwrap();
         assert!(!notified.contains("push::"), "turning the desktop notifications off keeps the phone ones");
@@ -349,7 +364,7 @@ mod tests {
         assert!(command.contains("plan(launcher.config(), &alerts,"), "the chime and the toast use the unmuted ones");
         assert!(command.contains("for alert in alerts"), "so does the notify command");
         assert!(
-            command.contains("push::notify(hub.store().home(), &everything, remote)"),
+            command.contains("push::notify(hub.store().home(), &for_the_phones(&everything), remote)"),
             "the phones apply their own rules"
         );
     }

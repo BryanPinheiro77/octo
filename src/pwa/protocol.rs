@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -7,10 +8,11 @@ use crate::config::DEFAULT_PLAN_WARN_PERCENT;
 use crate::folders::{MakeProblem, PlaceKind};
 use crate::model::{AgentId, AgentKind, AgentState, TestState};
 use crate::mute::{Focus, FocusOn, Rule, Target};
+use crate::notify::{Alert, Cause, Facts};
 use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserAnswer};
 use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
-use crate::routines::{Draft, Routine, RunResult};
+use crate::routines::{Draft, Routine, RunResult, Summary};
 use crate::views::SavedView;
 
 pub const VERSION: u32 = 2;
@@ -126,6 +128,9 @@ pub enum PhoneMsg {
     ToggleRoutine {
         id: u64,
         enabled: bool,
+    },
+    Routine {
+        id: u64,
     },
     RunRoutine {
         id: u64,
@@ -450,6 +455,7 @@ pub enum BridgeMsg {
         path: Option<String>,
         problem: Option<String>,
     },
+    Routine(Routine),
     Orchestrator(OrchestratorView),
     OrchestratorInstructions {
         project: Option<String>,
@@ -517,11 +523,43 @@ pub struct Overview {
     #[serde(default)]
     pub views: Vec<SavedView>,
     #[serde(default)]
-    pub routines: Vec<Routine>,
+    pub routines: Vec<Summary>,
+    #[serde(default)]
+    pub routine_alerts: Vec<RoutineAlertView>,
     #[serde(default = "default_plan_warn")]
     pub plan_warn: u8,
     #[serde(default)]
     pub handoff: BTreeMap<AgentKind, Vec<HandoffView>>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineAlertView {
+    pub seq: u64,
+    pub id: AgentId,
+    pub name: String,
+    pub kind: AgentKind,
+    pub session: String,
+    pub project: String,
+    pub cwd: String,
+    pub activity: String,
+}
+
+impl RoutineAlertView {
+    pub fn alert(&self) -> Alert {
+        Alert {
+            id: self.id,
+            name: self.name.clone(),
+            kind: self.kind,
+            state: AgentState::Done,
+            cause: Cause::Routine,
+            session: self.session.clone(),
+            project: self.project.clone(),
+            cwd: PathBuf::from(&self.cwd),
+            activity: self.activity.clone(),
+            facts: Facts::default(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -735,7 +773,7 @@ pub struct PlaceView {
 mod tests {
     use super::*;
     use crate::mute::Channel;
-    use crate::routines::{Missed, Schedule};
+    use crate::routines::{LastRun, Missed, Schedule};
 
     #[test]
     fn a_phone_has_no_message_that_installs_an_agent() {
@@ -1231,8 +1269,32 @@ mod tests {
         assert!(overview.routines.is_empty());
         let link = RoutineLink { id: 3, result: RunResult::TestsFailed };
         assert_eq!(serde_json::to_value(link).unwrap(), serde_json::json!({"id": 3, "result": "testsFailed"}));
-        let routine = Routine {
+        let summary = Summary {
             id: 3,
+            name: "Nightly".into(),
+            agent: AgentKind::Claude,
+            enabled: true,
+            schedule: Schedule::Daily { at: 60 },
+            next_due: Some(9),
+            last: Some(LastRun { at: 5, agent: Some(2), result: RunResult::Running }),
+            running: true,
+        };
+        let sent = serde_json::to_value(Overview { routines: vec![summary.clone()], ..overview }).unwrap();
+        assert_eq!(sent["routines"][0]["nextDue"], 9);
+        assert!(sent["routines"][0].get("instruction").is_none() && sent["routines"][0].get("history").is_none());
+        let read: Overview = serde_json::from_value(sent).unwrap();
+        assert_eq!(read.routines, [summary]);
+        assert!(read.routine_alerts.is_empty());
+    }
+
+    #[test]
+    fn a_routine_is_asked_for_by_id_and_answered_whole_and_an_alert_view_becomes_an_unmuteable_alert() {
+        assert_eq!(
+            serde_json::from_str::<PhoneMsg>(r#"{"type":"routine","id":4}"#).unwrap(),
+            PhoneMsg::Routine { id: 4 }
+        );
+        let routine = Routine {
+            id: 4,
             name: "Nightly".into(),
             folder: "/w".into(),
             agent: AgentKind::Claude,
@@ -1240,14 +1302,27 @@ mod tests {
             schedule: Schedule::Daily { at: 60 },
             enabled: true,
             missed: Missed::Skip,
-            next_due: Some(9),
+            next_due: None,
             last_run: None,
             history: Vec::new(),
         };
-        let sent = serde_json::to_value(Overview { routines: vec![routine.clone()], ..overview }).unwrap();
-        assert_eq!(sent["routines"][0]["nextDue"], 9);
-        let read: Overview = serde_json::from_value(sent).unwrap();
-        assert_eq!(read.routines, [routine]);
+        let sent = serde_json::to_value(BridgeMsg::Routine(routine.clone())).unwrap();
+        assert_eq!((sent["type"].clone(), sent["instruction"].clone()), ("routine".into(), "update deps".into()));
+        assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), BridgeMsg::Routine(routine));
+        let view = RoutineAlertView {
+            seq: 3,
+            id: 0,
+            name: "Nightly".into(),
+            kind: AgentKind::Claude,
+            session: "s".into(),
+            project: "dev/app".into(),
+            cwd: "/w".into(),
+            activity: "the agent never started".into(),
+        };
+        let alert = view.alert();
+        assert_eq!((alert.cause, alert.state, alert.name.as_str()), (Cause::Routine, AgentState::Done, "Nightly"));
+        assert!(crate::mute::asks_for_you(&alert));
+        assert_eq!(serde_json::to_value(&view).unwrap()["seq"], 3);
     }
 
     #[test]

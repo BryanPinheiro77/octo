@@ -20,6 +20,8 @@ pub type Offset<'a> = &'a dyn Fn(u64) -> i64;
 
 pub const MAX_ROUTINES: usize = 50;
 pub const MAX_HISTORY: usize = 20;
+pub const KEEP_AGENTS: usize = 10;
+pub const MAX_LAUNCHES_PER_TICK: usize = 2;
 pub const MAX_NAME_CHARS: usize = 24;
 pub const MAX_FOLDER_CHARS: usize = 1_024;
 pub const MAX_INSTRUCTION_CHARS: usize = 4_000;
@@ -29,6 +31,7 @@ pub const MINUTES_PER_DAY: u16 = 1_440;
 pub const ON_TIME_MS: u64 = 5 * 60_000;
 pub const SETTLE_AFTER_MS: u64 = 3_000;
 pub const START_LIMIT_MS: u64 = 5 * 60_000;
+pub const MIN_RUN_LIMIT_MS: u64 = 6 * 3_600_000;
 const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 3_600_000;
 const LAST_WEEKDAY: u8 = 6;
@@ -99,6 +102,51 @@ pub struct Run {
     pub result: RunResult,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_alert: bool,
+}
+
+impl Run {
+    fn started(at: u64) -> Self {
+        Run { at, agent: None, result: RunResult::Running, note: String::new(), pending_alert: false }
+    }
+
+    fn end(&mut self, result: RunResult, note: String) {
+        self.result = result;
+        self.note = note;
+        self.pending_alert = result.is_failure();
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LastRun {
+    pub at: u64,
+    #[serde(default)]
+    pub agent: Option<AgentId>,
+    pub result: RunResult,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub id: u64,
+    pub name: String,
+    pub agent: AgentKind,
+    pub enabled: bool,
+    pub schedule: Schedule,
+    pub next_due: Option<u64>,
+    pub last: Option<LastRun>,
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub routine: u64,
+    pub name: String,
+    pub folder: String,
+    pub kind: AgentKind,
+    pub run: Run,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -144,7 +192,27 @@ impl Routine {
 
     fn record(&mut self, run: Run) {
         self.history.insert(0, run);
-        self.history.truncate(MAX_HISTORY);
+        while self.history.len() > MAX_HISTORY {
+            let Some(oldest) = self.history.iter().rposition(|kept| kept.result != RunResult::Running) else { break };
+            self.history.remove(oldest);
+        }
+    }
+
+    pub fn run_limit(&self) -> u64 {
+        (self.schedule.interval() * 2).max(MIN_RUN_LIMIT_MS)
+    }
+
+    pub fn summary(&self) -> Summary {
+        Summary {
+            id: self.id,
+            name: self.name.clone(),
+            agent: self.agent,
+            enabled: self.enabled,
+            schedule: self.schedule.clone(),
+            next_due: self.next_due,
+            last: self.history.first().map(|run| LastRun { at: run.at, agent: run.agent, result: run.result }),
+            running: self.running(),
+        }
     }
 }
 
@@ -227,6 +295,10 @@ impl Schedule {
             }
             other => other.clone(),
         })
+    }
+
+    fn interval(&self) -> u64 {
+        self.step().unwrap_or(DAY_MS)
     }
 
     fn step(&self) -> Option<u64> {
@@ -388,9 +460,12 @@ impl Routines {
             .collect()
     }
 
-    pub fn claim_due(&mut self, now: u64, offset: Offset) -> Vec<Routine> {
+    pub fn claim_due(&mut self, now: u64, offset: Offset, limit: usize) -> Vec<Routine> {
         let mut claimed = Vec::new();
         for routine in self.routines.iter_mut().filter(|routine| routine.due(now)) {
+            if claimed.len() >= limit {
+                break;
+            }
             let Some(due) = routine.next_due else { continue };
             routine.next_due = Some(routine.schedule.after(due, now, offset));
             let missed = now - due > ON_TIME_MS;
@@ -403,11 +478,12 @@ impl Routines {
                     agent: None,
                     result: RunResult::SkippedRunning,
                     note: SKIPPED_NOTE.to_string(),
+                    pending_alert: false,
                 });
                 continue;
             }
             routine.last_run = Some(now);
-            routine.record(Run { at: now, agent: None, result: RunResult::Running, note: String::new() });
+            routine.record(Run::started(now));
             claimed.push(routine.clone());
         }
         claimed
@@ -420,7 +496,7 @@ impl Routines {
             return Err(BUSY.to_string());
         }
         routine.last_run = Some(now);
-        routine.record(Run { at: now, agent: None, result: RunResult::Running, note: String::new() });
+        routine.record(Run::started(now));
         Ok(routine.clone())
     }
 
@@ -441,30 +517,65 @@ impl Routines {
 
     pub fn fail(&mut self, id: u64, at: u64, note: &str) {
         if let Some(run) = self.run_mut(id, at) {
-            run.result = RunResult::Failed;
-            run.note = note.chars().take(MAX_NOTE_CHARS).collect();
+            run.end(RunResult::Failed, note.chars().take(MAX_NOTE_CHARS).collect());
         }
     }
 
-    pub fn settle(&mut self, now: u64, verdicts: &HashMap<AgentId, (RunResult, String)>) {
-        for run in self.routines.iter_mut().flat_map(|routine| routine.history.iter_mut()) {
-            if run.result != RunResult::Running {
-                continue;
-            }
-            match run.agent {
-                Some(agent) => {
-                    if let Some((result, note)) = verdicts.get(&agent) {
-                        run.result = *result;
-                        run.note.clone_from(note);
-                    }
-                }
-                None if now.saturating_sub(run.at) > START_LIMIT_MS => {
-                    run.result = RunResult::Failed;
-                    run.note = NEVER_STARTED.to_string();
-                }
-                None => {}
+    pub fn failures(&mut self) -> Vec<Failure> {
+        let mut found = Vec::new();
+        for routine in &mut self.routines {
+            for run in routine.history.iter_mut().filter(|run| run.pending_alert) {
+                run.pending_alert = false;
+                found.push(Failure {
+                    routine: routine.id,
+                    name: routine.name.clone(),
+                    folder: routine.folder.clone(),
+                    kind: routine.agent,
+                    run: run.clone(),
+                });
             }
         }
+        found
+    }
+
+    pub fn has_failures(&self) -> bool {
+        self.routines.iter().any(|routine| routine.history.iter().any(|run| run.pending_alert))
+    }
+
+    pub fn stale_agents(&self, settled: &[u64]) -> Vec<AgentId> {
+        self.routines
+            .iter()
+            .filter(|routine| settled.contains(&routine.id))
+            .flat_map(|routine| routine.history.iter().skip(KEEP_AGENTS))
+            .filter(|run| run.result != RunResult::Running)
+            .filter_map(|run| run.agent)
+            .collect()
+    }
+
+    pub fn settle(&mut self, now: u64, verdicts: &HashMap<AgentId, (RunResult, String)>) -> Vec<u64> {
+        let mut settled = Vec::new();
+        for routine in &mut self.routines {
+            let limit = routine.run_limit();
+            let before = settled.len();
+            for run in routine.history.iter_mut().filter(|run| run.result == RunResult::Running) {
+                let age = now.saturating_sub(run.at);
+                match run.agent {
+                    Some(agent) => {
+                        if let Some((result, note)) = verdicts.get(&agent) {
+                            run.end(*result, note.clone());
+                        } else if age > limit {
+                            run.end(RunResult::Failed, format!("still running after {}h", limit / HOUR_MS));
+                        }
+                    }
+                    None if age > START_LIMIT_MS => run.end(RunResult::Failed, NEVER_STARTED.to_string()),
+                    None => {}
+                }
+                if run.result != RunResult::Running && settled.len() == before {
+                    settled.push(routine.id);
+                }
+            }
+        }
+        settled
     }
 }
 
@@ -517,17 +628,17 @@ pub fn load(home: &Home) -> Routines {
 }
 
 pub fn save(home: &Home, routines: &Routines) -> io::Result<()> {
-    if routines.routines.is_empty() {
+    if routines.routines.is_empty() && routines.next == 0 {
         return fsutil::remove_file_if_exists(&path(home));
     }
     fsutil::write_json_atomic(&path(home), routines)
 }
 
-pub fn claim_due(home: &Home, now: u64, offset: Offset) -> Result<Vec<Routine>, String> {
+pub fn claim_due(home: &Home, now: u64, offset: Offset, limit: usize) -> Result<Vec<Routine>, String> {
     if !load(home).routines.iter().any(|routine| routine.due(now)) {
         return Ok(Vec::new());
     }
-    edit(home, |routines| Ok(routines.claim_due(now, offset))).map(|(_, claimed)| claimed)
+    edit(home, |routines| Ok(routines.claim_due(now, offset, limit))).map(|(_, claimed)| claimed)
 }
 
 pub fn claim_now(home: &Home, id: u64, now: u64) -> Result<Routine, String> {
@@ -550,12 +661,12 @@ pub fn fail(home: &Home, id: u64, at: u64, note: &str) -> Result<(), String> {
     .map(|_| ())
 }
 
-pub fn settle(home: &Home, now: u64, verdicts: &HashMap<AgentId, (RunResult, String)>) -> Result<(), String> {
-    edit(home, |routines| {
-        routines.settle(now, verdicts);
-        Ok(())
-    })
-    .map(|_| ())
+pub fn settle(home: &Home, now: u64, verdicts: &HashMap<AgentId, (RunResult, String)>) -> Result<Vec<u64>, String> {
+    edit(home, |routines| Ok(routines.settle(now, verdicts))).map(|(_, settled)| settled)
+}
+
+pub fn take_failures(home: &Home) -> Result<Vec<Failure>, String> {
+    edit(home, |routines| Ok(routines.failures())).map(|(_, failures)| failures)
 }
 
 #[cfg(test)]
@@ -734,7 +845,7 @@ mod tests {
         let id = routines.routines()[0].id;
         routines.set_enabled(id, false, NOON, &utc).unwrap();
         assert_eq!(routines.routines()[0].next_due, None);
-        assert!(routines.claim_due(NOON + 30 * DAY, &utc).is_empty(), "a routine that is off never runs");
+        assert!(routines.claim_due(NOON + 30 * DAY, &utc, 2).is_empty(), "a routine that is off never runs");
         assert!(!routines.any_enabled());
         routines.set_enabled(id, true, NOON + 30 * DAY, &utc).unwrap();
         assert!(
@@ -749,17 +860,14 @@ mod tests {
     fn a_routine_that_is_due_runs_once_on_time_and_waits_for_the_next_slot() {
         let mut routines = one(Schedule::Every { hours: 2 }, Missed::Skip, NOON);
         let due = routines.routines()[0].next_due.unwrap();
-        assert!(routines.claim_due(due - 1, &utc).is_empty(), "not yet");
-        let claimed = routines.claim_due(due + 40_000, &utc);
+        assert!(routines.claim_due(due - 1, &utc, 2).is_empty(), "not yet");
+        let claimed = routines.claim_due(due + 40_000, &utc, 2);
         assert_eq!(claimed.len(), 1);
         let routine = &routines.routines()[0];
         assert_eq!(routine.next_due, Some(due + 2 * HOUR));
         assert_eq!(routine.last_run, Some(due + 40_000));
-        assert_eq!(
-            routine.history[0],
-            Run { at: due + 40_000, agent: None, result: RunResult::Running, note: String::new() }
-        );
-        assert!(routines.claim_due(due + 50_000, &utc).is_empty(), "the same slot is not claimed twice");
+        assert_eq!(routine.history[0], Run::started(due + 40_000));
+        assert!(routines.claim_due(due + 50_000, &utc, 2).is_empty(), "the same slot is not claimed twice");
     }
 
     #[test]
@@ -767,17 +875,17 @@ mod tests {
         let late = ON_TIME_MS + 1;
         let mut run = one(Schedule::Every { hours: 1 }, Missed::RunOnOpen, NOON);
         let due = run.routines()[0].next_due.unwrap();
-        let claimed = run.claim_due(due + 10 * HOUR + late, &utc);
+        let claimed = run.claim_due(due + 10 * HOUR + late, &utc, 2);
         assert_eq!(claimed.len(), 1, "ten slots missed, one catch-up");
         assert!(run.routines()[0].next_due.unwrap() > due + 10 * HOUR + late, "and the next one is in the future");
-        assert!(run.claim_due(due + 10 * HOUR + late + 1, &utc).is_empty());
+        assert!(run.claim_due(due + 10 * HOUR + late + 1, &utc, 2).is_empty());
         let mut skip = one(Schedule::Every { hours: 1 }, Missed::Skip, NOON);
-        assert!(skip.claim_due(due + 10 * HOUR + late, &utc).is_empty(), "skipped");
+        assert!(skip.claim_due(due + 10 * HOUR + late, &utc, 2).is_empty(), "skipped");
         assert!(skip.routines()[0].history.is_empty(), "a skipped run leaves no trace and starts nothing");
         assert!(skip.routines()[0].next_due.unwrap() > due + 10 * HOUR + late, "but the schedule moves on");
         let mut slept = one(daily(9), Missed::Skip, NOON);
         let nine = slept.routines()[0].next_due.unwrap();
-        assert_eq!(slept.claim_due(nine + ON_TIME_MS, &utc).len(), 1, "waking a few minutes late still runs it");
+        assert_eq!(slept.claim_due(nine + ON_TIME_MS, &utc, 2).len(), 1, "waking a few minutes late still runs it");
     }
 
     #[test]
@@ -785,9 +893,9 @@ mod tests {
         let mut routines = one(Schedule::Every { hours: 1 }, Missed::Skip, NOON);
         let id = routines.routines()[0].id;
         let due = routines.routines()[0].next_due.unwrap();
-        assert_eq!(routines.claim_due(due, &utc).len(), 1);
+        assert_eq!(routines.claim_due(due, &utc, 2).len(), 1);
         let next = routines.routines()[0].next_due.unwrap();
-        assert!(routines.claim_due(next, &utc).is_empty());
+        assert!(routines.claim_due(next, &utc, 2).is_empty());
         let history = &routines.routines()[0].history;
         assert_eq!(history[0].result, RunResult::SkippedRunning);
         assert_eq!(history[0].note, "still running");
@@ -909,8 +1017,13 @@ mod tests {
         assert!(sent[0].get("nextDue").is_some() && sent[0].get("lastRun").is_some());
         let every: Schedule = serde_json::from_str(r#"{"kind":"every","hours":6}"#).unwrap();
         assert_eq!(every, Schedule::Every { hours: 6 });
-        let run =
-            serde_json::to_value(Run { at: 1, agent: Some(2), result: RunResult::TestsFailed, note: String::new() });
+        let run = serde_json::to_value(Run {
+            at: 1,
+            agent: Some(2),
+            result: RunResult::TestsFailed,
+            note: String::new(),
+            pending_alert: false,
+        });
         assert_eq!(run.unwrap(), serde_json::json!({"at": 1, "agent": 2, "result": "testsFailed"}));
         let old: Routine = serde_json::from_str(
             r#"{"id":1,"name":"n","folder":"/w","agent":"codex","instruction":"i","schedule":{"kind":"daily","at":60},"enabled":true}"#,
@@ -933,8 +1046,20 @@ mod tests {
         let (kept, id) = edit(&home, |routines| routines.add(&draft("Nightly", daily(2)), NOON, &utc)).unwrap();
         assert_eq!(load(&home), kept);
         edit(&home, |routines| routines.remove(id)).unwrap();
-        assert!(!path(&home).exists());
+        assert!(load(&home).routines().is_empty());
         assert_eq!(edit(&home, |routines| routines.remove(id)).unwrap_err(), UNKNOWN);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn an_empty_list_keeps_the_counter_so_a_new_routine_never_reuses_an_old_id() {
+        let home = temp_home("counter");
+        let (_, first) = edit(&home, |routines| routines.add(&draft("Nightly", daily(2)), NOON, &utc)).unwrap();
+        edit(&home, |routines| routines.remove(first)).unwrap();
+        let (_, second) = edit(&home, |routines| routines.add(&draft("Nightly", daily(2)), NOON, &utc)).unwrap();
+        assert!(second > first, "{second} reuses {first}");
+        edit(&home, |routines| routines.remove(second)).unwrap();
+        assert_eq!(load(&home).next, second);
         let _ = std::fs::remove_dir_all(home.root());
     }
 
@@ -947,7 +1072,7 @@ mod tests {
         assert_eq!(std::fs::read(path(&home)).unwrap(), before);
         let modified = std::fs::metadata(path(&home)).unwrap().modified().unwrap();
         std::thread::sleep(Duration::from_millis(20));
-        assert!(claim_due(&home, NOON, &utc).unwrap().is_empty());
+        assert!(claim_due(&home, NOON, &utc, 2).unwrap().is_empty());
         edit(&home, |routines| {
             routines.settle(NOON, &HashMap::new());
             Ok(())
@@ -977,7 +1102,7 @@ mod tests {
                 let (home, start) = (home.clone(), std::sync::Arc::clone(&start));
                 std::thread::spawn(move || {
                     start.wait();
-                    claim_due(&home, due + 1_000, &utc)
+                    claim_due(&home, due + 1_000, &utc, 2)
                 })
             })
             .collect();
@@ -1005,5 +1130,129 @@ mod tests {
         assert_eq!((run.agent, run.result), (Some(9), RunResult::Passed));
         assert_eq!(claim_now(&home, 99, NOON).unwrap_err(), UNKNOWN);
         let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    fn started(routines: &mut Routines, id: u64, at: u64, agent: AgentId) {
+        routines.claim_now(id, at).unwrap();
+        routines.attach(id, at, agent);
+    }
+
+    #[test]
+    fn a_run_that_is_still_working_is_never_pushed_out_of_the_history() {
+        let mut routines = one(Schedule::Every { hours: 1 }, Missed::Skip, NOON);
+        let id = routines.routines()[0].id;
+        started(&mut routines, id, NOON, 7);
+        for slot in 1..=MAX_HISTORY as u64 + 5 {
+            routines.claim_due(routines.routines()[0].next_due.unwrap() + slot, &utc, 2);
+        }
+        let history = &routines.routines()[0].history;
+        assert_eq!(history.len(), MAX_HISTORY);
+        assert_eq!(history[history.len() - 1].result, RunResult::Running, "the link to the live agent stays");
+        assert!(routines.routines()[0].running(), "so no second agent is started");
+        assert_eq!(routines.running(), vec![(id, NOON, Some(7))]);
+        assert_eq!(routines.claim_now(id, NOON + 9 * HOUR).unwrap_err(), BUSY);
+    }
+
+    #[test]
+    fn a_run_still_going_after_twice_its_interval_or_six_hours_fails_and_the_routine_goes_on() {
+        let hourly = one(Schedule::Every { hours: 1 }, Missed::Skip, NOON).routines()[0].clone();
+        let daily = one(daily(9), Missed::Skip, NOON).routines()[0].clone();
+        assert_eq!(hourly.run_limit(), 6 * HOUR, "short intervals get six hours");
+        assert_eq!(daily.run_limit(), 2 * DAY, "a daily routine gets two days");
+        let mut routines = one(Schedule::Every { hours: 1 }, Missed::Skip, NOON);
+        let id = routines.routines()[0].id;
+        started(&mut routines, id, NOON, 7);
+        assert_eq!(routines.settle(NOON + 6 * HOUR, &HashMap::new()), Vec::<u64>::new());
+        assert!(routines.routines()[0].running());
+        assert_eq!(routines.settle(NOON + 6 * HOUR + 1, &HashMap::new()), vec![id]);
+        let run = &routines.routines()[0].history[0];
+        assert_eq!((run.result, run.note.as_str()), (RunResult::Failed, "still running after 6h"));
+        assert!(!routines.routines()[0].running());
+        assert!(routines.claim_now(id, NOON + 7 * HOUR).is_ok(), "the routine continues with a new run");
+    }
+
+    #[test]
+    fn only_failed_runs_wait_for_an_alert_and_each_is_raised_once() {
+        let mut routines = one(daily(9), Missed::Skip, NOON);
+        let id = routines.routines()[0].id;
+        assert!(!routines.has_failures());
+        started(&mut routines, id, NOON, 1);
+        routines.settle(NOON, &HashMap::from([(1, (RunResult::Passed, String::new()))]));
+        started(&mut routines, id, NOON + 1, 2);
+        routines.settle(NOON + 1, &HashMap::from([(2, (RunResult::TestsFailed, TESTS_FAILED.into()))]));
+        routines.claim_now(id, NOON + 2).unwrap();
+        routines.fail(id, NOON + 2, "could not start the agent: /work/app is not inside a git repository");
+        routines.claim_now(id, NOON + 3).unwrap();
+        routines.settle(NOON + 3 + START_LIMIT_MS + 1, &HashMap::new());
+        assert!(routines.has_failures());
+        let raised = routines.failures();
+        let notes: Vec<&str> = raised.iter().map(|failure| failure.run.note.as_str()).collect();
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(notes.contains(&NEVER_STARTED) && notes.contains(&TESTS_FAILED));
+        assert!(raised.iter().all(|failure| failure.routine == id && failure.name == "Nightly"));
+        assert!(!routines.has_failures() && routines.failures().is_empty(), "raised once");
+    }
+
+    #[test]
+    fn a_failure_waiting_for_its_alert_survives_a_restart_and_an_old_file_raises_nothing() {
+        let home = temp_home("alerted");
+        let (_, id) = edit(&home, |routines| routines.add(&draft("Nightly", daily(2)), NOON, &utc)).unwrap();
+        claim_now(&home, id, NOON).unwrap();
+        fail(&home, id, NOON, "boom").unwrap();
+        assert!(load(&home).has_failures(), "the flag is on disk");
+        assert_eq!(take_failures(&home).unwrap().len(), 1);
+        assert!(take_failures(&home).unwrap().is_empty());
+        assert!(!load(&home).has_failures());
+        let old: Run = serde_json::from_str(r#"{"at":1,"agent":2,"result":"failed","note":"x"}"#).unwrap();
+        assert!(!old.pending_alert, "a failure from before this version is not announced again");
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn at_most_the_given_number_of_due_routines_start_per_check_and_the_rest_wait_their_turn() {
+        let mut routines = Routines::default();
+        for number in 0..5 {
+            let draft =
+                Draft { missed: Missed::RunOnOpen, ..draft(&format!("r{number}"), Schedule::Every { hours: 1 }) };
+            routines.add(&draft, NOON, &utc).unwrap();
+        }
+        let late = NOON + HOUR + ON_TIME_MS + 1;
+        let names = |claimed: Vec<Routine>| claimed.into_iter().map(|routine| routine.name).collect::<Vec<_>>();
+        assert_eq!(names(routines.claim_due(late, &utc, 2)), vec!["r0", "r1"]);
+        assert_eq!(names(routines.claim_due(late + 1, &utc, 2)), vec!["r2", "r3"]);
+        assert_eq!(names(routines.claim_due(late + 2, &utc, 2)), vec!["r4"]);
+        assert!(routines.claim_due(late + 3, &utc, 2).is_empty());
+        assert!(routines.routines().iter().all(|routine| routine.history.len() == 1));
+    }
+
+    #[test]
+    fn the_agents_of_runs_older_than_the_last_ten_are_the_stale_ones_and_a_working_run_never_is() {
+        let mut routines = one(daily(9), Missed::Skip, NOON);
+        let id = routines.routines()[0].id;
+        for number in 1..=13u32 {
+            let at = NOON + u64::from(number);
+            started(&mut routines, id, at, number);
+            routines.settle(at, &HashMap::from([(number, (RunResult::Passed, String::new()))]));
+        }
+        routines.routines[0].history[11].result = RunResult::Running;
+        assert_eq!(routines.stale_agents(&[id]), vec![3, 1], "agent 2 is still working");
+        assert!(routines.stale_agents(&[id + 1]).is_empty(), "only the routines that just settled are looked at");
+        assert!(routines.stale_agents(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_summary_carries_what_the_list_needs_and_none_of_the_instruction_or_history() {
+        let mut routines = one(Schedule::Every { hours: 6 }, Missed::Skip, NOON);
+        let id = routines.routines()[0].id;
+        assert_eq!(routines.routines()[0].summary().last, None);
+        started(&mut routines, id, NOON, 4);
+        let summary = routines.routines()[0].summary();
+        assert_eq!(summary.last, Some(LastRun { at: NOON, agent: Some(4), result: RunResult::Running }));
+        assert!(summary.running && summary.enabled);
+        let sent = serde_json::to_value(&summary).unwrap();
+        assert_eq!(sent["last"], serde_json::json!({"at": NOON, "agent": 4, "result": "running"}));
+        assert!(sent.get("instruction").is_none() && sent.get("history").is_none() && sent.get("folder").is_none());
+        assert_eq!(sent["schedule"], serde_json::json!({"kind": "every", "hours": 6}));
+        assert!(sent.get("nextDue").is_some());
     }
 }
