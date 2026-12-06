@@ -1823,7 +1823,7 @@ impl Hub {
             let mut read: Vec<(AgentId, Tokens)> = Vec::new();
             for (id, record) in targets {
                 let Some(session) = record.conversation_id.as_deref() else { continue };
-                let known = record.tokens.file.as_deref().map(PathBuf::from).filter(|path| path.is_file());
+                let known = tokens::known_file(&record.tokens, session);
                 let Some(path) = known.or_else(|| {
                     tokens::locate(
                         record.kind,
@@ -5048,7 +5048,7 @@ mod tests {
         tokens_read(&hub);
         let shown = hub.agent_views()[0].tokens.clone().expect("tokens are shown");
         assert_eq!((shown.total.input, shown.total.output, shown.total.cache_read), (10, 5, 50));
-        assert_eq!(shown.models[0].model, "claude-opus");
+        assert_eq!(shown.model.as_deref(), Some("claude-opus"));
         assert_eq!(shown.plan_share, None, "no plan window known yet");
         let id = hub.agent_views()[0].id;
         assert_eq!(hub.store().load_agent(id).unwrap().tokens.total.input, 10, "kept for the next start");
@@ -5797,7 +5797,7 @@ mod tests {
     fn a_search_reads_the_session_log_of_the_agents_the_hub_tracks_and_a_newer_one_supersedes_the_older() {
         let dir = std::env::temp_dir().join(format!("orkai-hub-search-{}-{}", std::process::id(), now_ms()));
         let (store, mut record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
-        let log = dir.join("session.jsonl");
+        let log = dir.join("0f6f1d4e-8a55-4b0c-9d53-2f0c6f7a9b11.jsonl");
         let said = |text: &str| {
             format!(
                 "{}\n",

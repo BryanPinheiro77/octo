@@ -18,6 +18,8 @@ const DAY_MS: u64 = 86_400_000;
 const WEEK_DAYS: u64 = 7;
 const RETAIN_BUCKETS: u64 = (WEEK_DAYS + 1) * DAY_MS / BUCKET_MS;
 const MAX_MODELS: usize = 8;
+const RECENT_MESSAGES: usize = 256;
+const ANCHOR_BYTES: usize = 4096;
 const CHUNK_BYTES: usize = 1024 * 1024;
 const MAX_TICK_BYTES: usize = 8 * CHUNK_BYTES;
 const CLAUDE_USAGE_KEY: &str = "\"usage\"";
@@ -69,10 +71,44 @@ impl Counts {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-struct Carry {
+struct Message {
     id: String,
+    seen: Counts,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+struct Carry {
     model: String,
     seen: Counts,
+    recent: Vec<Message>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+struct Anchor {
+    len: u64,
+    hash: u64,
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn head_of(file: &mut File, len: u64) -> Option<Anchor> {
+    let want = usize::try_from(len).map_or(ANCHOR_BYTES, |len| len.min(ANCHOR_BYTES));
+    let mut bytes = vec![0u8; want];
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.read_exact(&mut bytes).ok()?;
+    Some(Anchor { len: want as u64, hash: fnv(&bytes) })
+}
+
+fn same_head(file: &mut File, len: u64, anchor: Anchor) -> bool {
+    anchor.len == 0
+        || (len >= anchor.len && {
+            let mut bytes = vec![0u8; anchor.len as usize];
+            file.seek(SeekFrom::Start(0)).is_ok() && file.read_exact(&mut bytes).is_ok() && fnv(&bytes) == anchor.hash
+        })
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -84,6 +120,7 @@ pub struct Tokens {
     pub models: BTreeMap<String, Counts>,
     pub buckets: BTreeMap<u64, u64>,
     carry: Carry,
+    anchor: Anchor,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,7 +134,8 @@ pub struct ModelUse {
 #[serde(rename_all = "camelCase")]
 pub struct TokenView {
     pub total: Counts,
-    pub models: Vec<ModelUse>,
+    #[serde(default)]
+    pub model: Option<String>,
     #[serde(default)]
     pub plan_share: Option<u8>,
 }
@@ -126,6 +164,12 @@ pub fn locate(
     }
 }
 
+pub fn known_file(tokens: &Tokens, session: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(tokens.file.as_deref()?);
+    let of_session = path.file_name().is_some_and(|name| name.to_string_lossy().contains(session));
+    (of_session && path.is_file()).then_some(path)
+}
+
 fn number(value: &Value, key: &str) -> u64 {
     value.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
@@ -139,16 +183,19 @@ impl Tokens {
         self.buckets.range(from_ms / BUCKET_MS..).fold(0u64, |sum, (_, tokens)| sum.saturating_add(*tokens))
     }
 
+    pub fn model_uses(&self) -> Vec<ModelUse> {
+        self.models.iter().map(|(model, counts)| ModelUse { model: model.clone(), counts: *counts }).collect()
+    }
+
     pub fn view(&self) -> TokenView {
-        TokenView {
-            total: self.total,
-            models: self
-                .models
-                .iter()
-                .map(|(model, counts)| ModelUse { model: model.clone(), counts: *counts })
-                .collect(),
-            plan_share: None,
-        }
+        let model = self
+            .models
+            .iter()
+            .max_by(|(first_name, first), (second_name, second)| {
+                first.fresh().cmp(&second.fresh()).then_with(|| second_name.cmp(first_name))
+            })
+            .map(|(model, _)| model.clone());
+        TokenView { total: self.total, model, plan_share: None }
     }
 
     pub fn advance(&mut self, kind: AgentKind, path: &Path, now: u64) -> bool {
@@ -158,12 +205,16 @@ impl Tokens {
             self.file = Some(name);
             self.offset = 0;
             self.carry = Carry::default();
+            self.anchor = Anchor::default();
         }
         let Ok(mut file) = File::open(path) else { return false };
         let Ok(len) = file.metadata().map(|meta| meta.len()) else { return false };
-        if len < self.offset {
+        if len < self.offset || !same_head(&mut file, len, self.anchor) {
             self.offset = 0;
             self.carry = Carry::default();
+        }
+        if let Some(anchor) = head_of(&mut file, len) {
+            self.anchor = anchor;
         }
         let mut read = 0;
         while self.offset < len && read < MAX_TICK_BYTES {
@@ -221,9 +272,23 @@ impl Tokens {
             cache_read: number(usage, "cache_read_input_tokens"),
             cache_write: number(usage, "cache_creation_input_tokens"),
         };
-        let repeated = !id.is_empty() && id == self.carry.id;
-        let delta = if repeated { seen.since(&self.carry.seen) } else { seen };
-        self.carry = Carry { id: id.to_string(), model: model.to_string(), seen };
+        let known = (!id.is_empty()).then(|| self.carry.recent.iter().position(|message| message.id == id)).flatten();
+        let delta = match known {
+            Some(at) => {
+                let delta = seen.since(&self.carry.recent[at].seen);
+                self.carry.recent[at].seen = seen;
+                delta
+            }
+            None => {
+                if !id.is_empty() {
+                    self.carry.recent.push(Message { id: id.to_string(), seen });
+                    if self.carry.recent.len() > RECENT_MESSAGES {
+                        self.carry.recent.remove(0);
+                    }
+                }
+                seen
+            }
+        };
         self.record(model, &delta, stamp(&entry, now));
     }
 
@@ -300,6 +365,8 @@ pub struct AgentUse {
     pub project: String,
     pub today: u64,
     pub week: u64,
+    #[serde(default)]
+    pub models: Vec<ModelUse>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -349,6 +416,7 @@ pub fn breakdown(sources: &[Source], now: u64, offset_ms: i64) -> Breakdown {
             project: source.project.to_string(),
             today: spent_today,
             week: spent_week,
+            models: source.tokens.model_uses(),
         });
     }
     let projects = projects
@@ -609,5 +677,176 @@ mod tests {
             .collect();
         let found = breakdown(&sources, NOON, 0);
         assert_eq!((found.agents.len(), found.projects.len()), (MAX_LINES, MAX_LINES));
+    }
+
+    #[test]
+    fn a_message_written_again_after_others_is_still_counted_once() {
+        let dir = scratch("interleaved");
+        let path = dir.join("s.jsonl");
+        let lines = [
+            claude("m1", "m", "2025-10-09T08:53:20Z", 10, 5, 0, 0),
+            claude("side", "m", "2025-10-09T08:53:21Z", 3, 3, 0, 0),
+            claude("m1", "m", "2025-10-09T08:53:22Z", 10, 9, 0, 0),
+        ];
+        fs::write(
+            &path,
+            format!(
+                "{}
+",
+                lines.join(
+                    "
+"
+                )
+            ),
+        )
+        .unwrap();
+        let mut tokens = Tokens::default();
+        tokens.advance(AgentKind::Claude, &path, NOON);
+        assert_eq!(tokens.total, Counts { input: 13, output: 12, cache_read: 0, cache_write: 0 });
+        let many: Vec<String> = (0..RECENT_MESSAGES + 40)
+            .map(|n| claude(&format!("x{n}"), "m", "2025-10-09T08:54:00Z", 1, 0, 0, 0))
+            .collect();
+        append(
+            &path,
+            &format!(
+                "{}
+",
+                many.join(
+                    "
+"
+                )
+            ),
+        );
+        tokens.advance(AgentKind::Claude, &path, NOON);
+        assert_eq!(tokens.carry.recent.len(), RECENT_MESSAGES, "the memory of message ids is bounded");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_replaced_file_that_is_larger_is_noticed_by_its_beginning() {
+        let dir = scratch("replaced");
+        let path = dir.join("s.jsonl");
+        let first = claude("a", "m", "2025-10-09T08:53:20Z", 5, 5, 0, 0);
+        fs::write(
+            &path,
+            format!(
+                "{first}
+"
+            ),
+        )
+        .unwrap();
+        let mut tokens = Tokens::default();
+        tokens.advance(AgentKind::Claude, &path, NOON);
+        assert_eq!(tokens.total.input, 5);
+        let again = [
+            claude("z", "m", "2025-10-09T08:55:00Z", 7, 0, 0, 0),
+            claude("y", "m", "2025-10-09T08:56:00Z", 8, 0, 0, 0),
+            claude("x", "m", "2025-10-09T08:57:00Z", 9, 0, 0, 0),
+        ];
+        let text = format!(
+            "{}
+",
+            again.join(
+                "
+"
+            )
+        );
+        assert!(text.len() > first.len() + 1);
+        fs::write(&path, &text).unwrap();
+        tokens.advance(AgentKind::Claude, &path, NOON);
+        assert_eq!(tokens.total.input, 5 + 24, "the new content is read whole, not from the old offset");
+        append(
+            &path,
+            &format!(
+                "{}
+",
+                claude("w", "m", "2025-10-09T08:58:00Z", 1, 0, 0, 0)
+            ),
+        );
+        tokens.advance(AgentKind::Claude, &path, NOON);
+        assert_eq!(tokens.total.input, 5 + 25, "a file that only grew is not read again");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_state_saved_before_the_head_was_kept_loads_and_keeps_counting() {
+        let dir = scratch("legacy");
+        let path = dir.join("s.jsonl");
+        fs::write(
+            &path,
+            format!(
+                "{}
+",
+                claude("a", "m", "2025-10-09T08:53:20Z", 7, 3, 0, 0)
+            ),
+        )
+        .unwrap();
+        let mut tokens = Tokens::default();
+        tokens.advance(AgentKind::Claude, &path, NOON);
+        let mut value = serde_json::to_value(&tokens).unwrap();
+        value.as_object_mut().unwrap().remove("anchor");
+        let mut old: Tokens = serde_json::from_value(value).unwrap();
+        append(
+            &path,
+            &format!(
+                "{}
+",
+                claude("b", "m", "2025-10-09T08:54:20Z", 1, 1, 0, 0)
+            ),
+        );
+        old.advance(AgentKind::Claude, &path, NOON);
+        assert_eq!(old.total.input, 8, "no anchor yet means no reason to start over");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_log_of_the_current_conversation_is_followed_when_the_conversation_changes() {
+        let dir = scratch("follow");
+        let old = dir.join("session-one.jsonl");
+        let new = dir.join("session-two.jsonl");
+        fs::write(&old, "").unwrap();
+        fs::write(&new, "").unwrap();
+        let tokens = Tokens { file: Some(old.to_string_lossy().into_owned()), ..Tokens::default() };
+        assert_eq!(known_file(&tokens, "session-one"), Some(old));
+        assert_eq!(known_file(&tokens, "session-two"), None, "the file of another conversation is not the one");
+        assert_eq!(known_file(&Tokens::default(), "session-one"), None);
+        let mut moved = tokens.clone();
+        moved.advance(AgentKind::Claude, &new, NOON);
+        assert_eq!(moved.file.as_deref(), Some(new.to_string_lossy().as_ref()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_overview_carries_the_totals_and_the_top_model_and_the_breakdown_the_models() {
+        let dir = scratch("view");
+        let path = dir.join("s.jsonl");
+        let lines = [
+            claude("a", "claude-opus", "2025-10-09T08:53:20Z", 10, 100, 0, 0),
+            claude("b", "claude-sonnet", "2025-10-09T08:54:20Z", 1, 1, 0, 0),
+        ];
+        fs::write(
+            &path,
+            format!(
+                "{}
+",
+                lines.join(
+                    "
+"
+                )
+            ),
+        )
+        .unwrap();
+        let mut tokens = Tokens::default();
+        tokens.advance(AgentKind::Claude, &path, NOON);
+        let view = tokens.view();
+        assert_eq!(view.model.as_deref(), Some("claude-opus"));
+        assert_eq!(view.total, tokens.total);
+        let sent = serde_json::to_value(&view).unwrap();
+        assert!(sent.get("models").is_none(), "the per-model detail is not in the overview");
+        assert_eq!(Tokens::default().view().model, None);
+        let sources = [Source { id: 1, name: "a", kind: AgentKind::Claude, project: "p", tokens: &tokens }];
+        let found = breakdown(&sources, rfc3339_to_ms("2025-10-09T09:00:00Z").unwrap(), 0);
+        assert_eq!(found.agents[0].models.len(), 2, "asked for on demand");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

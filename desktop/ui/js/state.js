@@ -15,6 +15,7 @@ const REMOTE_KEY = 'orkai.remote';
 const MODEL_KEY = 'octo.model';
 const EFFORT_KEY = 'octo.effort';
 const PROFILE_KEY = 'octo.profile';
+const HELD_KEY = 'octo.profileHeld';
 const TABS_KEY = 'orkai.tabs';
 const PINNED_TABS_KEY = 'octo.pinnedTabs';
 const OCTO_TAB_KEY = 'octo.octoTab';
@@ -30,6 +31,7 @@ export const VIEWS = ['board', 'list', 'grid'];
 const savedPins = storage.json(PINNED_TABS_KEY, null);
 const savedModels = storage.json(MODEL_KEY, {});
 const savedEfforts = storage.json(EFFORT_KEY, {});
+const savedHeld = storage.json(HELD_KEY, {});
 const savedOrder = storage.json(ORDER_KEY, {});
 const savedTabs = storage.json(TABS_KEY, []);
 const savedFilters = storage.json(FILTER_KEY, null);
@@ -64,6 +66,7 @@ export const state = {
   model: savedModels && typeof savedModels === 'object' && !Array.isArray(savedModels) ? savedModels : {},
   effort: savedEfforts && typeof savedEfforts === 'object' && !Array.isArray(savedEfforts) ? savedEfforts : {},
   profile: Number(storage.get(PROFILE_KEY)) || null,
+  held: savedHeld && typeof savedHeld === 'object' && !Array.isArray(savedHeld) ? savedHeld : {},
   models: {},
   attachments: [],
   history: [],
@@ -299,8 +302,24 @@ export function setProfile(id) {
   storage.set(PROFILE_KEY, id === null ? null : String(id));
 }
 
+function holdDefaults(kind) {
+  state.held[kind] = { model: state.model[kind] || null, effort: state.effort[kind] || null };
+  storage.set(HELD_KEY, JSON.stringify(state.held));
+}
+
+function releaseDefaults() {
+  for (const [kind, held] of Object.entries(state.held)) {
+    setModel(kind, held.model);
+    setEffort(kind, held.effort);
+  }
+  state.held = {};
+  storage.set(HELD_KEY, null);
+}
+
 export function applyProfile(profile) {
+  releaseDefaults();
   if (!profile) return setProfile(null);
+  holdDefaults(profile.agent);
   setWho(profile.agent);
   setModel(profile.agent, profile.model || null);
   setEffort(profile.agent, takesEffort(profile.agent) ? profile.effort || null : null);

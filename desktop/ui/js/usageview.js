@@ -55,16 +55,14 @@ export function tokenReading(agent) {
   const { total } = tokens;
   const fresh = freshTokens(total);
   if (!fresh && !total.cacheRead) return null;
-  const share = tokens.planShare ? t('≈{percent}% of the 5h window', { percent: tokens.planShare }) : null;
-  const text = [t('{count} tok', { count: compactCount(fresh) }), share].filter(Boolean).join(' · ');
+  const share = tokens.planShare ? t('≈{percent}% of 5h', { percent: tokens.planShare }) : null;
+  const text = share || t('{count} tok', { count: compactCount(fresh) });
   const lines = [
+    t('{count} tok in total', { count: compactCount(fresh) }),
+    tokens.model || null,
     t('in {input} · out {output}', { input: compactCount(total.input), output: compactCount(total.output) }),
     t('cache {read} read · {write} written', { read: compactCount(total.cacheRead), write: compactCount(total.cacheWrite) }),
-  ];
-  for (const entry of tokens.models || []) {
-    const rate = cacheHitRate(entry.counts);
-    if (rate !== null) lines.push(t('{model}: {percent}% from cache', { model: entry.model, percent: rate }));
-  }
+  ].filter(Boolean);
   if (share) lines.push(t('Estimate: the use of the window split by the tokens Octo saw'));
   return { text, tip: lines.join('\n'), fresh };
 }

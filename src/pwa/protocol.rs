@@ -1510,13 +1510,13 @@ mod tests {
         assert_eq!(agent.tokens, None);
         let view = TokenView {
             total: crate::tokens::Counts { input: 1, output: 2, cache_read: 3, cache_write: 4 },
-            models: Vec::new(),
+            model: Some("claude-opus".into()),
             plan_share: Some(12),
         };
         let sent = serde_json::to_value(AgentView { tokens: Some(view.clone()), ..agent }).unwrap();
         assert_eq!(
             sent["tokens"],
-            serde_json::json!({"total":{"input":1,"output":2,"cacheRead":3,"cacheWrite":4},"models":[],"planShare":12})
+            serde_json::json!({"total":{"input":1,"output":2,"cacheRead":3,"cacheWrite":4},"model":"claude-opus","planShare":12})
         );
         assert_eq!(serde_json::from_value::<AgentView>(sent).unwrap().tokens, Some(view));
         assert_eq!(serde_json::from_str::<PhoneMsg>(r#"{"type":"consumption"}"#).unwrap(), PhoneMsg::Consumption);

@@ -1446,9 +1446,8 @@ fn search_target(
     homes: (Option<&std::path::Path>, Option<&std::path::Path>),
     stop: &dyn Fn() -> bool,
 ) -> Target {
-    let known = record.tokens.file.as_deref().map(PathBuf::from).filter(|path| path.is_file());
     let log = match (&record.conversation_id, tokens::supports(record.kind)) {
-        (Some(session), true) => known.or_else(|| {
+        (Some(session), true) => tokens::known_file(&record.tokens, session).or_else(|| {
             (!stop())
                 .then(|| tokens::locate(record.kind, &record.cwd, session, record.created_at_ms, homes.0, homes.1))
                 .flatten()

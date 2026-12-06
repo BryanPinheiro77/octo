@@ -1,6 +1,6 @@
 import { closeDialog, openDialog } from './dialogs.js';
 import { $, h } from './dom.js';
-import { compactCount, kindColor, label } from './format.js';
+import { cacheHitRate, compactCount, kindColor, label } from './format.js';
 import { t } from './i18n.js';
 import { segmented } from './settings.js';
 
@@ -23,11 +23,18 @@ export function consumptionLines(breakdown, range, order) {
   return { total, agents: rank(breakdown && breakdown.agents, (line) => line.name), projects: rank(breakdown && breakdown.projects, (line) => line.project) };
 }
 
+export function modelLines(models) {
+  return (models || []).flatMap((entry) => {
+    const rate = cacheHitRate(entry.counts);
+    return rate === null ? [] : [t('{model}: {percent}% from cache', { model: entry.model, percent: rate })];
+  });
+}
+
 function lineRow(line, title, color) {
   return h(
     'div',
     { class: 'consumption-row' },
-    h('span', { class: 'consumption-name', style: color ? `color:${color}` : '', title }, title),
+    h('span', { class: 'consumption-name', style: color ? `color:${color}` : '', title: [title, ...modelLines(line.models)].join(String.fromCharCode(10)) }, title),
     h('span', { class: 'consumption-tokens' }, t('{count} tok', { count: compactCount(line.tokens) })),
     h('span', { class: 'consumption-share t-faint' }, `${line.share}%`),
   );

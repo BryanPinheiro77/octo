@@ -4867,6 +4867,8 @@ test('choosing a profile pre-fills the agent, model and effort of the task box a
   assert.equal(profileFor([reviewer, tests], 1, 'codex'), null, 'a profile of another agent is not used');
   assert.equal(profileFor([reviewer], 9, 'claude'), null);
   state.overview = { kinds: ['claude', 'codex', 'terminal'], profiles: [reviewer, tests], agents: [] };
+  state.model.claude = 'my-model';
+  state.effort.claude = 'low';
   applyProfile(reviewer);
   assert.equal(currentWho(), 'claude');
   assert.equal(state.model.claude, 'claude-opus-5-5');
@@ -4876,7 +4878,10 @@ test('choosing a profile pre-fills the agent, model and effort of the task box a
   assert.equal(currentProfile(), null, 'another agent leaves the profile aside');
   setWho('claude');
   assert.equal(currentProfile(), reviewer, 'and coming back brings it again');
+  applyProfile(reviewer);
+  assert.equal(state.model.claude, 'claude-opus-5-5', 'picking the same profile again keeps the saved defaults');
   applyProfile(tests);
+  assert.deepEqual([state.model.claude, state.effort.claude], ['my-model', 'low'], 'moving to a profile of another agent gives the first one its own choices back');
   assert.equal(currentWho(), 'codex');
   assert.equal(state.model.codex, undefined, 'a profile without a model starts with the default one');
   assert.equal(state.effort.codex, undefined);
@@ -4885,12 +4890,20 @@ test('choosing a profile pre-fills the agent, model and effort of the task box a
   assert.equal(currentProfile(), null, 'a deleted profile is no longer used');
   applyProfile(null);
   assert.equal(state.profile, null);
+  assert.deepEqual(state.held, {}, 'nothing is held without a profile');
+  applyProfile(reviewer);
+  assert.equal(state.model.claude, 'claude-opus-5-5');
+  applyProfile(null);
+  assert.deepEqual([state.model.claude, state.effort.claude], ['my-model', 'low'], 'no profile gives back what was chosen before it');
+  delete state.model.claude;
+  delete state.effort.claude;
   state.overview = null;
   const composer = readFileSync(join(REPO, 'desktop/ui/js/composer.js'), 'utf8');
   assert.match(composer, /profile: ai \? currentProfile\(\)\?\.id \?\? null : null,/, 'a terminal never starts with a profile');
   assert.match(composer, /button\.hidden = profiles\.length === 0;/, 'without profiles the picker is not there');
   const state_ = readFileSync(join(REPO, 'desktop/ui/js/state.js'), 'utf8');
   assert.match(state_, /const PROFILE_KEY = 'octo\.profile';/, 'the last profile is remembered by the device in use');
+  assert.match(state_, /const HELD_KEY = 'octo\.profileHeld';/, 'the defaults a profile covers survive a reload');
 });
 
 test('the card of an agent opened with a profile names it, and the race and the settings know the profiles', async () => {
@@ -5048,25 +5061,34 @@ test('token counts are compact, the cache rate counts reads against everything r
   assert.deepEqual(sortAgents(list, 'usage').map((item) => item.id), [3, 4, 1, 2], 'an agent without data counts as zero');
 });
 
-test('an agent card says its tokens, the share of the 5h window and the cache rate per model, and nothing when there is no data', async () => {
+test('an agent card says its share of the 5h window or its tokens, with the total and the model in the tip, and nothing when there is no data', async () => {
   const { tokenReading } = await import('../js/usageview.js');
-  const tokens = { total: { input: 400_000, output: 800_000, cacheRead: 9_000_000, cacheWrite: 0 }, models: [{ model: 'claude-opus', counts: { input: 400_000, output: 800_000, cacheRead: 9_000_000, cacheWrite: 0 } }, { model: 'haiku', counts: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } }], planShare: 12 };
+  const tokens = { total: { input: 400_000, output: 800_000, cacheRead: 9_000_000, cacheWrite: 0 }, model: 'claude-opus', planShare: 12 };
   const reading = tokenReading(agent({ tokens }));
-  assert.equal(reading.text, '1.2M tok · ≈12% of the 5h window');
+  assert.equal(reading.text, '≈12% of 5h', 'short enough for the narrowest card');
   assert.equal(reading.fresh, 1_200_000);
+  assert.match(reading.tip, /1\.2M tok in total/, 'the lifetime total is in the tip, not mixed with the window');
+  assert.match(reading.tip, /claude-opus/);
   assert.match(reading.tip, /in 400k · out 800k/);
   assert.match(reading.tip, /cache 9M read · 0 written/);
-  assert.match(reading.tip, /claude-opus: 96% from cache/);
-  assert.doesNotMatch(reading.tip, /haiku/, 'a model with no cache reads has no rate');
   assert.match(reading.tip, /Estimate/);
-  assert.equal(tokenReading(agent({ tokens: { ...tokens, planShare: null } })).text, '1.2M tok');
-  assert.doesNotMatch(tokenReading(agent({ tokens: { ...tokens, planShare: null } })).tip, /Estimate/);
+  const plain = tokenReading(agent({ tokens: { ...tokens, planShare: null } }));
+  assert.equal(plain.text, '1.2M tok');
+  assert.doesNotMatch(plain.tip, /Estimate/);
+  assert.ok(reading.text.length <= 14 && plain.text.length <= 14, 'it fits a card at 1100 px');
   assert.equal(tokenReading(agent({})), null, 'qwen, pi, cursor and old cores send nothing');
-  assert.equal(tokenReading(agent({ tokens: { total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, models: [] } })), null);
+  assert.equal(tokenReading(agent({ tokens: { total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } })), null);
   const board = readFileSync(join(REPO, 'desktop/ui/js/board.js'), 'utf8');
   assert.match(board, /tokenFlag\(agent\),\n\s*planFlag\(agent\)/, 'the card shows it');
   assert.match(board, /prSignature\(agent\), agent\.tokens,/, 'and redraws when it changes');
   assert.match(readFileSync(join(REPO, 'desktop/ui/js/list.js'), 'utf8'), /tokenReading\(agent\)/, 'the list row carries it in its name tip');
+});
+
+test('the cache rate per model comes with the breakdown and shows in the tip of an agent row', async () => {
+  const { modelLines } = await import('../js/consumptionview.js');
+  const models = [{ model: 'claude-opus', counts: { input: 400_000, output: 800_000, cacheRead: 9_000_000, cacheWrite: 0 } }, { model: 'haiku', counts: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } }];
+  assert.deepEqual(modelLines(models), ['claude-opus: 96% from cache'], 'a model with no cache reads has no rate');
+  assert.deepEqual(modelLines(undefined), [], 'an old core sends no models');
 });
 
 test('the usage breakdown ranks agents and projects for today or the week and can be sorted by name', async () => {
@@ -5099,10 +5121,10 @@ test('the usage breakdown is asked for from the sidebar, answered by the core, t
   assert.match(protocol, /Consumption,/);
   assert.match(protocol, /Consumption\(Breakdown\),/);
   const { PT, translate } = await import('../js/i18n.js');
-  for (const key of ['Most tokens used', '≈{percent}% of the 5h window', '{count} tok', 'in {input} · out {output}', 'cache {read} read · {write} written', '{model}: {percent}% from cache', 'Estimate: the use of the window split by the tokens Octo saw', 'Token usage', 'Token usage by agent and project', 'Most used', '7 days', 'No usage recorded in this period.']) {
+  for (const key of ['Most tokens used', '≈{percent}% of 5h', '{count} tok in total', '{count} tok', 'in {input} · out {output}', 'cache {read} read · {write} written', '{model}: {percent}% from cache', 'Estimate: the use of the window split by the tokens Octo saw', 'Token usage', 'Token usage by agent and project', 'Most used', '7 days', 'No usage recorded in this period.']) {
     assert.ok(Object.hasOwn(PT, key), key);
   }
-  assert.equal(translate('pt-BR', '≈{percent}% of the 5h window', { percent: 12 }), '≈12% da janela de 5h');
+  assert.equal(translate('pt-BR', '≈{percent}% of 5h', { percent: 12 }), '≈12% das 5h');
   const sorts = /pub const SORTS: \[&str; \d+\] = \[([^\]]+)\]/.exec(rust('src/views.rs'))[1].replaceAll('"', '').split(', ');
   assert.deepEqual(sorts, (await import('../js/format.js')).SORTS);
 });
