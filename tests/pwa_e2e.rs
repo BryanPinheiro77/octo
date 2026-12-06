@@ -724,8 +724,8 @@ fn the_old_agent_cannot_merge_commit_or_open_a_pull_request_while_its_continuati
     let pointing_at_new = format!("continues in #{}", pair.new);
     for message in [
         PhoneMsg::Merge { agent: pair.old },
-        PhoneMsg::OpenPr { agent: pair.old, commit: None },
-        PhoneMsg::OpenPr { agent: pair.old, commit: Some("commit it".into()) },
+        PhoneMsg::OpenPr { agent: pair.old, commit: None, title: None, body: None, files: None },
+        PhoneMsg::OpenPr { agent: pair.old, commit: Some("commit it".into()), title: None, body: None, files: None },
     ] {
         pair.phone.send(&message);
         let said = notice_with(&mut pair.phone, &["continues in"]);

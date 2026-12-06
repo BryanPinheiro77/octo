@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
 use crate::model::{AgentId, AgentState};
-use crate::notify::Alert;
+use crate::notify::{Alert, Cause};
 use crate::orchestrator::relay;
 use crate::paths::Home;
 
@@ -59,7 +59,7 @@ impl Rule {
 }
 
 pub fn asks_for_you(alert: &Alert) -> bool {
-    alert.state != AgentState::Done
+    alert.state != AgentState::Done && alert.cause == Cause::Agent
 }
 
 pub fn fires(rules: &[Rule], alert: &Alert, channel: Channel, now: u64) -> bool {
@@ -175,6 +175,7 @@ mod tests {
             name: format!("agent-{id}"),
             kind: AgentKind::Claude,
             state,
+            cause: Cause::Agent,
             session: "default".into(),
             project: project.into(),
             cwd: "/work".into(),
@@ -241,6 +242,22 @@ mod tests {
             assert!(fires(&rules, &asking(1, "dev/app"), channel, NOW));
             assert!(!fires(&rules, &done(1, "dev/app"), channel, NOW));
         }
+    }
+
+    #[test]
+    fn failing_checks_are_news_not_a_question_so_every_kind_of_mute_silences_them() {
+        let checks = Alert { cause: Cause::Checks(17), ..done(1, "dev/app") };
+        let waiting_checks = Alert { cause: Cause::Checks(17), ..asking(1, "dev/app") };
+        for channel in [Channel::Desktop, Channel::Phone] {
+            assert!(fires(&[], &checks, channel, NOW));
+            for target in [Target::Agent(1), Target::Project("dev/app".into()), Target::Channel(channel)] {
+                assert!(!fires(&[rule(target.clone(), None)], &checks, channel, NOW), "{target:?}");
+                assert!(!fires(&[rule(target, None)], &waiting_checks, channel, NOW));
+            }
+            assert!(!asks_for_you(&checks));
+            assert!(asks_for_you(&asking(1, "dev/app")));
+        }
+        assert!(!fires_remote(&[rule(Target::Channel(Channel::Phone), None)], &checks, Channel::Phone, NOW));
     }
 
     #[test]

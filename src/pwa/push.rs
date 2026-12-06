@@ -273,6 +273,7 @@ mod tests {
 
     use super::*;
     use crate::model::{AgentKind, AgentState};
+    use crate::notify::Cause;
     use crate::util::now_ms;
 
     const TOKEN: &str = "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]";
@@ -304,6 +305,7 @@ mod tests {
             name: name.into(),
             kind: AgentKind::Claude,
             state,
+            cause: Cause::Agent,
             session: "default".into(),
             project: "dev/work".into(),
             cwd: "/work".into(),
@@ -399,6 +401,18 @@ mod tests {
             (sent[3].to.as_str(), &sent[3].data),
             (OTHER, &Payload::Agent(Target { device: "d2".into(), agent: 7 }))
         );
+    }
+
+    #[test]
+    fn failing_checks_are_pushed_as_checks_and_a_muted_phone_does_not_get_them() {
+        use crate::mute::{Mutes, Target};
+
+        let checks = Alert { cause: Cause::Checks(17), ..alert(4, "fix-login", AgentState::Done) };
+        let sent = messages(&[phone("c1", TOKEN, "d1")], std::slice::from_ref(&checks));
+        assert_eq!(sent[0].body, "fix-login: checks failing on PR #17");
+        let mut mutes = Mutes::default();
+        mutes.set(Target::Agent(4), None, 1).unwrap();
+        assert!(mutes.allowed(&[checks], Channel::Phone, 2).is_empty());
     }
 
     #[test]

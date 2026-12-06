@@ -18,7 +18,7 @@ use crate::model::{
     AgentId, AgentKind, AgentRecord, AgentState, DEFAULT_SESSION, ExitInfo, ModelChoice, NestedAgent, NewAgent,
     Session, StatusReport, TestReport, TestState, UiState, Worktree, validate_agent_name,
 };
-use crate::notify::Alert;
+use crate::notify::{Alert, Cause};
 use crate::paths::{Home, expand_tilde, normalize_for_compare, separator_for, user_home};
 use crate::project::{self, Loaded};
 use crate::protocol::{ClientMsg, HolderMsg, TermSize};
@@ -181,6 +181,7 @@ impl AgentEntry {
             name: self.record.name.clone(),
             kind: self.kind(),
             state,
+            cause: Cause::Agent,
             session: self.record.session.clone(),
             project: project_label(self.record.project_dir()),
             cwd: self.record.cwd.clone(),

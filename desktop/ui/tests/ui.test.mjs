@@ -4067,7 +4067,7 @@ test('a mute lasts an hour, until 8:00 or until it is lifted', async () => {
 test('the window decides a mute like the core: questions always alert and a rule only counts until it ends', async () => {
   const { DESKTOP_CHANNEL, PHONE_CHANNEL, alertFires } = await import('../js/mute.js');
   const core = rust('src/mute.rs');
-  assert.match(core, /alert\.state != AgentState::Done/, 'only a finished agent can be muted');
+  assert.match(core, /alert\.state != AgentState::Done && alert\.cause == Cause::Agent/, 'only a finished agent, or failing checks, can be muted');
   const done = { id: 1, project: 'dev/app', state: 'done' };
   const asking = { ...done, state: 'paused' };
   const rules = (...list) => list.map(([kind, value, until]) => ({ target: { kind, value }, ...(until ? { until } : {}) }));
@@ -4079,6 +4079,13 @@ test('the window decides a mute like the core: questions always alert and a rule
   assert.equal(alertFires(rules(['channel', 'phone']), done, PHONE_CHANNEL, NOW), false);
   assert.equal(alertFires(rules(['channel', 'phone']), done, DESKTOP_CHANNEL, NOW), true);
   assert.equal(alertFires(rules(['agent', 1], ['project', 'dev/app'], ['channel', 'desktop'], ['channel', 'phone']), asking, DESKTOP_CHANNEL, NOW), true, 'a question is never muted');
+  const checks = { ...done, cause: { checks: 7 } };
+  assert.equal(alertFires([], checks, DESKTOP_CHANNEL, NOW), true);
+  assert.equal(alertFires(rules(['agent', 1]), checks, DESKTOP_CHANNEL, NOW), false, 'failing checks are news: the agent mute silences them');
+  assert.equal(alertFires(rules(['project', 'dev/app']), checks, DESKTOP_CHANNEL, NOW), false, 'the project mute too');
+  assert.equal(alertFires(rules(['channel', 'desktop']), checks, DESKTOP_CHANNEL, NOW), false, 'and the channel mute');
+  assert.equal(alertFires(rules(['channel', 'phone']), checks, DESKTOP_CHANNEL, NOW), true);
+  assert.equal(alertFires(rules(['agent', 1]), { ...asking, cause: { checks: 7 } }, DESKTOP_CHANNEL, NOW), false, 'whatever the state it carries, the cause decides');
   const hour = rules(['agent', 1, NOW + 1000]);
   assert.equal(alertFires(hour, done, DESKTOP_CHANNEL, NOW + 999), false);
   assert.equal(alertFires(hour, done, DESKTOP_CHANNEL, NOW + 1000), true, 'it ends at the stated millisecond');
@@ -4261,7 +4268,7 @@ const withPr = (pr, overrides) => agent({ branch: 'octo/fix', changes: { files: 
 const PR = { number: 42, url: 'https://github.com/acme/app/pull/42', state: 'open', checks: null, failing: [] };
 
 test('a pull request can be opened from an agent in a worktree with work on its branch, and only once', async () => {
-  const { canOpenPr, hasWork, hasPr, openPrMessage } = await import('../js/pr.js');
+  const { canOpenPr, defaultFiles, hasWork, hasPr, openPrMessage, reviewedPrMessage } = await import('../js/pr.js');
   assert.equal(canOpenPr(withPr(undefined)), true);
   assert.equal(canOpenPr(withPr(null)), true, 'the hub sends null before there is one');
   assert.equal(canOpenPr(withPr(PR)), false, 'it already has one');
@@ -4272,6 +4279,10 @@ test('a pull request can be opened from an agent in a worktree with work on its 
   assert.equal(hasPr(withPr(PR)), true);
   assert.deepEqual(openPrMessage(agent({ id: 7 })), { type: 'openPr', agent: 7 });
   assert.deepEqual(openPrMessage(agent({ id: 7 }), 'Fix it'), { type: 'openPr', agent: 7, commit: 'Fix it' });
+  const files = [{ path: 'a.rs', untracked: false, sensitive: false }, { path: 'notes.txt', untracked: true, sensitive: false }, { path: '.env', untracked: true, sensitive: true }];
+  assert.deepEqual(defaultFiles(files), ['a.rs', 'notes.txt'], 'a secret-looking file is never checked by default');
+  assert.deepEqual(reviewedPrMessage(agent({ id: 7 }), { title: 'T', body: 'B', commit: 'C', files: ['a.rs'] }), { type: 'openPr', agent: 7, title: 'T', body: 'B', files: ['a.rs'], commit: 'C' });
+  assert.deepEqual(reviewedPrMessage(agent({ id: 7 }), { title: 'T', body: 'B', commit: 'C', files: [] }), { type: 'openPr', agent: 7, title: 'T', body: 'B', files: [] }, 'nothing checked, nothing to commit');
 });
 
 test('the pull request shows its checks as pending, passing, failing, merged or closed', async () => {
@@ -4314,13 +4325,42 @@ test('failing checks alert once per failing state and ask the agent to fix them 
   assert.equal(failingSignature(failing([])), 'failing');
 
   const one = failing(['build', 'lint']);
-  assert.deepEqual(checksAlert(one), { id: 1, name: 'physics-merge', kind: 'claude', state: 'paused', session: 'default', project: undefined, cwd: undefined, activity: 'Checks failing on pull request #42' }, 'the alert goes through the same path as a question, so the mute rules decide');
+  assert.deepEqual(checksAlert(one), { id: 1, name: 'physics-merge', kind: 'claude', state: 'done', cause: { checks: 42 }, session: 'default', project: undefined, cwd: undefined, activity: 'Checks failing on pull request #42' }, 'news, not a question: it never says the agent is waiting, and the mute rules can silence it');
   assert.equal(checksNotice(one), 'physics-merge: checks failing on PR #42 · build, lint');
   assert.equal(fixText(one), 'The checks of pull request #42 are failing: build, lint. Look at why they fail, fix it and push the fix to the same branch.');
   assert.deepEqual(fixMessage(one), { type: 'enqueue', agent: 1, text: fixText(one), now: true }, 'an idle agent gets it at once');
   assert.equal(fixMessage({ ...one, state: 'working' }).now, false, 'a working agent gets it after its turn');
   assert.equal(fixMessage({ ...one, state: 'exited' }), null, 'a stopped agent cannot');
   assert.equal(fixMessage(agent({})), null);
+});
+
+test('an alert already given for a failing state is remembered, so a restart does not give it again', async () => {
+  const { detectChecksAlerts } = await import('../js/pr.js');
+  const failing = (names, alerted) => withPr({ ...PR, checks: 'failing', failing: names, ...(alerted === undefined ? {} : { alerted }) }, { state: 'idle' });
+  const unknown = withPr({ ...PR, checks: null }, { state: 'idle' });
+  let seen = detectChecksAlerts(new Map(), [unknown]);
+  seen = detectChecksAlerts(seen.signatures, [failing(['build'], 'build')]);
+  assert.deepEqual(seen.alerts, [], 'the app restarted: the hub had already told you about this failure');
+  seen = detectChecksAlerts(seen.signatures, [failing(['build', 'lint'], 'build')]);
+  assert.equal(seen.alerts.length, 1, 'a different failure is news');
+  assert.deepEqual(seen.remember, [{ agent: 1, signature: 'build\nlint' }], 'and is remembered on the agent');
+  seen = detectChecksAlerts(seen.signatures, [failing(['build', 'lint'], 'build')], seen.remembered);
+  assert.deepEqual([seen.alerts, seen.remember], [[], []], 'the stale view of the agent does not repeat it or the message');
+  const passing = withPr({ ...PR, checks: 'passing', alerted: 'build\nlint' }, { state: 'idle' });
+  seen = detectChecksAlerts(seen.signatures, [passing], seen.remembered);
+  assert.deepEqual(seen.remember, [{ agent: 1, signature: '' }], 'passing forgets it');
+  seen = detectChecksAlerts(seen.signatures, [passing], seen.remembered);
+  assert.deepEqual(seen.remember, [], 'once');
+  seen = detectChecksAlerts(seen.signatures, [failing(['build', 'lint'], 'build\nlint')], seen.remembered);
+  assert.equal(seen.alerts.length, 1, 'failing again after passing alerts even while the view is a step behind');
+  const fresh = detectChecksAlerts(new Map([[1, '']]), [failing(['x'], 'x')]);
+  assert.deepEqual([fresh.alerts, fresh.remember], [[], []]);
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  assert.match(main, /for \(const item of failing\.remember\) send\(\{ type: 'prAlerted', agent: item\.agent, signature: item\.signature \}\);/);
+  assert.match(main, /detectChecksAlerts\(alerting\.checks, agents, alerting\.remembered\)/);
+  const core = rust('src/pwa/protocol.rs');
+  assert.match(core, /PrAlerted \{\n\s+agent: AgentId,\n\s+signature: String,/);
+  assert.match(core, /pub alerted: Option<String>,/);
 });
 
 test('the pull request is on the card, the tab, the menus, the /pr command and the alerts, and the core speaks the same protocol', async () => {
@@ -4334,22 +4374,27 @@ test('the pull request is on the card, the tab, the menus, the /pr command and t
   assert.match(source('prmenu.js'), /invoke\('open_link', \{ url \}\)/, 'the link opens through the existing path');
   assert.match(source('commands.js'), /\['\/pr', t\('Open a pull request from the agent branch'\)\]/);
   assert.match(source('commands.js'), /case 'pr':\n\s+agentCommand\(openPullRequest\);/);
-  assert.match(source('main.js'), /case 'prCommit':\n\s+askPrCommit\(message\);/, 'uncommitted changes are asked about');
-  assert.match(source('main.js'), /case 'prOffer':\n\s+offerPr\(message\);/, 'a pick offers it');
+  assert.match(source('main.js'), /case 'prPreview':\n\s+askPrPreview\(message\);/, 'what would be published is shown first');
+  assert.doesNotMatch(source('main.js'), /prOffer/, 'a pick already merged the work here, so it does not offer a pull request of it');
+  assert.doesNotMatch(rust('src/pwa/actions.rs'), /PrOffer/);
   assert.match(source('main.js'), /label: t\('Ask the agent to fix'\), run: \(\) => askToFix\(agent\)/);
   assert.match(source('main.js'), /alertFires\(rules, checksAlert\(agent\), DESKTOP_CHANNEL, now\(\)\)/, 'a muted agent raises no toast for its checks either');
   const core = rust('src/pwa/protocol.rs');
   assert.match(core, /OpenPr \{\n\s+agent: AgentId,\n\s+#\[serde\(default\)\]\n\s+commit: Option<String>,/);
-  assert.match(core, /PrCommit \{\n\s+agent: AgentId,\n\s+message: String,/);
-  assert.match(core, /PrOffer \{\n\s+agent: AgentId,/);
+  assert.match(core, /PrPreview \{\n\s+agent: AgentId,\n\s+message: String,\n\s+title: String,\n\s+body: String,\n\s+files: Vec<PendingFile>,/);
+  assert.doesNotMatch(core, /PrOffer/);
   assert.match(core, /pub pr: Option<PrView>,/);
 });
 
-test('the commit question and the fix request use the dialog and the queue of the app', async () => {
+test('the pull request is reviewed in a dialog with the files, the title and the description, and the fix request uses the queue of the app', async () => {
   const menu = readFileSync(join(REPO, 'desktop/ui/js/prmenu.js'), 'utf8');
-  assert.match(menu, /const commit = await ask\(\{/);
-  assert.match(menu, /value: message\.message,/, 'the message starts as the task title the hub proposed');
-  assert.match(menu, /if \(commit\) send\(openPrMessage\(agent, commit\)\);/);
+  assert.match(menu, /export function askPrPreview\(message\)/);
+  assert.match(menu, /value: message\.title,/, 'the title starts as the one the hub proposed and can be edited');
+  assert.match(menu, /body\.value = message\.body;/, 'so does the description');
+  assert.match(menu, /checked: wanted\.has\(file\.path\)/, 'every file has its own checkbox, and the secret-looking ones start unchecked');
+  assert.match(menu, /file\.untracked \? t\('new file'\)/, 'new files are flagged');
+  assert.match(menu, /done\(reviewedPrMessage\(agent, \{ title: title\.value\.trim\(\), body: body\.value, commit: commit\.value\.trim\(\), files \}\)\);/);
+  assert.doesNotMatch(menu, /offerPr|askPrCommit/);
   assert.match(menu, /const message = fixMessage\(agent\);\n\s+if \(!message\) return toast/);
   const toast = readFileSync(join(REPO, 'desktop/ui/js/toast.js'), 'utf8');
   assert.match(toast, /onclick: \(\) => \{ dismiss\(node\); action\.run\(\); \}/, 'the toast offers its action once');
@@ -4361,6 +4406,10 @@ test('the pull request texts read in Portuguese and the hub notices of the flow 
   assert.equal(translate('pt-BR', 'Pull request #{number} · checks failing: {names}', { number: 3, names: 'build' }), 'Pull request #3 · checks falhando: build');
   assert.equal(translateHub('pt-BR', 'pull request #42 opened for octo/fix'), 'pull request #42 aberto para octo/fix');
   assert.equal(translateHub('pt-BR', 'octo/fix already has pull request #42'), 'octo/fix já tem o pull request #42');
+  assert.equal(translate('pt-BR', 'Files to commit'), 'Arquivos a commitar');
+  assert.equal(translate('pt-BR', 'new file'), 'arquivo novo');
+  assert.equal(translateHub('pt-BR', 'the pull request needs a title'), 'o pull request precisa de um título');
+  assert.equal(translateHub('pt-BR', 'could not open a pull request: 501 files have changes that are not committed; commit them in the agent folder first'), 'não foi possível abrir o pull request: 501 arquivos têm mudanças não commitadas; commite-as na pasta do agente primeiro');
   assert.match(translateHub('pt-BR', 'the GitHub CLI is not logged in; run `gh auth login` in a terminal'), /gh auth login/);
   assert.match(translateHub('pt-BR', 'the GitHub CLI (gh) is not installed; install it from https://cli.github.com and run `gh auth login`'), /não está instalado/);
 });

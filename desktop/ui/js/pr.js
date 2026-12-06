@@ -23,6 +23,15 @@ export function openPrMessage(agent, commit) {
   return commit ? { ...message, commit } : message;
 }
 
+export function reviewedPrMessage(agent, { title, body, commit, files }) {
+  const message = { type: 'openPr', agent: agent.id, title, body, files };
+  return files.length ? { ...message, commit } : message;
+}
+
+export function defaultFiles(files) {
+  return files.filter((file) => !file.sensitive).map((file) => file.path);
+}
+
 export function prTone(pr) {
   if (!pr) return null;
   if (PR_STATE_TONES[pr.state]) return PR_STATE_TONES[pr.state];
@@ -59,17 +68,28 @@ export function failingSignature(agent) {
   return (pr.failing || []).join('\n') || 'failing';
 }
 
-export function detectChecksAlerts(previous, agents) {
+export function detectChecksAlerts(previous, agents, sent = new Map()) {
   const alerts = [];
+  const remember = [];
   const signatures = new Map();
+  const remembered = new Map(sent);
+  const alerted = (agent) => (remembered.has(agent.id) ? remembered.get(agent.id) : agent.pr.alerted || '');
+  const note = (agent, signature) => {
+    if (alerted(agent) === signature) return;
+    remembered.set(agent.id, signature);
+    remember.push({ agent: agent.id, signature });
+  };
   for (const agent of agents) {
     const signature = failingSignature(agent);
     signatures.set(agent.id, signature);
+    if (!agent.pr || agent.kind === TERMINAL) continue;
+    if (agent.pr.checks === 'passing' && agent.pr.state === 'open') note(agent, '');
     const before = previous.get(agent.id);
-    if (agent.kind === TERMINAL || before === undefined || !signature || signature === before) continue;
+    if (before === undefined || !signature || signature === before || signature === alerted(agent)) continue;
     alerts.push(agent);
+    note(agent, signature);
   }
-  return { alerts, signatures };
+  return { alerts, signatures, remember, remembered };
 }
 
 export function checksAlert(agent) {
@@ -77,7 +97,8 @@ export function checksAlert(agent) {
     id: agent.id,
     name: agent.name,
     kind: agent.kind,
-    state: 'paused',
+    state: 'done',
+    cause: { checks: agent.pr.number },
     session: agent.session,
     project: agent.project,
     cwd: agent.cwd,

@@ -46,7 +46,7 @@ export function channelMuted(rules, channel, now) {
 }
 
 export function alertFires(rules, alert, channel, now) {
-  if (alert.state !== DONE) return true;
+  if (alert.state !== DONE && !(alert.cause && alert.cause.checks)) return true;
   return !rules.some((rule) => {
     if (!live(rule, now)) return false;
     if (rule.target.kind === 'agent') return rule.target.value === alert.id;

@@ -8,7 +8,7 @@ use crate::folders::{MakeProblem, PlaceKind};
 use crate::model::{AgentId, AgentKind, AgentState, TestState};
 use crate::mute::{Rule, Target};
 use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserAnswer};
-use crate::pullrequest::{CheckState, PrState};
+use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
 
 pub const VERSION: u32 = 2;
@@ -172,6 +172,16 @@ pub enum PhoneMsg {
         agent: AgentId,
         #[serde(default)]
         commit: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        body: Option<String>,
+        #[serde(default)]
+        files: Option<Vec<String>>,
+    },
+    PrAlerted {
+        agent: AgentId,
+        signature: String,
     },
     CrossReview {
         agent: AgentId,
@@ -382,12 +392,12 @@ pub enum BridgeMsg {
         repo: String,
         command: String,
     },
-    PrCommit {
+    PrPreview {
         agent: AgentId,
         message: String,
-    },
-    PrOffer {
-        agent: AgentId,
+        title: String,
+        body: String,
+        files: Vec<PendingFile>,
     },
     Attached {
         seq: u64,
@@ -530,6 +540,8 @@ pub struct PrView {
     pub checks: Option<CheckState>,
     #[serde(default)]
     pub failing: Vec<String>,
+    #[serde(default)]
+    pub alerted: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1162,25 +1174,56 @@ mod tests {
             state: PrState::Open,
             checks: Some(CheckState::Failing),
             failing: vec!["build".into()],
+            alerted: Some("build".into()),
         };
         let sent = serde_json::to_value(AgentView { pr: Some(pr.clone()), ..agent }).unwrap();
         assert_eq!(
             sent["pr"],
-            serde_json::json!({"number":42,"url":"https://github.com/acme/app/pull/42","state":"open","checks":"failing","failing":["build"]})
+            serde_json::json!({"number":42,"url":"https://github.com/acme/app/pull/42","state":"open","checks":"failing","failing":["build"],"alerted":"build"})
         );
         assert_eq!(serde_json::from_value::<AgentView>(sent).unwrap().pr, Some(pr));
+        let old: PrView = serde_json::from_str(r#"{"number":1,"url":"u","state":"open"}"#).unwrap();
+        assert_eq!(old.alerted, None, "a hub from before the alerts were remembered still reads");
     }
 
     #[test]
     fn the_phone_and_the_desktop_can_ask_for_a_pull_request_with_or_without_a_commit_message() {
         let plain: PhoneMsg = serde_json::from_str(r#"{"type":"openPr","agent":4}"#).unwrap();
-        assert_eq!(plain, PhoneMsg::OpenPr { agent: 4, commit: None });
+        assert_eq!(plain, PhoneMsg::OpenPr { agent: 4, commit: None, title: None, body: None, files: None });
         let committing: PhoneMsg = serde_json::from_str(r#"{"type":"openPr","agent":4,"commit":"Fix it"}"#).unwrap();
-        assert_eq!(committing, PhoneMsg::OpenPr { agent: 4, commit: Some("Fix it".into()) });
-        let ask = serde_json::to_value(BridgeMsg::PrCommit { agent: 4, message: "Fix it".into() }).unwrap();
-        assert_eq!(ask, serde_json::json!({"type":"prCommit","agent":4,"message":"Fix it"}));
-        let offer = serde_json::to_value(BridgeMsg::PrOffer { agent: 4 }).unwrap();
-        assert_eq!(offer, serde_json::json!({"type":"prOffer","agent":4}));
+        assert_eq!(
+            committing,
+            PhoneMsg::OpenPr { agent: 4, commit: Some("Fix it".into()), title: None, body: None, files: None }
+        );
+        let reviewed: PhoneMsg = serde_json::from_str(
+            r#"{"type":"openPr","agent":4,"commit":"Fix it","title":"T","body":"B","files":["a.rs"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            reviewed,
+            PhoneMsg::OpenPr {
+                agent: 4,
+                commit: Some("Fix it".into()),
+                title: Some("T".into()),
+                body: Some("B".into()),
+                files: Some(vec!["a.rs".into()]),
+            }
+        );
+        let alerted: PhoneMsg = serde_json::from_str(r#"{"type":"prAlerted","agent":4,"signature":"build"}"#).unwrap();
+        assert_eq!(alerted, PhoneMsg::PrAlerted { agent: 4, signature: "build".into() });
+        let files = vec![PendingFile { path: ".env".into(), untracked: true, sensitive: true }];
+        let ask = serde_json::to_value(BridgeMsg::PrPreview {
+            agent: 4,
+            message: "Fix it".into(),
+            title: "T".into(),
+            body: "B".into(),
+            files,
+        })
+        .unwrap();
+        assert_eq!(
+            ask,
+            serde_json::json!({"type":"prPreview","agent":4,"message":"Fix it","title":"T","body":"B","files":[{"path":".env","untracked":true,"sensitive":true}]})
+        );
     }
 
     #[test]

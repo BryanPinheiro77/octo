@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::launch;
-use crate::model::{AgentRecord, PullRequest, Worktree};
+use crate::model::{AgentId, AgentRecord, PullRequest, Worktree};
 use crate::worktree::FileChange;
 
 pub const CHECKS_EVERY: Duration = Duration::from_secs(60);
@@ -18,6 +18,10 @@ pub const MAX_FAILING_NAMES: usize = 10;
 pub const MAX_TITLE_CHARS: usize = 100;
 pub const MAX_BODY_FILES: usize = 30;
 pub const MAX_TASK_CHARS: usize = 4_000;
+pub const MAX_PENDING_FILES: usize = 500;
+pub const MAX_EDITED_TITLE_CHARS: usize = 256;
+pub const MAX_EDITED_BODY_CHARS: usize = 60_000;
+const STAGE_BATCH: usize = 100;
 const QUICK: Duration = Duration::from_secs(30);
 const SLOW: Duration = Duration::from_secs(120);
 const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
@@ -26,6 +30,9 @@ const PREFERRED_REMOTE: &str = "origin";
 const NO_PULL_REQUEST: &str = "no pull requests found";
 const ALREADY_EXISTS: &str = "already exists";
 const NOT_LOGGED_IN: [&str; 2] = ["not logged", "gh auth login"];
+const EXAMPLE_ENV_SUFFIXES: [&str; 4] = [".example", ".sample", ".template", ".dist"];
+const SECRET_SUFFIXES: [&str; 4] = [".pem", ".key", ".p12", ".pfx"];
+const SECRET_PREFIXES: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -160,17 +167,18 @@ fn git(runner: &dyn Runner, dir: &Path, args: &[&str], timeout: Duration) -> Res
     if output.success { Ok(output) } else { Err(Problem::Failed(output.problem())) }
 }
 
-pub fn ready(runner: &dyn Runner, dir: &Path) -> Result<(), Problem> {
-    let output = gh(runner, dir, &["auth", "status"], QUICK)?;
-    if output.success {
-        return Ok(());
-    }
+fn refused(output: &Output) -> Problem {
     let text = output.text().to_lowercase();
     if NOT_LOGGED_IN.iter().any(|sign| text.contains(sign)) {
-        Err(Problem::SignedOut)
+        Problem::SignedOut
     } else {
-        Err(Problem::Failed(output.problem()))
+        Problem::Failed(output.problem())
     }
+}
+
+pub fn ready(runner: &dyn Runner, dir: &Path) -> Result<(), Problem> {
+    let output = gh(runner, dir, &["auth", "status"], QUICK)?;
+    if output.success { Ok(()) } else { Err(refused(&output)) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,7 +270,7 @@ fn pr_state(text: &str) -> PrState {
 pub fn parse_view(json: &str) -> Option<(PullRequest, PrState)> {
     let raw: RawView = serde_json::from_str(json.trim()).ok()?;
     (raw.number > 0 && !raw.url.is_empty())
-        .then(|| (PullRequest { number: raw.number, url: raw.url }, pr_state(&raw.state)))
+        .then(|| (PullRequest { number: raw.number, url: raw.url, alerted: None }, pr_state(&raw.state)))
 }
 
 pub fn parse_status(number: u64, json: &str) -> Option<Status> {
@@ -298,8 +306,66 @@ pub fn status(runner: &dyn Runner, dir: &Path, number: u64) -> Result<Status, Pr
         .ok_or_else(|| Problem::Failed("could not read the checks of the pull request".into()))
 }
 
-pub fn has_pending(runner: &dyn Runner, dir: &Path) -> Result<bool, Problem> {
-    Ok(!git(runner, dir, &["status", "--porcelain"], QUICK)?.stdout.trim().is_empty())
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingFile {
+    pub path: String,
+    pub untracked: bool,
+    pub sensitive: bool,
+}
+
+pub fn sensitive(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    if name == ".env" {
+        return true;
+    }
+    if name.starts_with(".env.") {
+        return !EXAMPLE_ENV_SUFFIXES.iter().any(|suffix| name.ends_with(suffix));
+    }
+    SECRET_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+        || SECRET_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+pub fn parse_pending(porcelain: &str) -> Vec<PendingFile> {
+    let mut files = Vec::new();
+    let mut entries = porcelain.split('\0').filter(|entry| !entry.is_empty());
+    while let Some(entry) = entries.next() {
+        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else { continue };
+        let moved = code.contains('R') || code.contains('C');
+        let untracked = code == "??";
+        files.push(PendingFile { path: path.to_string(), untracked, sensitive: sensitive(path) });
+        if moved && let Some(from) = entries.next() {
+            files.push(PendingFile { path: from.to_string(), untracked: false, sensitive: sensitive(from) });
+        }
+    }
+    files
+}
+
+pub fn pending_files(runner: &dyn Runner, dir: &Path) -> Result<Vec<PendingFile>, Problem> {
+    let output = git(runner, dir, &["status", "--porcelain", "-z", "--untracked-files=all"], QUICK)?;
+    let files = parse_pending(&output.stdout);
+    if files.len() > MAX_PENDING_FILES {
+        return Err(Problem::Failed(format!(
+            "{} files have changes that are not committed; commit them in the agent folder first",
+            files.len()
+        )));
+    }
+    Ok(files)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Preview {
+    Existing(PullRequest),
+    Ready(Vec<PendingFile>),
+}
+
+pub fn preview(runner: &dyn Runner, worktree: &Worktree) -> Result<Preview, Problem> {
+    let dir = worktree.path.as_path();
+    ready(runner, dir)?;
+    if let Some(pr) = existing(runner, dir, &worktree.branch)? {
+        return Ok(Preview::Existing(pr));
+    }
+    pending_files(runner, dir).map(Preview::Ready)
 }
 
 fn existing(runner: &dyn Runner, dir: &Path, branch: &str) -> Result<Option<PullRequest>, Problem> {
@@ -313,15 +379,6 @@ fn existing(runner: &dyn Runner, dir: &Path, branch: &str) -> Result<Option<Pull
     Ok(parse_view(&output.stdout).filter(|(_, state)| *state == PrState::Open).map(|(pr, _)| pr))
 }
 
-pub fn needs_commit(runner: &dyn Runner, worktree: &Worktree) -> Result<bool, Problem> {
-    let dir = worktree.path.as_path();
-    ready(runner, dir)?;
-    if existing(runner, dir, &worktree.branch)?.is_some() {
-        return Ok(false);
-    }
-    has_pending(runner, dir)
-}
-
 fn remote_of(runner: &dyn Runner, dir: &Path) -> Result<String, Problem> {
     let listed = git(runner, dir, &["remote"], QUICK)?.stdout;
     let remotes: Vec<&str> = listed.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
@@ -333,13 +390,25 @@ fn remote_of(runner: &dyn Runner, dir: &Path) -> Result<String, Problem> {
         .ok_or_else(|| Problem::Failed("this repository has no remote to push the branch to".into()))
 }
 
-fn base_of(runner: &dyn Runner, worktree: &Worktree) -> Option<String> {
+fn remote_default(runner: &dyn Runner, dir: &Path, remote: &str) -> Option<String> {
+    let reference = format!("refs/remotes/{remote}/HEAD");
+    let output = runner.run(Tool::Git, dir, &["symbolic-ref", "--short", "-q", &reference], QUICK).ok()?;
+    let name = output.stdout.trim().strip_prefix(&format!("{remote}/"))?.to_string();
+    (output.success && !name.is_empty()).then_some(name)
+}
+
+fn github_default(runner: &dyn Runner, dir: &Path) -> Option<String> {
+    let args = ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"];
+    let output = runner.run(Tool::Gh, dir, &args, QUICK).ok()?;
+    let name = output.stdout.trim().to_string();
+    (output.success && !name.is_empty()).then_some(name)
+}
+
+fn base_of(runner: &dyn Runner, worktree: &Worktree, remote: &str) -> Option<String> {
     if let Some(base) = worktree.base_branch.clone() {
         return Some(base);
     }
-    let output = runner.run(Tool::Git, &worktree.repo, &["symbolic-ref", "--short", "-q", "HEAD"], QUICK).ok()?;
-    let branch = output.stdout.trim().to_string();
-    (output.success && !branch.is_empty()).then_some(branch)
+    remote_default(runner, &worktree.repo, remote).or_else(|| github_default(runner, &worktree.repo))
 }
 
 pub fn number_of(url: &str) -> Option<u64> {
@@ -349,7 +418,7 @@ pub fn number_of(url: &str) -> Option<u64> {
 
 fn created(output: &Output) -> Option<PullRequest> {
     let url = output.stdout.lines().map(str::trim).rev().find(|line| line.starts_with("http"))?;
-    Some(PullRequest { number: number_of(url)?, url: url.to_string() })
+    Some(PullRequest { number: number_of(url)?, url: url.to_string(), alerted: None })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -357,6 +426,8 @@ pub struct Request<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub commit: Option<&'a str>,
+    pub files: Option<&'a [String]>,
+    pub reviewed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -365,22 +436,47 @@ pub struct Opened {
     pub created: bool,
 }
 
+fn chosen(pending: Vec<PendingFile>, files: Option<&[String]>) -> Vec<String> {
+    pending
+        .into_iter()
+        .filter(|file| match files {
+            Some(wanted) => wanted.contains(&file.path),
+            None => !file.sensitive,
+        })
+        .map(|file| file.path)
+        .collect()
+}
+
+fn commit_chosen(runner: &dyn Runner, dir: &Path, message: &str, files: Option<&[String]>) -> Result<(), Problem> {
+    let paths = chosen(pending_files(runner, dir)?, files);
+    if paths.is_empty() {
+        return Ok(());
+    }
+    git(runner, dir, &["reset", "-q"], QUICK)?;
+    for batch in paths.chunks(STAGE_BATCH) {
+        let mut args = vec!["--literal-pathspecs", "add", "-A", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        git(runner, dir, &args, QUICK)?;
+    }
+    git(runner, dir, &["commit", "-m", message], SLOW)?;
+    Ok(())
+}
+
 pub fn open(runner: &dyn Runner, worktree: &Worktree, request: &Request) -> Result<Opened, Problem> {
     let dir = worktree.path.as_path();
     let branch = worktree.branch.as_str();
-    ready(runner, dir)?;
-    if let Some(pr) = existing(runner, dir, branch)? {
-        return Ok(Opened { pr, created: false });
+    if !request.reviewed {
+        ready(runner, dir)?;
+        if let Some(pr) = existing(runner, dir, branch)? {
+            return Ok(Opened { pr, created: false });
+        }
     }
-    if let Some(message) = request.commit
-        && has_pending(runner, dir)?
-    {
-        git(runner, dir, &["add", "-A"], QUICK)?;
-        git(runner, dir, &["commit", "-m", message], SLOW)?;
+    if let Some(message) = request.commit {
+        commit_chosen(runner, dir, message, request.files)?;
     }
     let remote = remote_of(runner, dir)?;
     git(runner, dir, &["push", "-u", &remote, branch], SLOW)?;
-    let base = base_of(runner, worktree);
+    let base = base_of(runner, worktree, &remote);
     let mut args = vec!["pr", "create", "--head", branch, "--title", request.title, "--body", request.body];
     if let Some(base) = base.as_deref() {
         args.extend(["--base", base]);
@@ -396,7 +492,15 @@ pub fn open(runner: &dyn Runner, worktree: &Worktree, request: &Request) -> Resu
     {
         return Ok(Opened { pr, created: false });
     }
-    Err(Problem::Failed(output.problem()))
+    Err(refused(&output))
+}
+
+pub fn batch<T>(mut items: Vec<(AgentId, T)>, after: AgentId, limit: usize) -> Vec<(AgentId, T)> {
+    items.sort_by_key(|(id, _)| *id);
+    let start = items.partition_point(|(id, _)| *id <= after);
+    items.rotate_left(start);
+    items.truncate(limit);
+    items
 }
 
 fn first_line(text: &str) -> &str {
@@ -485,7 +589,7 @@ mod tests {
     const URL: &str = "https://github.com/acme/app/pull/42";
 
     fn request(commit: Option<&str>) -> Request<'_> {
-        Request { title: "Fix login", body: "the body", commit }
+        Request { title: "Fix login", body: "the body", commit, files: None, reviewed: false }
     }
 
     #[test]
@@ -498,7 +602,7 @@ mod tests {
             ok(&format!("Creating pull request\n{URL}\n")),
         ]);
         let opened = open(&fake, &tree(), &request(None)).unwrap();
-        assert_eq!(opened, Opened { pr: PullRequest { number: 42, url: URL.into() }, created: true });
+        assert_eq!(opened, Opened { pr: PullRequest { number: 42, url: URL.into(), alerted: None }, created: true });
         assert_eq!(
             fake.calls(),
             [
@@ -511,12 +615,43 @@ mod tests {
         );
     }
 
+    const STATUS: &str = " M src/a.rs\0?? notes.txt\0?? .env\0";
+
     #[test]
-    fn pending_changes_are_committed_first_only_when_a_message_is_given_and_something_is_pending() {
+    fn only_the_chosen_files_are_staged_and_committed_and_everything_else_stays_out() {
         let fake = Fake::new(vec![
             ok(""),
             fails("no pull requests found"),
-            ok(" M src/a.rs\n"),
+            ok(STATUS),
+            ok(""),
+            ok(""),
+            ok(""),
+            ok("origin"),
+            ok(""),
+            ok(URL),
+        ]);
+        let chosen = ["src/a.rs".to_string(), "notes.txt".to_string()];
+        let asked = Request { files: Some(&chosen), ..request(Some("Fix login")) };
+        open(&fake, &tree(), &asked).unwrap();
+        assert_eq!(
+            &fake.calls()[2..6],
+            [
+                "git status --porcelain -z --untracked-files=all",
+                "git reset -q",
+                "git --literal-pathspecs add -A -- src/a.rs notes.txt",
+                "git commit -m Fix login",
+            ]
+        );
+        assert!(!fake.calls().iter().any(|call| call.contains(".env")), "{:?}", fake.calls());
+    }
+
+    #[test]
+    fn without_a_list_every_pending_file_but_the_secret_looking_ones_is_committed() {
+        let fake = Fake::new(vec![
+            ok(""),
+            fails("no pull requests found"),
+            ok(STATUS),
+            ok(""),
             ok(""),
             ok(""),
             ok("origin"),
@@ -524,8 +659,39 @@ mod tests {
             ok(URL),
         ]);
         open(&fake, &tree(), &request(Some("Fix login"))).unwrap();
-        let calls = fake.calls();
-        assert_eq!(&calls[2..5], ["git status --porcelain", "git add -A", "git commit -m Fix login"]);
+        assert_eq!(fake.calls()[4], "git --literal-pathspecs add -A -- src/a.rs notes.txt");
+
+        let secret = ["src/a.rs".to_string(), ".env".to_string()];
+        let fake = Fake::new(vec![
+            ok(""),
+            fails("no pull requests found"),
+            ok(STATUS),
+            ok(""),
+            ok(""),
+            ok(""),
+            ok("origin"),
+            ok(""),
+            ok(URL),
+        ]);
+        let asked = Request { files: Some(&secret), ..request(Some("Fix login")) };
+        open(&fake, &tree(), &asked).unwrap();
+        assert_eq!(
+            fake.calls()[4],
+            "git --literal-pathspecs add -A -- src/a.rs .env",
+            "an explicit choice is honoured"
+        );
+    }
+
+    #[test]
+    fn a_file_that_was_not_pending_when_the_list_was_made_is_never_committed_and_nothing_chosen_commits_nothing() {
+        let fake = Fake::new(vec![ok(""), fails("no pull requests found"), ok(STATUS), ok("origin"), ok(""), ok(URL)]);
+        let ghost = ["not-there.rs".to_string()];
+        open(&fake, &tree(), &Request { files: Some(&ghost), ..request(Some("Fix login")) }).unwrap();
+        assert!(
+            !fake.calls().iter().any(|call| call.contains("commit") || call.contains(" add ")),
+            "{:?}",
+            fake.calls()
+        );
 
         let clean = Fake::new(vec![ok(""), fails("no pull requests found"), ok(""), ok("origin"), ok(""), ok(URL)]);
         open(&clean, &tree(), &request(Some("Fix login"))).unwrap();
@@ -537,11 +703,48 @@ mod tests {
     }
 
     #[test]
+    fn many_chosen_files_are_staged_in_bounded_batches() {
+        let names: Vec<String> = (0..250).map(|n| format!("f{n}.rs")).collect();
+        let status: String = names.iter().map(|name| format!("?? {name}\0")).collect();
+        let mut script = vec![ok(""), fails("no pull requests found"), ok(&status), ok("")];
+        script.extend([ok(""), ok(""), ok(""), ok(""), ok("origin"), ok(""), ok(URL)]);
+        let fake = Fake::new(script);
+        open(&fake, &tree(), &request(Some("many"))).unwrap();
+        let adds: Vec<String> = fake.calls().into_iter().filter(|call| call.contains(" add -A -- ")).collect();
+        assert_eq!(adds.len(), 3);
+        assert!(adds.iter().all(|call| call.split(' ').count() <= STAGE_BATCH + 5));
+    }
+
+    #[test]
+    fn a_reviewed_request_does_not_ask_gh_again_who_the_user_is_or_whether_the_pull_request_exists() {
+        let fake = Fake::new(vec![ok("origin"), ok(""), ok(URL)]);
+        let reviewed = Request { reviewed: true, ..request(None) };
+        let opened = open(&fake, &tree(), &reviewed).unwrap();
+        assert!(opened.created);
+        assert_eq!(
+            fake.calls(),
+            [
+                "git remote",
+                "git push -u origin octo/fix-login",
+                "gh pr create --head octo/fix-login --title Fix login --body the body --base main",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_login_lost_while_the_user_was_reviewing_is_still_explained() {
+        let fake =
+            Fake::new(vec![ok("origin"), ok(""), fails("To get started with GitHub CLI, please run:  gh auth login")]);
+        let reviewed = Request { reviewed: true, ..request(None) };
+        assert_eq!(open(&fake, &tree(), &reviewed).unwrap_err(), Problem::SignedOut);
+    }
+
+    #[test]
     fn a_branch_that_already_has_an_open_pull_request_is_only_linked() {
         let json = format!(r#"{{"number":7,"url":"{URL}","state":"OPEN"}}"#);
         let fake = Fake::new(vec![ok(""), ok(&json)]);
         let opened = open(&fake, &tree(), &request(Some("msg"))).unwrap();
-        assert_eq!(opened, Opened { pr: PullRequest { number: 7, url: URL.into() }, created: false });
+        assert_eq!(opened, Opened { pr: PullRequest { number: 7, url: URL.into(), alerted: None }, created: false });
         assert_eq!(fake.calls().len(), 2, "nothing is committed, pushed or created");
 
         let closed = format!(r#"{{"number":7,"url":"{URL}","state":"CLOSED"}}"#);
@@ -610,34 +813,142 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_from_before_the_base_branch_was_recorded_uses_the_branch_of_the_repository() {
+    fn a_worktree_from_before_the_base_branch_was_recorded_uses_the_default_branch_of_the_remote() {
         let old = Worktree { base_branch: None, ..tree() };
-        let fake =
-            Fake::new(vec![ok(""), fails("no pull requests found"), ok("origin"), ok(""), ok("develop\n"), ok(URL)]);
+        let fake = Fake::new(vec![
+            ok(""),
+            fails("no pull requests found"),
+            ok("origin"),
+            ok(""),
+            ok("origin/develop\n"),
+            ok(URL),
+        ]);
         open(&fake, &old, &request(None)).unwrap();
-        assert!(fake.calls().last().unwrap().ends_with("--base develop"), "{:?}", fake.calls());
+        let calls = fake.calls();
+        assert_eq!(calls[4], "git symbolic-ref --short -q refs/remotes/origin/HEAD");
+        assert!(calls.last().unwrap().ends_with("--base develop"), "{calls:?}");
+        assert!(!calls.iter().any(|call| call.ends_with(" HEAD")), "the checkout's own branch is never the base");
 
-        let detached =
-            Fake::new(vec![ok(""), fails("no pull requests found"), ok("origin"), ok(""), fails(""), ok(URL)]);
-        open(&detached, &old, &request(None)).unwrap();
-        assert!(!detached.calls().last().unwrap().contains("--base"), "{:?}", detached.calls());
+        let asked_github = Fake::new(vec![
+            ok(""),
+            fails("no pull requests found"),
+            ok("origin"),
+            ok(""),
+            fails(""),
+            ok("trunk\n"),
+            ok(URL),
+        ]);
+        open(&asked_github, &old, &request(None)).unwrap();
+        assert_eq!(asked_github.calls()[5], "gh repo view --json defaultBranchRef --jq .defaultBranchRef.name");
+        assert!(asked_github.calls().last().unwrap().ends_with("--base trunk"));
+
+        let unknown = Fake::new(vec![
+            ok(""),
+            fails("no pull requests found"),
+            ok("origin"),
+            ok(""),
+            fails(""),
+            fails("no default"),
+            ok(URL),
+        ]);
+        open(&unknown, &old, &request(None)).unwrap();
+        assert!(!unknown.calls().last().unwrap().contains("--base"), "{:?}", unknown.calls());
     }
 
     #[test]
-    fn the_user_is_only_asked_to_commit_when_a_pull_request_is_about_to_be_created_with_changes_pending() {
-        let pending = Fake::new(vec![
-            ok(""),
-            fails("no pull requests found"),
-            ok(" M a.rs
-"),
-        ]);
-        assert_eq!(needs_commit(&pending, &tree()), Ok(true));
-        let clean = Fake::new(vec![ok(""), fails("no pull requests found"), ok("")]);
-        assert_eq!(needs_commit(&clean, &tree()), Ok(false));
+    fn the_recorded_base_branch_is_kept() {
+        let fake = Fake::new(vec![ok(""), fails("no pull requests found"), ok("origin"), ok(""), ok(URL)]);
+        let recorded = Worktree { base_branch: Some("release".into()), ..tree() };
+        open(&fake, &recorded, &request(None)).unwrap();
+        assert_eq!(fake.calls().len(), 5, "no extra command looks for another base");
+        assert!(fake.calls().last().unwrap().ends_with("--base release"));
+    }
+
+    #[test]
+    fn the_preview_asks_gh_once_and_lists_what_would_be_committed_before_anything_runs() {
+        let fake = Fake::new(vec![ok(""), fails("no pull requests found"), ok(STATUS)]);
+        let preview = preview(&fake, &tree()).unwrap();
+        assert_eq!(
+            preview,
+            Preview::Ready(vec![
+                PendingFile { path: "src/a.rs".into(), untracked: false, sensitive: false },
+                PendingFile { path: "notes.txt".into(), untracked: true, sensitive: false },
+                PendingFile { path: ".env".into(), untracked: true, sensitive: true },
+            ])
+        );
+        assert_eq!(
+            fake.calls(),
+            [
+                "gh auth status",
+                "gh pr view octo/fix-login --json number,url,state",
+                "git status --porcelain -z --untracked-files=all",
+            ]
+        );
         let json = format!(r#"{{"number":7,"url":"{URL}","state":"OPEN"}}"#);
         let linked = Fake::new(vec![ok(""), ok(&json)]);
-        assert_eq!(needs_commit(&linked, &tree()), Ok(false), "an existing pull request is only linked");
-        assert_eq!(needs_commit(&Fake::new(vec![missing()]), &tree()), Err(Problem::Missing));
+        assert_eq!(
+            super::preview(&linked, &tree()),
+            Ok(Preview::Existing(PullRequest { number: 7, url: URL.into(), alerted: None }))
+        );
+        assert_eq!(linked.calls().len(), 2);
+        assert_eq!(super::preview(&Fake::new(vec![missing()]), &tree()), Err(Problem::Missing));
+    }
+
+    #[test]
+    fn too_many_pending_files_are_refused_instead_of_listed() {
+        let status: String = (0..=MAX_PENDING_FILES).map(|n| format!("?? f{n}\0")).collect();
+        let fake = Fake::new(vec![ok(&status)]);
+        assert!(
+            matches!(pending_files(&fake, Path::new("/wt/1")), Err(Problem::Failed(text)) if text.contains("501 files"))
+        );
+    }
+
+    #[test]
+    fn untracked_renamed_and_secret_files_are_told_apart() {
+        let status = "R  new.rs\0old.rs\0 D gone.rs\0?? .env.local\0?? .env.example\0?? keys/server.pem\0?? id_rsa\0?? id_ed25519.pub\0?? app.key\0?? readme.md\0";
+        let files = parse_pending(status);
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "new.rs",
+                "old.rs",
+                "gone.rs",
+                ".env.local",
+                ".env.example",
+                "keys/server.pem",
+                "id_rsa",
+                "id_ed25519.pub",
+                "app.key",
+                "readme.md"
+            ]
+        );
+        let secret: Vec<bool> = files.iter().map(|file| file.sensitive).collect();
+        assert_eq!(secret, [false, false, false, true, false, true, true, true, true, false]);
+        let untracked: Vec<bool> = files.iter().map(|file| file.untracked).collect();
+        assert_eq!(untracked, [false, false, false, true, true, true, true, true, true, true]);
+        assert!(sensitive("config/.ENV") && sensitive("deploy/Server.PEM") && !sensitive("src/environment.rs"));
+        assert!(parse_pending("").is_empty());
+    }
+
+    #[test]
+    fn the_polled_pull_requests_rotate_so_every_one_is_checked() {
+        let items: Vec<(AgentId, ())> = (1..=25).map(|id| (id, ())).collect();
+        let ids = |batch: Vec<(AgentId, ())>| batch.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let first = ids(batch(items.clone(), 0, MAX_POLLED));
+        assert_eq!(first, (1..=20).collect::<Vec<_>>());
+        let second = ids(batch(items.clone(), *first.last().unwrap(), MAX_POLLED));
+        assert_eq!(second, [21, 22, 23, 24, 25, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        let third = ids(batch(items.clone(), *second.last().unwrap(), MAX_POLLED));
+        assert_eq!(third[0], 16);
+        let seen: std::collections::BTreeSet<AgentId> = [first, second, third].concat().into_iter().collect();
+        assert_eq!(seen.len(), 25, "no pull request waits forever");
+        assert_eq!(
+            ids(batch(vec![(9, ()), (3, ())], 9, MAX_POLLED)),
+            [3, 9],
+            "a few are all taken, in order from the cursor"
+        );
+        assert!(batch(Vec::<(AgentId, ())>::new(), 4, MAX_POLLED).is_empty());
     }
 
     #[test]

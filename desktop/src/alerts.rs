@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use orkai::config::Config;
 use orkai::model::{AgentId, AgentKind, AgentState};
 use orkai::mute::Channel;
-use orkai::notify::{self, Alert, Notifier};
+use orkai::notify::{self, Alert, Cause, Notifier};
 use orkai::pwa::push;
 use orkai::sound::{Chime, Player};
 use orkai::util::now_ms;
@@ -24,6 +24,8 @@ pub struct AlertView {
     pub name: String,
     pub kind: AgentKind,
     pub state: AgentState,
+    #[serde(default)]
+    pub cause: Cause,
     pub session: String,
     #[serde(default)]
     pub project: String,
@@ -38,6 +40,7 @@ impl From<AlertView> for Alert {
             name: view.name,
             kind: view.kind,
             state: view.state,
+            cause: view.cause,
             session: view.session,
             project: view.project,
             cwd: PathBuf::from(view.cwd),
@@ -67,6 +70,7 @@ pub fn summary(alerts: &[Alert], language: Language) -> Option<String> {
     }
     match alerts {
         [] => None,
+        [Alert { cause: Cause::Checks(pr), name, .. }] => Some(format!("{name}: checks falhando no PR #{pr}")),
         [alert] if alert.state == AgentState::Paused => Some(format!("{} está esperando você", alert.name)),
         [alert] => Some(format!("{} terminou", alert.name)),
         many => Some(format!("{} agentes precisam de você", many.len())),
@@ -139,6 +143,7 @@ mod tests {
             name: name.into(),
             kind: AgentKind::Claude,
             state,
+            cause: Cause::Agent,
             session: "default".into(),
             project: "dev/work".into(),
             cwd: "/work".into(),
@@ -157,6 +162,26 @@ mod tests {
         assert_eq!(alert.state, AgentState::Paused);
         assert_eq!(alert.message(), "fix-login is waiting for you");
         assert_eq!(alert.cwd, PathBuf::from("/w"));
+    }
+
+    #[test]
+    fn failing_checks_come_from_the_window_as_checks_and_read_that_way_in_both_languages() {
+        let view: AlertView = serde_json::from_str(
+            r#"{"id":4,"name":"fix-login","kind":"claude","state":"done","cause":{"checks":17},"session":"s","cwd":"/w","activity":"x"}"#,
+        )
+        .unwrap();
+        let alert = Alert::from(view);
+        assert_eq!(alert.cause, Cause::Checks(17));
+        let english = plan(&Config::default(), std::slice::from_ref(&alert), Language::English);
+        assert_eq!(english.notification.as_deref(), Some("fix-login: checks failing on PR #17"));
+        assert_eq!(english.chime, Some(Chime::Done), "not the waiting chime");
+        let portuguese = plan(&Config::default(), &[alert], Language::Portuguese);
+        assert_eq!(portuguese.notification.as_deref(), Some("fix-login: checks falhando no PR #17"));
+        let old: AlertView = serde_json::from_str(
+            r#"{"id":4,"name":"a","kind":"claude","state":"paused","session":"s","cwd":"/w","activity":"x"}"#,
+        )
+        .unwrap();
+        assert_eq!(Alert::from(old).cause, Cause::Agent, "a window without the field still works");
     }
 
     #[test]

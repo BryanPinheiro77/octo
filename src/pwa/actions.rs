@@ -9,7 +9,7 @@ use crate::client;
 use crate::handoff::{self, Handoff};
 use crate::launch;
 use crate::launch::LaunchMode;
-use crate::model::{AgentId, AgentKind, AgentRecord, AgentState, ModelChoice, NewAgent, validate_agent_name};
+use crate::model::{AgentId, AgentKind, AgentRecord, AgentState, ModelChoice, NewAgent, Worktree, validate_agent_name};
 use crate::models;
 use crate::orchestrator::{relay, runner};
 use crate::paths::{expand_tilde, user_home};
@@ -38,6 +38,7 @@ pub const MAX_PEEK_AGENTS: usize = 24;
 pub const MAX_PEEK_ROWS: u16 = 40;
 pub const MAX_ATTACHMENTS: usize = 20;
 const ATTACHMENTS_HEADING: &str = "Attached files:";
+const MAX_ALERTED_CHARS: usize = 1_000;
 const DISCARD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const DISCARD_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
@@ -85,7 +86,14 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
             let (hub, reply) = (Arc::clone(hub), reply.clone());
             spawn("orkai-pwa-continue", move || continue_agent(&hub, agent, kind, &reply));
         }
-        PhoneMsg::OpenPr { agent, commit } => open_pr(hub, agent, commit, reply),
+        PhoneMsg::OpenPr { agent, commit, title, body, files } => {
+            open_pr(hub, agent, PrAnswer { commit, title, body, files }, reply);
+        }
+        PhoneMsg::PrAlerted { agent, signature } => {
+            if save_alerted(hub.store(), agent, &signature).is_ok() {
+                hub.nudge();
+            }
+        }
         PhoneMsg::CrossReview { agent, reviewer } => cross_review(hub, agent, &reviewer, reply),
         PhoneMsg::Tests { agent } => tests(hub, agent, reply),
         PhoneMsg::Skills { kind, cwd } => list_skills(kind, &cwd, reply),
@@ -448,7 +456,14 @@ pub(crate) fn continue_agent(hub: &Arc<Hub>, agent: AgentId, kind: Option<AgentK
     hub.nudge();
 }
 
-fn open_pr(hub: &Arc<Hub>, agent: AgentId, commit: Option<String>, reply: &Sender<Event>) {
+struct PrAnswer {
+    commit: Option<String>,
+    title: Option<String>,
+    body: Option<String>,
+    files: Option<Vec<String>>,
+}
+
+fn open_pr(hub: &Arc<Hub>, agent: AgentId, answer: PrAnswer, reply: &Sender<Event>) {
     let Some(record) = hub.record(agent) else { return };
     let Some(worktree) = record.worktree.clone() else {
         return notice(reply, Tone::Warn, "this agent does not run in its own worktree");
@@ -463,40 +478,82 @@ fn open_pr(hub: &Arc<Hub>, agent: AgentId, commit: Option<String>, reply: &Sende
             format!("wait for {} to finish (or stop it) before opening a pull request", record.name),
         );
     }
-    notice(reply, Tone::Info, format!("opening a pull request for {}…", worktree.branch));
+    let reviewing = answer.title.is_none() && answer.commit.is_none();
+    if !reviewing {
+        notice(reply, Tone::Info, format!("opening a pull request for {}…", worktree.branch));
+    }
     let (hub, reply) = (Arc::clone(hub), reply.clone());
     spawn("orkai-pwa-pr", move || {
         let runner = hub.runner();
         let title = pullrequest::title(&record);
-        if commit.is_none() {
-            match pullrequest::needs_commit(runner.as_ref(), &worktree) {
-                Ok(true) => {
-                    let _ = reply.send(Event::Reply(BridgeMsg::PrCommit { agent, message: title }));
-                    return;
+        let proposed = || pullrequest::body(&record.task, &worktree::files(&worktree).unwrap_or_default());
+        if reviewing {
+            return match pullrequest::preview(runner.as_ref(), &worktree) {
+                Ok(pullrequest::Preview::Existing(pr)) => {
+                    linked(&hub, &reply, agent, &worktree, pullrequest::Opened { pr, created: false });
                 }
-                Ok(false) => {}
-                Err(problem) => return pr_problem(&reply, &problem),
-            }
+                Ok(pullrequest::Preview::Ready(files)) => {
+                    let _ = reply.send(Event::Reply(BridgeMsg::PrPreview {
+                        agent,
+                        message: title.clone(),
+                        title,
+                        body: proposed(),
+                        files,
+                    }));
+                }
+                Err(problem) => pr_problem(&reply, &problem),
+            };
         }
-        let body = pullrequest::body(&record.task, &worktree::files(&worktree).unwrap_or_default());
-        let request = Request { title: &title, body: &body, commit: commit.as_deref() };
+        let reviewed = answer.title.is_some();
+        let title =
+            answer.title.as_deref().map_or(title, |edited| clipped(edited, pullrequest::MAX_EDITED_TITLE_CHARS));
+        if title.is_empty() {
+            return notice(&reply, Tone::Warn, "the pull request needs a title");
+        }
+        let body =
+            answer.body.as_deref().map_or_else(proposed, |edited| clipped(edited, pullrequest::MAX_EDITED_BODY_CHARS));
+        let request = Request {
+            title: &title,
+            body: &body,
+            commit: answer.commit.as_deref(),
+            files: answer.files.as_deref(),
+            reviewed,
+        };
         match pullrequest::open(runner.as_ref(), &worktree, &request) {
-            Ok(opened) => {
-                let number = opened.pr.number;
-                if let Err(err) = save_pr(hub.store(), agent, opened.pr) {
-                    return notice(&reply, Tone::Error, format!("the pull request #{number} was not recorded: {err}"));
-                }
-                let text = if opened.created {
-                    format!("pull request #{number} opened for {}", worktree.branch)
-                } else {
-                    format!("{} already has pull request #{number}", worktree.branch)
-                };
-                notice(&reply, Tone::Success, text);
-                hub.check_pull_requests_now();
-            }
+            Ok(opened) => linked(&hub, &reply, agent, &worktree, opened),
             Err(problem) => pr_problem(&reply, &problem),
         }
     });
+}
+
+fn clipped(text: &str, limit: usize) -> String {
+    text.trim().chars().take(limit).collect()
+}
+
+fn linked(hub: &Arc<Hub>, reply: &Sender<Event>, agent: AgentId, worktree: &Worktree, opened: pullrequest::Opened) {
+    let number = opened.pr.number;
+    if let Err(err) = save_pr(hub.store(), agent, opened.pr) {
+        return notice(reply, Tone::Error, format!("the pull request #{number} was not recorded: {err}"));
+    }
+    let text = if opened.created {
+        format!("pull request #{number} opened for {}", worktree.branch)
+    } else {
+        format!("{} already has pull request #{number}", worktree.branch)
+    };
+    notice(reply, Tone::Success, text);
+    hub.check_pull_requests_now();
+}
+
+pub(crate) fn save_alerted(store: &Store, agent: AgentId, signature: &str) -> std::io::Result<()> {
+    let mut record = store.load_agent(agent)?;
+    let Some(pr) = record.pr.as_mut() else { return Ok(()) };
+    let signature: String = signature.chars().take(MAX_ALERTED_CHARS).collect();
+    let alerted = (!signature.is_empty()).then_some(signature);
+    if pr.alerted == alerted {
+        return Ok(());
+    }
+    pr.alerted = alerted;
+    store.save_agent(&record)
 }
 
 fn pr_problem(reply: &Sender<Event>, problem: &Problem) {
@@ -822,7 +879,6 @@ fn pick(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {
         for loser in losers {
             discard(hub, loser, reply);
         }
-        let _ = reply.send(Event::Reply(BridgeMsg::PrOffer { agent }));
     });
 }
 

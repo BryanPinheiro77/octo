@@ -5,6 +5,8 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 use crate::config::Config;
 use crate::launch;
 use crate::model::{AgentId, AgentKind, AgentState};
@@ -15,12 +17,21 @@ const WAIT_STEP: Duration = Duration::from_millis(50);
 const BELL: u8 = 0x07;
 const NOTIFICATION_TITLE: &str = "orkai";
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Cause {
+    #[default]
+    Agent,
+    Checks(u64),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Alert {
     pub id: AgentId,
     pub name: String,
     pub kind: AgentKind,
     pub state: AgentState,
+    pub cause: Cause,
     pub session: String,
     pub project: String,
     pub cwd: PathBuf,
@@ -29,9 +40,10 @@ pub struct Alert {
 
 impl Alert {
     pub fn message(&self) -> String {
-        match self.state {
-            AgentState::Paused => format!("{} is waiting for you", self.name),
-            _ => format!("{} finished", self.name),
+        match (self.cause, self.state) {
+            (Cause::Checks(pr), _) => format!("{}: checks failing on PR #{pr}", self.name),
+            (Cause::Agent, AgentState::Paused) => format!("{} is waiting for you", self.name),
+            (Cause::Agent, _) => format!("{} finished", self.name),
         }
     }
 
@@ -125,6 +137,7 @@ mod tests {
             name: name.into(),
             kind: AgentKind::Claude,
             state,
+            cause: Cause::Agent,
             session: "default".into(),
             project: "dev/app".into(),
             cwd: PathBuf::from("/work/app"),
@@ -136,6 +149,17 @@ mod tests {
     fn messages_say_what_the_agent_needs() {
         assert_eq!(alert("fix-login", AgentState::Paused).message(), "fix-login is waiting for you");
         assert_eq!(alert("fix-login", AgentState::Done).message(), "fix-login finished");
+    }
+
+    #[test]
+    fn failing_checks_are_not_reported_as_an_agent_waiting() {
+        let checks = Alert { cause: Cause::Checks(17), ..alert("fix-login", AgentState::Done) };
+        assert_eq!(checks.message(), "fix-login: checks failing on PR #17");
+        assert_eq!(summary(std::slice::from_ref(&checks)).as_deref(), Some("fix-login: checks failing on PR #17"));
+        assert!(checks.env().contains(&("ORKAI_MESSAGE", "fix-login: checks failing on PR #17".to_string())));
+        assert_eq!(serde_json::to_string(&Cause::Checks(17)).unwrap(), r#"{"checks":17}"#);
+        assert_eq!(serde_json::from_str::<Cause>(r#""agent""#).unwrap(), Cause::Agent);
+        assert_eq!(Cause::default(), Cause::Agent);
     }
 
     #[test]

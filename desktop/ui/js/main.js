@@ -5,7 +5,7 @@ import { DESKTOP_CHANNEL, alertFires, quietHere, rulesOf } from './mute.js';
 import { renderBoard, renderHead, spinBoard, stopOrRemove, tickBoard } from './board.js';
 import { mark, usesKai } from './brand.js';
 import { checksAlert, checksNotice, detectChecksAlerts } from './pr.js';
-import { askPrCommit, askToFix, offerPr } from './prmenu.js';
+import { askPrPreview, askToFix } from './prmenu.js';
 import { initQueue } from './queue.js';
 import { initComposer, renderComposer, renderPalette, setCommandRunner, toggleWorktree } from './composer.js';
 import { renameSession, runCommand } from './commands.js';
@@ -62,7 +62,7 @@ let terminal = null;
 let watchedState = null;
 let pageAfterReload = null;
 let agentAfterReload = null;
-const alerting = { previous: new Map(), last: new Map(), checks: new Map(), title: null };
+const alerting = { previous: new Map(), last: new Map(), checks: new Map(), remembered: new Map(), title: null };
 
 function sessionNames() {
   return state.overview ? state.overview.sessions.map((session) => session.name) : [];
@@ -289,8 +289,10 @@ function markSeenWhileWatching() {
 function raiseAlerts(agents) {
   const { alerts: finished, states } = detectAlerts(alerting.previous, agents, watching() && document.hasFocus() ? state.active : null, Date.now(), alerting.last);
   alerting.previous = states;
-  const failing = detectChecksAlerts(alerting.checks, agents);
+  const failing = detectChecksAlerts(alerting.checks, agents, alerting.remembered);
   alerting.checks = failing.signatures;
+  alerting.remembered = failing.remembered;
+  for (const item of failing.remember) send({ type: 'prAlerted', agent: item.agent, signature: item.signature });
   const alerts = [...finished, ...failing.alerts.map(checksAlert)];
   if (alerts.length) {
     const rules = rulesOf(state.overview);
@@ -433,11 +435,8 @@ function onMessage(message) {
     case 'trustAsk':
       confirmTrust(message);
       break;
-    case 'prCommit':
-      askPrCommit(message);
-      break;
-    case 'prOffer':
-      offerPr(message);
+    case 'prPreview':
+      askPrPreview(message);
       break;
     case 'tests':
       showTests(message);

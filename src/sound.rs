@@ -219,6 +219,7 @@ fn play(_chime: Chime, _dir: &Path, _volume: u8) -> bool {
 mod tests {
     use super::*;
     use crate::model::AgentKind;
+    use crate::notify::Cause;
     use std::collections::HashMap;
 
     fn alert(state: AgentState) -> Alert {
@@ -227,6 +228,7 @@ mod tests {
             name: "fix-login".into(),
             kind: AgentKind::Claude,
             state,
+            cause: Cause::Agent,
             session: "default".into(),
             project: "dev/work".into(),
             cwd: PathBuf::from("/work"),
@@ -245,6 +247,12 @@ mod tests {
         assert_eq!(Chime::for_alerts(&[alert(AgentState::Done)]), Some(Chime::Done));
         assert_eq!(Chime::for_alerts(&[alert(AgentState::Paused)]), Some(Chime::Waiting));
         assert_eq!(Chime::for_alerts(&[alert(AgentState::Done), alert(AgentState::Paused)]), Some(Chime::Waiting));
+    }
+
+    #[test]
+    fn failing_checks_chime_as_done_not_as_waiting() {
+        let checks = Alert { cause: Cause::Checks(3), ..alert(AgentState::Done) };
+        assert_eq!(Chime::for_alerts(&[checks]), Some(Chime::Done));
     }
 
     #[test]

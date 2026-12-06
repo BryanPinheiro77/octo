@@ -180,6 +180,7 @@ impl Tracked {
             state: known.map_or(PrState::Open, |status| status.state),
             checks: known.and_then(|status| status.checks),
             failing: known.map(|status| status.failing.clone()).unwrap_or_default(),
+            alerted: pr.alerted.clone(),
         })
     }
 
@@ -293,6 +294,7 @@ struct Inner {
     scan_busy: bool,
     checks_at: Option<Instant>,
     checks_busy: bool,
+    checks_after: AgentId,
     relaunching: HashSet<AgentId>,
     continuing: HashSet<AgentId>,
     drained: BTreeMap<AgentId, u64>,
@@ -1182,15 +1184,18 @@ impl Hub {
                 return;
             }
             inner.checks_at = Some(Instant::now());
-            let targets: Vec<(AgentId, PathBuf, u64)> = inner
+            let open: Vec<(AgentId, (PathBuf, u64))> = inner
                 .agents
                 .values()
-                .filter_map(|tracked| Some((tracked.record.id, tracked.pr_dir(), tracked.pr_polled()?)))
-                .take(pullrequest::MAX_POLLED)
+                .filter_map(|tracked| Some((tracked.record.id, (tracked.pr_dir(), tracked.pr_polled()?))))
                 .collect();
-            if targets.is_empty() {
-                return;
-            }
+            let targets: Vec<(AgentId, PathBuf, u64)> =
+                pullrequest::batch(open, inner.checks_after, pullrequest::MAX_POLLED)
+                    .into_iter()
+                    .map(|(id, (dir, number))| (id, dir, number))
+                    .collect();
+            let Some((last, _, _)) = targets.last() else { return };
+            inner.checks_after = *last;
             inner.checks_busy = true;
             targets
         };
@@ -4156,6 +4161,10 @@ mod tests {
         fn calls(&self) -> usize {
             self.calls.lock().unwrap().len()
         }
+
+        fn seen(&self) -> std::collections::HashSet<String> {
+            self.calls.lock().unwrap().iter().cloned().collect()
+        }
     }
 
     impl Runner for Gh {
@@ -4195,6 +4204,7 @@ mod tests {
             record.pr = Some(crate::model::PullRequest {
                 number: *number,
                 url: format!("https://github.com/acme/app/pull/{number}"),
+                alerted: None,
             });
             store.save_agent(record).unwrap();
         }
@@ -4287,20 +4297,11 @@ mod tests {
             self.calls.lock().unwrap().push(format!("{tool:?} {line}"));
             let (success, stdout, stderr) = match line.as_str() {
                 l if l.starts_with("pr view") => (false, "", "no pull requests found for branch"),
-                "status --porcelain" if self.dirty => (
-                    true, " M a.rs
-", "",
-                ),
-                "remote" => (
-                    true, "origin
-", "",
-                ),
-                l if l.starts_with("pr create") => (
-                    true,
-                    "https://github.com/acme/app/pull/17
-",
-                    "",
-                ),
+                "status --porcelain -z --untracked-files=all" if self.dirty => {
+                    (true, " M a.rs\0?? notes.txt\0?? .env\0", "")
+                }
+                "remote" => (true, "origin\n", ""),
+                l if l.starts_with("pr create") => (true, "https://github.com/acme/app/pull/17\n", ""),
                 _ => (true, "", ""),
             };
             Ok(pullrequest::Output { success, stdout: stdout.into(), stderr: stderr.into() })
@@ -4315,13 +4316,10 @@ mod tests {
         out
     }
 
-    #[test]
-    fn opening_a_pull_request_asks_before_committing_pending_changes_then_stores_the_pull_request_on_the_agent() {
-        let dir = std::env::temp_dir().join(format!("orkai-hub-open-pr-{}-{}", std::process::id(), now_ms()));
+    fn pr_hub(name: &str, dirty: bool) -> (Arc<Hub>, Arc<Scripted>, Store, AgentId, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-{name}-{}-{}", std::process::id(), now_ms()));
         let (store, mut record) = record_of(&dir, 1, 1);
-        record.task = "Fix the login redirect
-and its tests"
-            .into();
+        record.task = "Fix the login redirect\nand its tests".into();
         record.worktree = Some(Worktree {
             repo: dir.clone(),
             path: dir.clone(),
@@ -4332,26 +4330,55 @@ and its tests"
         });
         store.save_agent(&record).unwrap();
         let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
-        let gh = Arc::new(Scripted { dirty: true, calls: Mutex::new(Vec::new()) });
+        let gh = Arc::new(Scripted { dirty, calls: Mutex::new(Vec::new()) });
         let runner: Arc<dyn Runner> = gh.clone();
         let hub = Hub::with_runner(launcher, "host".into(), runner);
         hub.rescan();
-        let id = record.id;
+        (hub, gh, store, record.id, dir)
+    }
+
+    fn open_request(agent: AgentId, commit: Option<&str>, files: Option<Vec<String>>) -> PhoneMsg {
+        PhoneMsg::OpenPr {
+            agent,
+            commit: commit.map(str::to_string),
+            title: Some("Fix login".into()),
+            body: Some("my body".into()),
+            files,
+        }
+    }
+
+    #[test]
+    fn opening_a_pull_request_shows_what_would_be_published_first_and_pushes_nothing_until_the_answer() {
+        let (hub, gh, store, id, dir) = pr_hub("open-pr", true);
         let (tx, heard) = std::sync::mpsc::channel();
 
-        crate::pwa::actions::handle(&hub, PhoneMsg::OpenPr { agent: id, commit: None }, &tx);
+        crate::pwa::actions::handle(
+            &hub,
+            PhoneMsg::OpenPr { agent: id, commit: None, title: None, body: None, files: None },
+            &tx,
+        );
         let said = replies(&heard);
+        let preview = said.iter().find_map(|message| match message {
+            BridgeMsg::PrPreview { message, title, body, files, .. } => Some((message, title, body, files)),
+            _ => None,
+        });
+        let (message, title, body, files) = preview.unwrap_or_else(|| panic!("no preview: {said:?}"));
+        assert_eq!((message.as_str(), title.as_str()), ("Fix the login redirect", "Fix the login redirect"));
+        assert!(body.contains("and its tests"), "the proposed body is editable text: {body}");
+        let listed: Vec<(&str, bool, bool)> =
+            files.iter().map(|file| (file.path.as_str(), file.untracked, file.sensitive)).collect();
+        assert_eq!(listed, [("a.rs", false, false), ("notes.txt", true, false), (".env", true, true)]);
+        let calls = gh.calls.lock().unwrap().clone();
         assert!(
-            said.contains(&BridgeMsg::PrCommit { agent: id, message: "Fix the login redirect".into() }),
-            "the default message is the task title: {said:?}"
+            !calls.iter().any(|call| call.contains("push") || call.contains("commit") || call.contains(" add ")),
+            "{calls:?}"
         );
-        assert!(
-            !gh.calls.lock().unwrap().iter().any(|call| call.contains("push")),
-            "nothing is pushed before the answer"
-        );
+        assert_eq!(calls.iter().filter(|call| call.contains("auth status")).count(), 1);
+        assert_eq!(calls.iter().filter(|call| call.contains("pr view")).count(), 1);
         assert_eq!(store.load_agent(id).unwrap().pr, None);
 
-        crate::pwa::actions::handle(&hub, PhoneMsg::OpenPr { agent: id, commit: Some("Fix login".into()) }, &tx);
+        let chosen = vec!["a.rs".to_string(), "notes.txt".to_string()];
+        crate::pwa::actions::handle(&hub, open_request(id, Some("Fix login commit"), Some(chosen)), &tx);
         let said = replies(&heard);
         assert!(
             said.iter()
@@ -4360,13 +4387,120 @@ and its tests"
         );
         let calls = gh.calls.lock().unwrap().clone();
         let at = |needle: &str| calls.iter().position(|call| call.contains(needle)).unwrap_or(usize::MAX);
-        assert!(at("commit -m Fix login") < at("push -u origin octo/fix-login"), "{calls:?}");
+        assert!(at("commit -m Fix login commit") < at("push -u origin octo/fix-login"), "{calls:?}");
         assert!(at("push") < at("pr create"), "{calls:?}");
+        assert!(calls.iter().any(|call| call.contains("add -A -- a.rs notes.txt")), "{calls:?}");
+        assert!(!calls.iter().any(|call| call.contains(".env")), "the unchecked secret is never staged: {calls:?}");
         assert!(
-            calls.iter().any(|call| call.contains("--title Fix the login redirect") && call.contains("--base main"))
+            calls.iter().any(|call| call.contains("--title Fix login --body my body") && call.contains("--base main"))
         );
+        assert_eq!(calls.iter().filter(|call| call.contains("auth status")).count(), 1, "gh is asked once per open");
+        assert_eq!(calls.iter().filter(|call| call.contains("pr view")).count(), 1, "and so is the pull request");
         let saved = store.load_agent(id).unwrap().pr.unwrap();
         assert_eq!((saved.number, saved.url.as_str()), (17, "https://github.com/acme/app/pull/17"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edited_title_that_is_empty_is_refused_and_a_long_body_is_clipped_before_gh_sees_it() {
+        let (hub, gh, _store, id, dir) = pr_hub("edited-pr", false);
+        let (tx, heard) = std::sync::mpsc::channel();
+        let blank = PhoneMsg::OpenPr { agent: id, commit: None, title: Some("  ".into()), body: None, files: None };
+        crate::pwa::actions::handle(&hub, blank, &tx);
+        assert!(matches!(
+            replies(&heard).last(),
+            Some(BridgeMsg::Notice { tone: crate::pwa::protocol::Tone::Warn, .. })
+        ));
+        assert!(gh.calls.lock().unwrap().iter().all(|call| !call.contains("push")));
+        let long = "x".repeat(pullrequest::MAX_EDITED_BODY_CHARS + 500);
+        let big = PhoneMsg::OpenPr { agent: id, commit: None, title: Some("T".into()), body: Some(long), files: None };
+        crate::pwa::actions::handle(&hub, big, &tx);
+        replies(&heard);
+        let calls = gh.calls.lock().unwrap().clone();
+        let create = calls.iter().find(|call| call.contains("pr create")).unwrap();
+        assert!(create.len() < pullrequest::MAX_EDITED_BODY_CHARS + 300, "the body was clipped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_branch_that_already_has_a_pull_request_is_linked_at_the_preview_without_asking_anything() {
+        let (hub, gh, store, id, dir) = pr_hub("linked-pr", true);
+        struct Existing(Arc<Scripted>);
+        impl Runner for Existing {
+            fn run(
+                &self,
+                tool: pullrequest::Tool,
+                dir: &std::path::Path,
+                args: &[&str],
+                timeout: Duration,
+            ) -> io::Result<pullrequest::Output> {
+                if args.first() == Some(&"pr") && args.get(1) == Some(&"view") {
+                    return Ok(pullrequest::Output {
+                        success: true,
+                        stdout: r#"{"number":5,"url":"https://github.com/acme/app/pull/5","state":"OPEN"}"#.into(),
+                        stderr: String::new(),
+                    });
+                }
+                self.0.run(tool, dir, args, timeout)
+            }
+        }
+        let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let runner: Arc<dyn Runner> = Arc::new(Existing(gh));
+        let hub2 = Hub::with_runner(launcher, "host".into(), runner);
+        hub2.rescan();
+        drop(hub);
+        let (tx, heard) = std::sync::mpsc::channel();
+        crate::pwa::actions::handle(
+            &hub2,
+            PhoneMsg::OpenPr { agent: id, commit: None, title: None, body: None, files: None },
+            &tx,
+        );
+        let said = replies(&heard);
+        assert!(
+            said.iter()
+                .any(|message| matches!(message, BridgeMsg::Notice { tone: crate::pwa::protocol::Tone::Success, .. })),
+            "{said:?}"
+        );
+        assert!(!said.iter().any(|message| matches!(message, BridgeMsg::PrPreview { .. })));
+        assert_eq!(store.load_agent(id).unwrap().pr.unwrap().number, 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_failing_state_already_alerted_is_remembered_on_the_agent_and_cleared_when_it_passes() {
+        let gh = Gh::saying(FAILING);
+        let (hub, dir) = hub_with_pr("alerted", &gh, &[42]);
+        let id = hub.agent_views()[0].id;
+        let (tx, _heard) = std::sync::mpsc::channel();
+        crate::pwa::actions::handle(&hub, PhoneMsg::PrAlerted { agent: id, signature: "build".into() }, &tx);
+        assert_eq!(hub.store().load_agent(id).unwrap().pr.unwrap().alerted.as_deref(), Some("build"));
+        hub.rescan();
+        assert_eq!(
+            hub.agent_views()[0].pr.as_ref().unwrap().alerted.as_deref(),
+            Some("build"),
+            "a restarted app sees it"
+        );
+        crate::pwa::actions::handle(&hub, PhoneMsg::PrAlerted { agent: id, signature: String::new() }, &tx);
+        assert_eq!(hub.store().load_agent(id).unwrap().pr.unwrap().alerted, None);
+        let long = "n".repeat(5_000);
+        crate::pwa::actions::handle(&hub, PhoneMsg::PrAlerted { agent: id, signature: long }, &tx);
+        assert!(hub.store().load_agent(id).unwrap().pr.unwrap().alerted.unwrap().len() <= 1_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_open_pull_request_gets_its_turn_when_there_are_more_than_one_poll_can_take() {
+        let gh = Gh::saying(FAILING);
+        let total = pullrequest::MAX_POLLED as u64 + 5;
+        let numbers: Vec<u64> = (1..=total).collect();
+        let (hub, dir) = hub_with_pr("rotate", &gh, &numbers);
+        polled(&hub);
+        let first: std::collections::HashSet<String> = gh.seen();
+        hub.check_pull_requests_now();
+        polled(&hub);
+        let both = gh.seen();
+        assert_eq!(first.len(), pullrequest::MAX_POLLED);
+        assert_eq!(both.len(), total as usize, "the second poll reached the ones the first left out");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4380,7 +4514,11 @@ and its tests"
         let hub = Hub::with_runner(launcher, "host".into(), runner);
         hub.rescan();
         let (tx, heard) = std::sync::mpsc::channel();
-        crate::pwa::actions::handle(&hub, PhoneMsg::OpenPr { agent: record.id, commit: None }, &tx);
+        crate::pwa::actions::handle(
+            &hub,
+            PhoneMsg::OpenPr { agent: record.id, commit: None, title: None, body: None, files: None },
+            &tx,
+        );
         assert!(matches!(
             replies(&heard).as_slice(),
             [BridgeMsg::Notice { tone: crate::pwa::protocol::Tone::Warn, .. }]

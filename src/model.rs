@@ -137,6 +137,8 @@ pub struct Worktree {
 pub struct PullRequest {
     pub number: u64,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerted: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
