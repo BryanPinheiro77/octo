@@ -1247,8 +1247,7 @@ fn picking_a_racer_sends_the_others_to_the_trash_and_keeps_their_worktrees_until
             .all(|id| agent(o, *id).is_some_and(|a| a.state == AgentState::Idle && a.race == Some(7)))
     });
 
-    phone.send(&PhoneMsg::Pick { agent: winner.id });
-    let item = trashed_item(&mut phone, "loser");
+    let item = pick_when_settled(&mut phone, winner.id, "loser");
     let after = phone.overview_where(|o| agent(o, loser.id).is_none() && o.trash == 1);
     assert!(agent(&after, winner.id).is_some(), "the winner stays");
     assert!(lose_tree.path.join("lost.txt").exists(), "the discarded work waits in its worktree");
@@ -1260,6 +1259,23 @@ fn picking_a_racer_sends_the_others_to_the_trash_and_keeps_their_worktrees_until
         !lose_tree.path.exists() && git_output(&repo, &["branch", "--list", &lose_tree.branch]).is_empty()
     });
     assert!(win_tree.path.exists(), "the winner worktree is not touched");
+}
+
+fn pick_when_settled(phone: &mut Phone, winner: AgentId, loser: &str) -> u64 {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        phone.send(&PhoneMsg::Pick { agent: winner });
+        let picked = phone.until(|message| match message {
+            BridgeMsg::Trashed { item, name, .. } if name == loser => Some(Some(item)),
+            BridgeMsg::Notice { tone: Tone::Warn, text } if text.starts_with("wait for") => Some(None),
+            _ => None,
+        });
+        if let Some(item) = picked {
+            return item;
+        }
+        assert!(Instant::now() < deadline, "the winner never settled after its first prompt");
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 fn git(dir: &Path, args: &[&str]) {
