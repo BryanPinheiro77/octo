@@ -182,6 +182,7 @@ function askToEdit(routine) {
 }
 
 export function onRoutine(routine) {
+  if (!routine || routine.id === undefined) return;
   details.set(routine.id, routine);
   if (editWanted !== routine.id) return;
   editWanted = null;

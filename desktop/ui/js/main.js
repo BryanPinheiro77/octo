@@ -8,12 +8,12 @@ import { DESKTOP_CHANNEL, alertFires, quietHere, rulesOf } from './mute.js';
 import { renderBoard, renderHead, spinBoard, stopOrRemove, tickBoard } from './board.js';
 import { mark, usesKai } from './brand.js';
 import { checksAlert, checksNotice, detectChecksAlerts } from './pr.js';
-import { detectRoutineAlerts, failedRoutineAlert, failedRoutineNotice, freshRoutineFailures, routineAlert, routineNotice } from './routines.js';
+import { detectRoutineAlerts, failedRoutineAlert, failedRoutineNotice, freshRoutineFailures, readRoutineSeen, ROUTINE_SEEN_KEY, routineAlert, routineNotice } from './routines.js';
 import { askPrPreview, askToFix } from './prmenu.js';
 import { initQueue } from './queue.js';
 import { initComposer, renderComposer, renderPalette, setCommandRunner, toggleWorktree } from './composer.js';
 import { renameSession, runCommand } from './commands.js';
-import { activeDevice, agentToReopen, switchDevice } from './device.js';
+import { activeDevice, agentToReopen, scopedKey, switchDevice } from './device.js';
 import { currentDevice, linkStopped, renderLinkProblem, watchDevices } from './devices.js';
 import { confirm, showCompare, showDiff, showTests } from './dialogs.js';
 import { focusFilterBar, initFilterBar, renderFilterBar } from './filterbar.js';
@@ -67,7 +67,7 @@ let terminal = null;
 let watchedState = null;
 let pageAfterReload = null;
 let agentAfterReload = null;
-const alerting = { previous: new Map(), last: new Map(), checks: new Map(), remembered: new Map(), routines: new Map(), routineSeen: null, title: null };
+const alerting = { previous: new Map(), last: new Map(), checks: new Map(), remembered: new Map(), routines: new Map(), routineSeen: readRoutineSeen(window.sessionStorage, scopedKey(ROUTINE_SEEN_KEY, REMOTE)), title: null };
 
 function sessionNames() {
   return state.overview ? state.overview.sessions.map((session) => session.name) : [];
@@ -300,7 +300,12 @@ function raiseAlerts(agents) {
   for (const item of failing.remember) send({ type: 'prAlerted', agent: item.agent, signature: item.signature });
   const ended = detectRoutineAlerts(alerting.routines, agents);
   alerting.routines = ended.results;
-  const raised = freshRoutineFailures(alerting.routineSeen, state.overview, Boolean(REMOTE));
+  const raised = freshRoutineFailures(alerting.routineSeen, state.overview);
+  if (raised.seen !== alerting.routineSeen && raised.seen !== null) {
+    try {
+      window.sessionStorage.setItem(scopedKey(ROUTINE_SEEN_KEY, REMOTE), String(raised.seen));
+    } catch {}
+  }
   alerting.routineSeen = raised.seen;
   const alerts = [...finished, ...failing.alerts.map(checksAlert), ...ended.alerts.map(routineAlert), ...raised.fresh.map((item) => failedRoutineAlert(item, hubText))];
   const scope = currentScope();

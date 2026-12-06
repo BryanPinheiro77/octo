@@ -59,18 +59,27 @@ pub fn load(repo: &Path) -> io::Result<Option<Loaded>> {
     Ok(Some(Loaded { path, config, digest: sha256_hex(&data) }))
 }
 
+fn trust_key(path: &Path) -> String {
+    let real = fs::canonicalize(path).map(crate::cli::strip_verbatim).unwrap_or_else(|_| path.to_path_buf());
+    normalize_for_compare(&real)
+}
+
 pub fn is_trusted(home: &Home, loaded: &Loaded) -> bool {
-    let key = normalize_for_compare(&loaded.path);
-    fsutil::read_json_opt::<Trusted>(&home.trusted_file())
-        .ok()
-        .flatten()
-        .is_some_and(|trusted| trusted.projects.get(&key) == Some(&loaded.digest))
+    let key = trust_key(&loaded.path);
+    let Some(trusted) = fsutil::read_json_opt::<Trusted>(&home.trusted_file()).ok().flatten() else {
+        return false;
+    };
+    trusted.projects.get(&key) == Some(&loaded.digest)
+        || trusted
+            .projects
+            .iter()
+            .any(|(stored, digest)| *digest == loaded.digest && trust_key(Path::new(stored)) == key)
 }
 
 pub fn trust(home: &Home, loaded: &Loaded) -> io::Result<()> {
     let file = home.trusted_file();
     let mut trusted: Trusted = fsutil::read_json_opt(&file)?.unwrap_or_default();
-    trusted.projects.insert(normalize_for_compare(&loaded.path), loaded.digest.clone());
+    trusted.projects.insert(trust_key(&loaded.path), loaded.digest.clone());
     fsutil::write_json_atomic(&file, &trusted)
 }
 
@@ -176,6 +185,30 @@ mod tests {
         fs::create_dir_all(&other).unwrap();
         fs::write(other.join(FILE), r#"{"test":"cargo test"}"#).unwrap();
         assert!(!is_trusted(&home, &load(&other).unwrap().unwrap()), "trust belongs to one repository");
+    }
+
+    #[test]
+    fn trust_follows_the_real_folder_through_links_and_old_keys() {
+        let dir = temp();
+        let home = Home::at(dir.0.join("home"));
+        home.ensure().unwrap();
+        let repo = dir.0.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join(FILE), r#"{"test":"cargo test"}"#).unwrap();
+        let direct = load(&repo).unwrap().unwrap();
+        let roundabout = load(&repo.join("..").join("repo")).unwrap().unwrap();
+        trust(&home, &direct).unwrap();
+        assert!(is_trusted(&home, &roundabout), "a path with dots is the same repository");
+        #[cfg(unix)]
+        {
+            let link = dir.0.join("link");
+            std::os::unix::fs::symlink(&repo, &link).unwrap();
+            assert!(is_trusted(&home, &load(&link).unwrap().unwrap()), "a symlink is the same repository");
+        }
+        let stored =
+            Trusted { projects: BTreeMap::from([(normalize_for_compare(&roundabout.path), direct.digest.clone())]) };
+        fsutil::write_json_atomic(&home.trusted_file(), &stored).unwrap();
+        assert!(is_trusted(&home, &direct), "a key stored before keys were canonical still counts");
     }
 
     #[test]

@@ -177,6 +177,8 @@ pub struct Routine {
     pub next_due: Option<u64>,
     #[serde(default)]
     pub last_run: Option<u64>,
+    #[serde(skip)]
+    pub seen_due: Option<u64>,
     #[serde(default)]
     pub history: Vec<Run>,
 }
@@ -398,6 +400,7 @@ impl Routines {
             missed: draft.missed,
             next_due,
             last_run: None,
+            seen_due: None,
             history: Vec::new(),
         });
         Ok(id)
@@ -463,12 +466,18 @@ impl Routines {
     pub fn claim_due(&mut self, now: u64, offset: Offset, limit: usize) -> Vec<Routine> {
         let mut claimed = Vec::new();
         for routine in self.routines.iter_mut().filter(|routine| routine.due(now)) {
-            if claimed.len() >= limit {
-                break;
-            }
             let Some(due) = routine.next_due else { continue };
+            let seen = match routine.seen_due {
+                Some(seen) if seen >= due => seen,
+                _ => now,
+            };
+            routine.seen_due = Some(seen);
+            if claimed.len() >= limit {
+                continue;
+            }
+            routine.seen_due = None;
             routine.next_due = Some(routine.schedule.after(due, now, offset));
-            let missed = now - due > ON_TIME_MS;
+            let missed = seen - due > ON_TIME_MS;
             if missed && routine.missed == Missed::Skip {
                 continue;
             }
@@ -886,6 +895,25 @@ mod tests {
         let mut slept = one(daily(9), Missed::Skip, NOON);
         let nine = slept.routines()[0].next_due.unwrap();
         assert_eq!(slept.claim_due(nine + ON_TIME_MS, &utc, 2).len(), 1, "waking a few minutes late still runs it");
+    }
+
+    #[test]
+    fn a_delay_caused_by_the_launch_cap_never_counts_as_missed() {
+        let mut routines = Routines::default();
+        for number in 0..30 {
+            routines
+                .add(&Draft { missed: Missed::Skip, ..draft(&format!("Nightly {number}"), daily(9)) }, NOON, &utc)
+                .unwrap();
+        }
+        let nine = routines.routines()[0].next_due.unwrap();
+        let mut started = 0;
+        let mut now = nine;
+        while now < nine + 20 * 60_000 {
+            started += routines.claim_due(now, &utc, 2).len();
+            now += 30_000;
+        }
+        assert_eq!(started, 30, "every routine runs even when the cap spreads them over more than five minutes");
+        assert!(routines.routines().iter().all(|routine| routine.history.len() == 1));
     }
 
     #[test]

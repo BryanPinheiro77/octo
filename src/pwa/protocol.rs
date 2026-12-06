@@ -1304,6 +1304,7 @@ mod tests {
             missed: Missed::Skip,
             next_due: None,
             last_run: None,
+            seen_due: None,
             history: Vec::new(),
         };
         let sent = serde_json::to_value(BridgeMsg::Routine(routine.clone())).unwrap();

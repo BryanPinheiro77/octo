@@ -20,7 +20,7 @@ const DEFAULT_TIME = '09:00';
 const DEFAULT_DAYS = [1, 2, 3, 4, 5];
 const DEFAULT_HOURS = 6;
 
-export const routinesOf = (overview) => (overview && Array.isArray(overview.routines) ? overview.routines : []);
+export const routinesOf = (overview) => (overview && Array.isArray(overview.routines) ? overview.routines.filter(Boolean) : []);
 
 export const pad = (number) => String(number).padStart(2, '0');
 
@@ -185,7 +185,7 @@ export function routineAgents(kinds) {
 export function detectRoutineAlerts(previous, agents) {
   const alerts = [];
   const results = new Map();
-  for (const agent of agents) {
+  for (const agent of agents.filter(Boolean)) {
     const result = agent.routine ? agent.routine.result : null;
     if (result) results.set(agent.id, result);
     if (!result || previous.get(agent.id) !== 'running' || !FINAL_RESULTS.includes(result) || routineFailed(result)) continue;
@@ -209,12 +209,25 @@ export function routineAlert({ agent }) {
 
 export const routineNotice = ({ agent }) => ({ text: t('{name} finished · alt+n opens it', { name: agent.name }), tone: 'success' });
 
-export const routineAlertsOf = (overview) => (overview && Array.isArray(overview.routineAlerts) ? overview.routineAlerts : []);
+export const routineAlertsOf = (overview) => (overview && Array.isArray(overview.routineAlerts) ? overview.routineAlerts.filter(Boolean) : []);
 
-export function freshRoutineFailures(seen, overview, baseline) {
+export const ROUTINE_SEEN_KEY = 'octo.routineSeen';
+
+export function readRoutineSeen(store, key) {
+  try {
+    const raw = store.getItem(key);
+    const seq = Number(raw);
+    return raw !== null && raw !== '' && Number.isFinite(seq) ? seq : null;
+  } catch {
+    return null;
+  }
+}
+
+export function freshRoutineFailures(seen, overview) {
+  if (!overview || !Array.isArray(overview.routineAlerts)) return { fresh: [], seen };
   const raised = routineAlertsOf(overview);
   const top = raised.reduce((most, item) => Math.max(most, item.seq), 0);
-  const from = seen === null ? (baseline ? top : 0) : seen;
+  const from = seen === null || seen > top ? top : seen;
   return { fresh: raised.filter((item) => item.seq > from), seen: Math.max(from, top) };
 }
 
