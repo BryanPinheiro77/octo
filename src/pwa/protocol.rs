@@ -10,6 +10,7 @@ use crate::mute::{Rule, Target};
 use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserAnswer};
 use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
+use crate::views::SavedView;
 
 pub const VERSION: u32 = 2;
 
@@ -83,6 +84,27 @@ pub enum PhoneMsg {
     },
     Unmute {
         target: Target,
+    },
+    SaveView {
+        name: String,
+        filter: String,
+        sort: String,
+    },
+    UpdateView {
+        id: u64,
+        filter: String,
+        sort: String,
+    },
+    RenameView {
+        id: u64,
+        name: String,
+    },
+    MoveView {
+        id: u64,
+        by: i32,
+    },
+    DeleteView {
+        id: u64,
     },
     Paste {
         text: String,
@@ -466,6 +488,8 @@ pub struct Overview {
     pub kinds: Vec<AgentKind>,
     #[serde(default)]
     pub mutes: Vec<Rule>,
+    #[serde(default)]
+    pub views: Vec<SavedView>,
     #[serde(default = "default_plan_warn")]
     pub plan_warn: u8,
     #[serde(default)]
@@ -757,6 +781,17 @@ mod tests {
                 r#"{"type":"unmute","target":{"kind":"channel","value":"phone"}}"#,
                 PhoneMsg::Unmute { target: Target::Channel(Channel::Phone) },
             ),
+            (
+                r#"{"type":"saveView","name":"Waiting","filter":"is:waiting","sort":"waiting"}"#,
+                PhoneMsg::SaveView { name: "Waiting".into(), filter: "is:waiting".into(), sort: "waiting".into() },
+            ),
+            (
+                r#"{"type":"updateView","id":2,"filter":"agent:claude","sort":"manual"}"#,
+                PhoneMsg::UpdateView { id: 2, filter: "agent:claude".into(), sort: "manual".into() },
+            ),
+            (r#"{"type":"renameView","id":2,"name":"Claude"}"#, PhoneMsg::RenameView { id: 2, name: "Claude".into() }),
+            (r#"{"type":"moveView","id":2,"by":-1}"#, PhoneMsg::MoveView { id: 2, by: -1 }),
+            (r#"{"type":"deleteView","id":2}"#, PhoneMsg::DeleteView { id: 2 }),
             (r#"{"type":"scroll","lines":-3}"#, PhoneMsg::Scroll { lines: -3 }),
             (r#"{"type":"peek","agents":[2,5],"rows":6}"#, PhoneMsg::Peek { agents: vec![2, 5], rows: 6 }),
             (r#"{"type":"details","agent":4}"#, PhoneMsg::Details { agent: 4 }),
@@ -1104,6 +1139,21 @@ mod tests {
         assert_eq!(sent["mutes"], serde_json::json!([{"target": {"kind": "agent", "value": 2}, "until": 9}]));
         let read: Overview = serde_json::from_value(sent).unwrap();
         assert_eq!(read.mutes, [rule]);
+    }
+
+    #[test]
+    fn an_overview_without_views_still_reads_and_one_with_them_carries_them() {
+        let old = r#"{"host":"pc","now":1,"session":"s","sessions":[],"agents":[],"whereDir":"/","dirs":{},"worktree":false,"kinds":[]}"#;
+        let overview: Overview = serde_json::from_str(old).unwrap();
+        assert!(overview.views.is_empty());
+        let view = SavedView { id: 2, name: "Waiting".into(), filter: "is:waiting".into(), sort: "waiting".into() };
+        let sent = serde_json::to_value(Overview { views: vec![view.clone()], ..overview }).unwrap();
+        assert_eq!(
+            sent["views"],
+            serde_json::json!([{"id": 2, "name": "Waiting", "filter": "is:waiting", "sort": "waiting"}])
+        );
+        let read: Overview = serde_json::from_value(sent).unwrap();
+        assert_eq!(read.views, [view]);
     }
 
     #[test]

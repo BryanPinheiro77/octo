@@ -50,11 +50,19 @@ export type AgentView = {
   subagents?: SubagentView[];
   model?: string | null;
   queue?: QueuedView[];
+  race?: number | null;
 };
 
 export type SessionView = {
   name: string;
   agents: number;
+};
+
+export type SavedView = {
+  id: number;
+  name: string;
+  filter: string;
+  sort: string;
 };
 
 export type Overview = {
@@ -67,6 +75,7 @@ export type Overview = {
   dirs: Record<string, string>;
   worktree: boolean;
   kinds: AgentKind[];
+  views?: SavedView[];
 };
 
 export type UsageWindow = {

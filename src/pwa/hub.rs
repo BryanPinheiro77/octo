@@ -36,6 +36,7 @@ use crate::tui::render::{USAGE_MONTHLY_LABEL, USAGE_SESSION_LABEL, USAGE_WEEKLY_
 use crate::tui::theme;
 use crate::usage::{self, Usage};
 use crate::util::{lock, now_ms};
+use crate::views::{self, Views};
 use crate::worktree::{ChangeWatcher, Changes};
 
 pub const WATCH_EVERY: Duration = Duration::from_millis(500);
@@ -244,6 +245,23 @@ impl Remembered {
     }
 }
 
+struct RememberedViews {
+    views: Views,
+    stamp: views::Stamp,
+}
+
+impl RememberedViews {
+    fn read(home: &Home) -> Self {
+        Self { stamp: views::stamp(home), views: views::load(home) }
+    }
+
+    fn refresh(&mut self, home: &Home) {
+        if views::stamp(home) != self.stamp {
+            *self = Self::read(home);
+        }
+    }
+}
+
 struct Scanners {
     changes: ChangeWatcher,
     subagents: SubagentWatcher,
@@ -335,6 +353,7 @@ pub struct Hub {
     orchestrator: Option<Arc<Orchestrator>>,
     follower: Mutex<Follower>,
     mutes: Mutex<Remembered>,
+    views: Mutex<RememberedViews>,
     jobs: Jobs,
     runner: Arc<dyn Runner>,
 }
@@ -379,6 +398,7 @@ impl Hub {
     ) -> Arc<Self> {
         Arc::new(Self {
             mutes: Mutex::new(Remembered::read(launcher.store().home())),
+            views: Mutex::new(RememberedViews::read(launcher.store().home())),
             store: launcher.store().clone(),
             scanners: Mutex::new(Scanners {
                 changes: ChangeWatcher::default(),
@@ -440,6 +460,43 @@ impl Hub {
             let home = self.store.home();
             remembered.mutes = mute::edit(home, |mutes| change(mutes, now_ms()))?;
             remembered.stamp = mute::stamp(home);
+        }
+        self.nudge();
+        Ok(())
+    }
+
+    pub fn views(&self) -> Views {
+        let mut remembered = lock(&self.views);
+        remembered.refresh(self.store.home());
+        remembered.views.clone()
+    }
+
+    pub fn save_view(&self, name: &str, filter: &str, sort: &str) -> Result<(), String> {
+        self.change_views(|views| views.add(name, filter, sort).map(|_| ()))
+    }
+
+    pub fn update_view(&self, id: u64, filter: &str, sort: &str) -> Result<(), String> {
+        self.change_views(|views| views.update(id, filter, sort))
+    }
+
+    pub fn rename_view(&self, id: u64, name: &str) -> Result<(), String> {
+        self.change_views(|views| views.rename(id, name))
+    }
+
+    pub fn move_view(&self, id: u64, by: i32) -> Result<(), String> {
+        self.change_views(|views| views.shift(id, by))
+    }
+
+    pub fn delete_view(&self, id: u64) -> Result<(), String> {
+        self.change_views(|views| views.remove(id))
+    }
+
+    fn change_views(&self, change: impl FnOnce(&mut Views) -> Result<(), String>) -> Result<(), String> {
+        {
+            let mut remembered = lock(&self.views);
+            let home = self.store.home();
+            remembered.views = views::edit(home, change)?;
+            remembered.stamp = views::stamp(home);
         }
         self.nudge();
         Ok(())
@@ -1082,6 +1139,7 @@ impl Hub {
             worktree: ui.worktree,
             kinds: self.kinds(),
             mutes: self.mutes().active(now_ms()),
+            views: self.views().views().to_vec(),
             plan_warn: self.plan_warn(),
             handoff: self.handoff_views(inner),
         }
@@ -1624,6 +1682,36 @@ mod tests {
         hub.inner().agents.get_mut(&id).unwrap().status = None;
         hub.publish();
         assert!(hub.inner().published.is_some(), "only the first overview waits");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_views_are_kept_across_hubs_shown_in_the_overview_and_follow_changes_made_elsewhere() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-views-{}-{}", std::process::id(), now_ms()));
+        let (store, _) = record_of(&dir, 1, 1);
+        let open = || {
+            Hub::new(
+                Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap(),
+                "host".into(),
+            )
+        };
+        let desktop = open();
+        desktop.save_view("Waiting", "is:waiting", "waiting").unwrap();
+        desktop.save_view("Claude", "agent:claude", "manual").unwrap();
+        assert!(desktop.save_view("waiting", "is:done", "manual").is_err(), "a repeated name changes nothing");
+        let bridge = open();
+        let id = bridge.views().views()[1].id;
+        bridge.update_view(id, "agent:codex", "name").unwrap();
+        bridge.rename_view(id, "Codex").unwrap();
+        bridge.move_view(id, -1).unwrap();
+        let shown = desktop.overview(&desktop.inner()).views;
+        let names: Vec<&str> = shown.iter().map(|view| view.name.as_str()).collect();
+        assert_eq!(names, ["Codex", "Waiting"], "the desktop reads what the bridge changed");
+        assert_eq!((shown[0].filter.as_str(), shown[0].sort.as_str()), ("agent:codex", "name"));
+        desktop.delete_view(shown[1].id).unwrap();
+        assert_eq!(bridge.views().views().len(), 1);
+        assert_eq!(views::load(store.home()).views().len(), 1);
+        assert!(desktop.delete_view(shown[1].id).is_err(), "it is already gone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

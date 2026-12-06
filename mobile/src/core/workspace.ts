@@ -64,6 +64,7 @@ export type WorkspaceState = {
   home: Home;
   tab: OctoTab;
   filter: string | null;
+  savedView: number | null;
   agent: number | null;
   where: string | null;
   previews: ReadonlyMap<number, Asked>;
@@ -126,6 +127,7 @@ export class Workspace {
       home: 'overview',
       tab: 'chat',
       filter: overview ? overview.session : null,
+      savedView: null,
       agent: null,
       where: null,
       previews: new Map(),
@@ -190,6 +192,10 @@ export class Workspace {
     if (name === this.store.get().filter) return;
     this.store.update(state => ({ ...state, filter: name, where: null, entered: state.entered + 1 }));
     this.syncPeek();
+  }
+
+  pickView(id: number): void {
+    this.store.update(state => ({ ...state, savedView: state.savedView === id ? null : id, entered: state.entered + 1 }));
   }
 
   newSession(name: string): void {
@@ -465,6 +471,8 @@ export class Workspace {
     if (!overview.sessions.some(session => session.name === state.filter)) {
       this.store.update(current => ({ ...current, filter: overview.session, entered: current.entered + 1 }));
     }
+    const chosen = this.store.get().savedView;
+    if (chosen !== null && !(overview.views || []).some(view => view.id === chosen)) this.store.patch({ savedView: null });
     this.syncPeek();
     this.judge();
   }

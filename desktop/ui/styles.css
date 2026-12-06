@@ -325,6 +325,9 @@ button.statusbar-item:hover { color: var(--color-text); }
 .session.expanded { background: var(--color-surface); padding-bottom: 8px; gap: 4px; }
 .session-row { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px 0 6px; border-radius: 8px; color: var(--color-text-muted); text-align: left; width: 100%; }
 .session-row:hover { background: var(--color-surface); }
+.view-row.active { background: var(--color-surface-raised); color: var(--color-text); font-weight: 600; }
+.view-row .chevron { pointer-events: none; }
+.view-modified { color: var(--color-accent); }
 .session.selected .session-row { background: var(--color-surface-raised); color: var(--color-text); font-weight: 600; }
 .chevron { display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex-shrink: 0; border-radius: 4px; color: var(--color-text-muted); }
 .chevron:hover { background: var(--color-border); color: var(--color-text); }
@@ -450,7 +453,8 @@ button.statusbar-item:hover { color: var(--color-text); }
 .filter-sort-select { height: 32px; padding: 0 8px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface); color: var(--color-text); font-family: var(--font-sans); font-size: var(--text-sm); cursor: pointer; }
 .filterbar .link-button { display: inline-flex; align-items: center; gap: 6px; align-self: center; flex-shrink: 0; }
 .filterbar .link-button svg { width: 12px; height: 12px; }
-@container filterbar (max-width: 900px) { .filter-chip { padding: 0 8px; gap: 6px; } .filter-group { gap: 2px; } .filter-chips { gap: 8px; } .filterbar { gap: 8px; } .filterbar .filter-search { flex-basis: 180px; } .filter-sort .caps, .filter-clear-text { display: none; } .filter-sort-select { max-width: 104px; } .filterbar .link-button { justify-content: center; width: 32px; height: 32px; border: 1px solid var(--color-border); border-radius: 8px; } }
+.filterbar .link-button:disabled { opacity: 0.4; cursor: default; text-decoration: none; }
+@container filterbar (max-width: 900px) { .filter-chip { padding: 0 8px; gap: 6px; } .filter-group { gap: 2px; } .filter-chips { gap: 8px; } .filterbar { gap: 8px; } .filterbar .filter-search { flex-basis: 180px; } .filter-sort .caps, .filter-clear-text { display: none; } .filter-sort-select { max-width: 104px; } .filterbar .link-button { justify-content: center; width: 32px; height: 32px; border: 1px solid var(--color-border); border-radius: 8px; } .view-save-text { display: none; } }
 @container filterbar (max-width: 560px) { .filterbar .kbd { display: none; } .filterbar .filter-search { flex-basis: 96px; min-width: 96px; } .filter-sort-select { max-width: 76px; } #filter-more { padding: 0 8px; gap: 6px; } .filter-more-text { display: none; } .filter-more-icon { display: inline-flex; } .filter-more-icon svg { width: 12px; height: 12px; } .filter-chips { min-width: 130px; } }
 .grid > .filter-empty { grid-column: 1 / -1; }
 

@@ -101,10 +101,10 @@ export function confirm({ title, text, code, action, danger }) {
   });
 }
 
-export function ask({ title, text, value, action, placeholder }) {
+export function ask({ title, text, value, action, placeholder, maxLength }) {
   return new Promise((resolve) => {
     const dialog = $('dialog');
-    const field = h('input', { class: 'field', value: value || '', placeholder: placeholder || '', spellcheck: 'false' });
+    const field = h('input', { class: 'field', value: value || '', placeholder: placeholder || '', spellcheck: 'false', maxlength: maxLength ? String(maxLength) : null });
     const done = (answer) => {
       dialog.removeEventListener('close', cancel);
       close();

@@ -1,5 +1,6 @@
 import { deviceStorage as storage } from './device.js';
 import { emptyFilter, filterAgents, formatFilter, migrateProjects, parseFilter } from './filter.js';
+import { canSaveView, viewStatus, viewsOf } from './views.js';
 import { DEFAULT_GRID_SIZE, DEFAULT_SORT, GRID_SIZES, OCTO_TAB, OVERVIEW_TAB, SORTS, arrangeTabs, chosenEffort, chosenModel, effortChoices, inOrder, sortAgents } from './format.js';
 
 const SESSION_KEY = 'orkai.session';
@@ -73,6 +74,7 @@ export const state = {
   gridSize: GRID_SIZES.includes(storage.get(GRID_KEY)) ? storage.get(GRID_KEY) : DEFAULT_GRID_SIZE,
   filters: filterTexts,
   sorts: isRecord(savedSorts) ? savedSorts : {},
+  appliedViews: {},
   previews: new Map(),
   peekAt: 0,
   details: null,
@@ -149,6 +151,22 @@ export function setSort(sort) {
   if (sort === DEFAULT_SORT) delete state.sorts[state.session];
   else state.sorts[state.session] = sort;
   storage.set(SORT_KEY, JSON.stringify(state.sorts));
+}
+
+export function currentViews() {
+  return viewsOf(state.overview);
+}
+
+export function currentView() {
+  const [filter, sort] = [currentFilter(), currentSort()];
+  if (!canSaveView(filter, sort)) delete state.appliedViews[state.session];
+  return viewStatus(currentViews(), state.appliedViews[state.session] ?? null, filter, sort);
+}
+
+export function applyViewSetup(view) {
+  state.appliedViews[state.session] = view.id;
+  setFilter(parseFilter(view.filter));
+  setSort(SORTS.includes(view.sort) ? view.sort : DEFAULT_SORT);
 }
 
 export function visible() {

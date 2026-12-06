@@ -2513,7 +2513,7 @@ test('a collapsed sidebar keeps every session as a chip, and hovering one lists 
   assert.equal(sessionMark('🚀launch'), '🚀L', 'an emoji is one letter, never half of one');
   assert.equal(sessionMark(''), '');
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<\/section>\s*<nav id="session-rail" class="session-rail" aria-label="Sessions" data-i18n-label="Sessions"><\/nav>\s*<section class="sessions">[\s\S]*?<\/section>\s*<nav id="device-rail"[^>]*><\/nav>\s*<\/div>\s*<section id="usage" class="usage" hidden><\/section>/, 'the list of sessions scrolls in its own area, and the plan usage stays out of it');
+  assert.match(html, /<\/section>\s*<nav id="session-rail" class="session-rail" aria-label="Sessions" data-i18n-label="Sessions"><\/nav>(?:\s*<section id="views-section"[^>]*>[\s\S]*?<\/section>)?\s*<section class="sessions">[\s\S]*?<\/section>\s*<nav id="device-rail"[^>]*><\/nav>\s*<\/div>\s*<section id="usage" class="usage" hidden><\/section>/, 'the list of sessions scrolls in its own area, and the plan usage stays out of it');
   assert.match(html, /<aside class="sidebar">\s*<div id="sidebar-scroll" class="sidebar-scroll">\s*<div class="brand">/, 'everything above the usage is the scrolling area');
   const sidebarJs = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
   assert.match(sidebarJs, /onToggle: \(\) => \{\n\s+\$\('sidebar-scroll'\)\.scrollTop = 0;\n\s+onToggle\(\);\n\s+\},/, 'collapsing or expanding shows the top of the sidebar, where the orchestrator is');
@@ -3740,7 +3740,7 @@ test('the island wears the theme, stays flat against its edge and moves like one
 
 test('the sidebar lists the devices below the sessions, with a way to add one', async () => {
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<nav id="session-rail"[^>]*><\/nav>\s*<section class="sessions">\s*<span class="caps" data-i18n="Devices">Devices<\/span>\s*<div id="devices" class="session-list"><\/div>\s*<\/section>/, 'right below the sessions');
+  assert.match(html, /<nav id="session-rail"[^>]*><\/nav>(?:\s*<section id="views-section"[^>]*>[\s\S]*?<\/section>)?\s*<section class="sessions">\s*<span class="caps" data-i18n="Devices">Devices<\/span>\s*<div id="devices" class="session-list"><\/div>\s*<\/section>/, 'right below the sessions');
   const { PT } = await import('../js/i18n.js');
   assert.equal(PT.Devices, 'Dispositivos');
   assert.equal(PT['Add a device'], 'Adicionar dispositivo');
@@ -4415,4 +4415,114 @@ test('the pull request texts read in Portuguese and the hub notices of the flow 
   assert.equal(translateHub('pt-BR', 'could not open a pull request: 501 files have changes that are not committed; commit them in the agent folder first'), 'não foi possível abrir o pull request: 501 arquivos têm mudanças não commitadas; commite-as na pasta do agente primeiro');
   assert.match(translateHub('pt-BR', 'the GitHub CLI is not logged in; run `gh auth login` in a terminal'), /gh auth login/);
   assert.match(translateHub('pt-BR', 'the GitHub CLI (gh) is not installed; install it from https://cli.github.com and run `gh auth login`'), /não está instalado/);
+});
+
+test('a view can be saved only with a filter or a sort and is told apart from one that was changed since', async () => {
+  const { emptyFilter, parseFilter } = await import('../js/filter.js');
+  const { canSaveView, sameSetup, viewStatus } = await import('../js/views.js');
+  const views = [
+    { id: 1, name: 'Waiting', filter: 'is:waiting', sort: 'waiting' },
+    { id: 2, name: 'Codex', filter: 'agent:codex', sort: 'manual' },
+  ];
+  assert.equal(canSaveView(emptyFilter(), 'manual'), false);
+  assert.equal(canSaveView(emptyFilter(), 'name'), true);
+  assert.equal(canSaveView(parseFilter('is:done'), 'manual'), true);
+  assert.deepEqual(viewStatus(views, null, emptyFilter(), 'manual'), { view: null, modified: false });
+  assert.deepEqual(viewStatus(views, 1, parseFilter('is:needs'), 'waiting'), { view: views[0], modified: false }, 'the same filter written another way is the same view');
+  assert.deepEqual(viewStatus(views, 1, parseFilter('is:waiting agent:claude'), 'waiting'), { view: views[0], modified: true });
+  assert.deepEqual(viewStatus(views, 1, parseFilter('is:waiting'), 'name'), { view: views[0], modified: true }, 'a new sort modifies it too');
+  assert.deepEqual(viewStatus(views, null, parseFilter('agent:codex'), 'manual'), { view: views[1], modified: false }, 'a filter typed by hand that equals a view highlights it');
+  assert.deepEqual(viewStatus(views, 9, parseFilter('agent:codex'), 'manual'), { view: views[1], modified: false }, 'a deleted view falls back to the one that matches');
+  assert.deepEqual(viewStatus(views, 1, emptyFilter(), 'manual'), { view: null, modified: false }, 'clearing everything leaves no view');
+  assert.ok(sameSetup({ filter: 'agent:codex', sort: 'nope' }, parseFilter('agent:codex'), 'manual'), 'an unknown sort counts as manual');
+});
+
+test('the count of a view is the number of agents of the session that match it, computed in one pass', async () => {
+  const { viewCounts } = await import('../js/views.js');
+  const { filterAgents, parseFilter } = await import('../js/filter.js');
+  const list = [
+    agent({ id: 1, kind: 'claude', state: 'paused' }),
+    agent({ id: 2, kind: 'codex', state: 'paused', race: 7, branch: 'a' }),
+    agent({ id: 3, kind: 'codex', state: 'working', race: 7, branch: 'b' }),
+    agent({ id: 4, kind: 'claude', state: 'done' }),
+  ];
+  const views = [
+    { id: 10, name: 'Waiting', filter: 'is:waiting', sort: 'manual' },
+    { id: 11, name: 'Codex', filter: 'agent:codex', sort: 'name' },
+    { id: 12, name: 'Races', filter: 'race:open', sort: 'manual' },
+    { id: 13, name: 'Hot', filter: 'usage:>50%', sort: 'manual' },
+    { id: 14, name: 'Nothing', filter: 'project:nope', sort: 'manual' },
+  ];
+  const usage = [{ kind: 'claude', windows: [{ used: 70 }] }];
+  const counts = viewCounts(views, list, usage, list);
+  assert.deepEqual([...counts], [[10, 2], [11, 2], [12, 2], [13, 2], [14, 0]]);
+  for (const view of views) assert.equal(counts.get(view.id), filterAgents(list, parseFilter(view.filter), usage, list).length, view.name);
+  assert.deepEqual([...viewCounts([], list)], []);
+});
+
+test('applying a view sets the filter and sort of the session and editing it afterwards shows it as modified', async () => {
+  const { state, applyViewSetup, currentFilter, currentSort, currentView, setFilter, setSort, visible } = await import('../js/state.js');
+  const { emptyFilter, formatFilter, parseFilter } = await import('../js/filter.js');
+  state.session = 'default';
+  state.overview = {
+    agents: [agent({ id: 1, name: 'b', state: 'paused' }), agent({ id: 2, name: 'a', state: 'paused' }), agent({ id: 3, name: 'c', state: 'working' })],
+    views: [{ id: 5, name: 'Waiting', filter: 'is:waiting', sort: 'name' }],
+  };
+  setFilter(emptyFilter());
+  setSort('manual');
+  assert.deepEqual(currentView(), { view: null, modified: false });
+  applyViewSetup(state.overview.views[0]);
+  assert.equal(formatFilter(currentFilter()), 'is:waiting');
+  assert.equal(currentSort(), 'name');
+  assert.deepEqual(visible().map((a) => a.id), [2, 1]);
+  assert.deepEqual(currentView(), { view: state.overview.views[0], modified: false });
+  setFilter(parseFilter('is:waiting agent:claude'));
+  assert.deepEqual(currentView(), { view: state.overview.views[0], modified: true });
+  setFilter(parseFilter('is:waiting'));
+  assert.equal(currentView().modified, false, 'editing it back makes it the saved one again');
+  setFilter(emptyFilter());
+  setSort('manual');
+  assert.deepEqual(currentView(), { view: null, modified: false });
+  assert.equal(state.appliedViews.default, undefined, 'clearing forgets which view was applied');
+  state.overview = { agents: [] };
+});
+
+test('the messages that change the saved views carry what the core expects', async () => {
+  const { canMoveView, deleteMessage, moveMessage, renameMessage, saveMessage, updateMessage, viewsOf } = await import('../js/views.js');
+  const { parseFilter } = await import('../js/filter.js');
+  const filter = parseFilter('agent:codex is:needs "login bug"');
+  assert.deepEqual(saveMessage('Codex', filter, 'name'), { type: 'saveView', name: 'Codex', filter: 'is:waiting agent:codex "login bug"', sort: 'name' });
+  assert.deepEqual(updateMessage(3, filter, 'manual'), { type: 'updateView', id: 3, filter: 'is:waiting agent:codex "login bug"', sort: 'manual' });
+  assert.deepEqual(renameMessage(3, 'x'), { type: 'renameView', id: 3, name: 'x' });
+  assert.deepEqual(moveMessage(3, -1), { type: 'moveView', id: 3, by: -1 });
+  assert.deepEqual(deleteMessage(3), { type: 'deleteView', id: 3 });
+  const views = [{ id: 1 }, { id: 2 }, { id: 3 }];
+  assert.deepEqual([canMoveView(views, 1, -1), canMoveView(views, 1, 1), canMoveView(views, 3, 1), canMoveView(views, 3, -1), canMoveView(views, 9, 1)], [false, true, false, true, false]);
+  assert.deepEqual(viewsOf(null), []);
+  assert.deepEqual(viewsOf({ agents: [] }), [], 'an older core sends no views');
+  assert.deepEqual(viewsOf({ views }), views);
+});
+
+test('the saved views have their place in the sidebar and the filter bar and the limits match the core', async () => {
+  const { MAX_VIEWS, MAX_VIEW_NAME } = await import('../js/views.js');
+  const core = rust('src/views.rs');
+  assert.equal(Number(/pub const MAX_VIEWS: usize = (\d+);/.exec(core)[1]), MAX_VIEWS);
+  assert.equal(Number(/pub const MAX_NAME_CHARS: usize = (\d+);/.exec(core)[1]), MAX_VIEW_NAME);
+  const sorts = /pub const SORTS: \[&str; \d+\] = \[([^\]]+)\]/.exec(core)[1].replaceAll('"', '').split(', ');
+  assert.deepEqual(sorts, (await import('../js/format.js')).SORTS);
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  for (const id of ['views-section', 'saved-views', 'view-save', 'view-update']) assert.match(html, new RegExp(`id="${id}"`), id);
+  const sidebar = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
+  assert.match(sidebar, /renderViews\(\);\n\s*renderUsage\(\);/, 'the sidebar redraws the views with everything else');
+  assert.match(sidebar, /onclick: \(\) => chooseView\(view\)/, 'a click applies the view');
+  assert.match(sidebar, /oncontextmenu: \(event\) => openViewMenu\(event, view\)/, 'a right click opens the menu');
+});
+
+test('every message of the saved views has a pt-BR text and the new words are translated', async () => {
+  const { PT, translateHub } = await import('../js/i18n.js');
+  const messages = [...rust('src/views.rs').matchAll(/^const (?!LOCK_FILE)[A-Z_]+: &str = "([^"]+)";$/gm)].map((found) => found[1]);
+  assert.ok(messages.length >= 8, 'the messages of the core were found');
+  for (const message of messages) assert.notEqual(translateHub('pt-BR', message), message, message);
+  assert.match(translateHub('pt-BR', 'could not keep the saved views: disk full'), /disk full/);
+  for (const text of ['Views', 'Save view', 'Update view', 'view name', 'Rename the view', 'Delete the view {name}?', 'Changed since it was saved']) assert.ok(Object.hasOwn(PT, text), text);
 });

@@ -2,7 +2,7 @@ import type { DevicePrefs } from '../src/core/devices';
 import type { Identity, Transport } from '../src/core/link';
 import { DeviceLink } from '../src/core/link';
 import { answerMessage } from '../src/core/octo';
-import type { ActivityEntry, AgentView, BridgeMsg, Decision, OrchestratorView, PhoneMsg, Run } from '../src/core/protocol';
+import type { ActivityEntry, AgentView, BridgeMsg, Decision, OrchestratorView, PhoneMsg, Run, StateMsg } from '../src/core/protocol';
 import type { Source } from '../src/core/uploads';
 import type { Effects } from '../src/core/workspace';
 import { Workspace } from '../src/core/workspace';
@@ -565,5 +565,19 @@ describe('launching an agent with files from the phone', () => {
     await expect(launched).resolves.toBe(false);
     expect(workspace.uploads.store.get()[0].phase).toBe('failed');
     expect(sent.some(message => message.type === 'start')).toBe(false);
+  });
+
+  it('picks a saved view of the computer, drops it when the choice is picked again or the view is deleted', () => {
+    const { workspace, hear } = setup();
+    const views = [{ id: 4, name: 'Codex', filter: 'agent:codex', sort: 'name' }];
+    hear({ ...(state([agent({ id: 1 })]) as StateMsg), views });
+    expect(workspace.store.get().savedView).toBeNull();
+    workspace.pickView(4);
+    expect(workspace.store.get().savedView).toBe(4);
+    workspace.pickView(4);
+    expect(workspace.store.get().savedView).toBeNull();
+    workspace.pickView(4);
+    hear({ ...(state([agent({ id: 1 })]) as StateMsg), views: [] });
+    expect(workspace.store.get().savedView).toBeNull();
   });
 });

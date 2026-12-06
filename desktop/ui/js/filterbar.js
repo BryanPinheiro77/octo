@@ -3,8 +3,10 @@ import { closeMenu, menuShown, openMenu } from './dialogs.js';
 import { COLUMNS, SORTS, kindColor, label } from './format.js';
 import { STATE_WORDS, USAGE_DEFAULT, emptyFilter, facetCounts, facetOptions, formatFilter, isFiltered, moreCount, parseFilter, toggleFacet, usageValue } from './filter.js';
 import { t } from './i18n.js';
-import { ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_OPTIONS, ICON_SEARCH } from './icons.js';
-import { agents, currentFilter, currentSort, inSession, setFilter, setSort, state } from './state.js';
+import { ICON_BOOKMARK, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_OPTIONS, ICON_REFRESH, ICON_SEARCH } from './icons.js';
+import { agents, applyViewSetup, currentFilter, currentSort, currentView, currentViews, inSession, setFilter, setSort, state } from './state.js';
+import { canEditViews, saveView, updateView } from './viewmenu.js';
+import { MAX_VIEWS, canSaveView } from './views.js';
 
 const TYPING_DELAY_MS = 150;
 
@@ -27,6 +29,24 @@ function apply(filter) {
   setFilter(filter);
   $('filter-text').value = formatFilter(filter);
   change();
+}
+
+export function chooseView(view) {
+  clearTimeout(typing);
+  applyViewSetup(view);
+  $('filter-text').value = formatFilter(currentFilter());
+  change();
+}
+
+function renderViewButtons(filter) {
+  const editable = canEditViews();
+  const { view, modified } = currentView();
+  const save = $('view-save');
+  save.hidden = !editable;
+  save.disabled = !canSaveView(filter, currentSort()) || Boolean(view && !modified) || currentViews().length >= MAX_VIEWS;
+  const update = $('view-update');
+  update.hidden = !editable || !view || !modified;
+  if (view) update.title = t('Update the view {name} with this filter and sort', { name: view.name });
 }
 
 function chip(entry, filter) {
@@ -109,6 +129,7 @@ export function renderFilterBar() {
   }
   shownSession = state.session;
   $('filter-clear').hidden = !isFiltered(filter);
+  renderViewButtons(filter);
   $('sort-by').value = currentSort();
   const applied = moreCount(filter);
   const more = $('filter-more');
@@ -182,6 +203,18 @@ export function initFilterBar(onChange) {
     event.stopPropagation();
     if (menuShown()) closeMenu();
     else openFilters();
+  });
+  const save = $('view-save');
+  save.title = t('Save this filter and sort as a view');
+  save.setAttribute('aria-label', t('Save view'));
+  save.replaceChildren(svg(ICON_BOOKMARK), h('span', { class: 'view-save-text' }, t('Save view')));
+  save.addEventListener('click', saveView);
+  const update = $('view-update');
+  update.setAttribute('aria-label', t('Update view'));
+  update.replaceChildren(svg(ICON_REFRESH), h('span', { class: 'view-save-text' }, t('Update view')));
+  update.addEventListener('click', () => {
+    const { view } = currentView();
+    if (view) updateView(view);
   });
   const clear = $('filter-clear');
   clear.replaceChildren(svg(ICON_CLOSE), h('span', { class: 'filter-clear-text' }, t('Clear filters')));

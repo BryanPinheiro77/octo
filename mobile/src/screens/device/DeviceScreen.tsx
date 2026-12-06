@@ -12,6 +12,7 @@ import { gateOf, octoCapable } from '../../core/octo';
 import type { Layout } from '../../core/settings';
 import { changeSettings, settings } from '../../core/settings';
 import { useSelect, useStore } from '../../core/store';
+import { inView } from '../../core/views';
 import { Workspace } from '../../core/workspace';
 import { openAgentMenu } from '../../sheets/AgentMenu';
 import { openAppearance } from '../../sheets/Appearance';
@@ -41,6 +42,7 @@ import { Octo, OctoEntry } from './Octo';
 import { Rings } from './Rings';
 import { Sessions } from './Sessions';
 import { Chips, Terminal } from './Terminal';
+import { ViewChips, ViewEmpty } from './ViewChips';
 import { Viewbar } from './Viewbar';
 
 type Props = {
@@ -143,6 +145,9 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
   const openSettings = () => openAppearance({ paired: { name: overview ? overview.host : device.name, open: onMenu }, onLayout: () => workspace.replay() });
 
   const list = workspace.inSession();
+  const views = (overview && overview.views) || [];
+  const chosen = views.find(view => view.id === state.savedView) || null;
+  const shown = chosen ? inView(list, chosen, usage, workspace.agents()) : list;
   const now = link.now();
   const agent = state.view === 'agent' ? workspace.findAgent(state.agent) : null;
   const dimmed = phase === 'offline' ? styles.dimmed : null;
@@ -176,6 +181,7 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
               {overview ? (
                 <>
                   <Sessions overview={overview} filter={state.filter} onPick={name => workspace.pickSession(name)} onNew={newSession} />
+                  {views.length ? <ViewChips views={views} overview={overview} session={state.filter} usage={usage} chosen={state.savedView} onPick={id => workspace.pickView(id)} /> : null}
                   {phase === 'offline' ? <Offline onRetry={() => link.retryNow()} /> : null}
                   <Lost agents={list} now={now} onRecover={() => workspace.send({ type: 'recover', session: state.filter || '' })} />
                   <View style={dimmed}>
@@ -183,10 +189,12 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
                     {octoCapable(link.version) ? <OctoEntry /> : null}
                     <Rings entries={usage || []} now={now} onOpen={() => openUsage(link)} />
                     <Viewbar layout={layout} agents={list} onLayout={setLayout} />
-                    {layout === 'board' && list.length ? (
-                      <Board agents={list} now={now} entered={state.entered} />
+                    {chosen && list.length && !shown.length ? (
+                      <ViewEmpty name={chosen.name} />
+                    ) : layout === 'board' && shown.length ? (
+                      <Board agents={shown} now={now} entered={state.entered} />
                     ) : (
-                      <AgentList agents={list} now={now} entered={state.entered} session={state.filter || ''} onStarter={text => composer.current?.fill(text)} />
+                      <AgentList agents={shown} now={now} entered={state.entered} session={state.filter || ''} onStarter={text => composer.current?.fill(text)} />
                     )}
                   </View>
                 </>
