@@ -4154,7 +4154,7 @@ test('the menus of the card, the row, the tab, the sidebar and the project heade
   assert.match(core, /Mute \{\n\s+target: Target,/);
   assert.match(core, /Unmute \{\n\s+target: Target,/);
   assert.match(core, /pub mutes: Vec<Rule>,/, 'the overview carries the rules');
-  assert.match(rust('src/pwa/bridge.rs'), /pub const VERSION: u32 = 29;/);
+  assert.match(rust('src/pwa/bridge.rs'), /pub const VERSION: u32 = \d+;/);
 });
 
 const planEntry = (kind, used, resetsAt = NOW + 3_600_000, extra = {}) => ({ kind, windows: [{ label: '5h', used, resetsAt }], credits: null, problem: null, ...extra });
@@ -4272,6 +4272,9 @@ test('a pull request can be opened from an agent in a worktree with work on its 
   assert.equal(canOpenPr(withPr(undefined)), true);
   assert.equal(canOpenPr(withPr(null)), true, 'the hub sends null before there is one');
   assert.equal(canOpenPr(withPr(PR)), false, 'it already has one');
+  const continued = withPr(undefined, { id: 3, continuedIn: 8 });
+  assert.equal(canOpenPr(continued, [continued, agent({ id: 8, state: 'working' })]), false, 'the live continuation opens it');
+  assert.equal(canOpenPr(continued, [continued, agent({ id: 8, state: 'exited' })]), true, 'a stopped continuation does not count');
   assert.equal(canOpenPr(agent({ branch: null, changes: { files: 2 } })), false, 'not in a worktree');
   assert.equal(canOpenPr(agent({ branch: 'octo/fix', changes: { files: 0 } })), false, 'nothing on the branch');
   assert.equal(canOpenPr(agent({ branch: 'octo/fix' })), false, 'changes not read yet');

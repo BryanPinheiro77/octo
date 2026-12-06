@@ -3,7 +3,7 @@ import { closeDialog, menuItem, openDialog } from './dialogs.js';
 import { $, h } from './dom.js';
 import { t } from './i18n.js';
 import { canOpenPr, defaultFiles, fixMessage, hasPr, openPrMessage, prChip, reviewedPrMessage } from './pr.js';
-import { findAgent } from './state.js';
+import { agents, findAgent } from './state.js';
 import { toast } from './toast.js';
 import { invoke, send } from './transport.js';
 
@@ -21,7 +21,7 @@ export function openPullRequest(agent) {
 export function prItems(agent) {
   if (!canPr()) return [];
   if (hasPr(agent)) return [menuItem(t('View pull request #{number}', { number: agent.pr.number }), () => openPrPage(agent.pr.url))];
-  return canOpenPr(agent) ? [menuItem(t('Open pull request'), () => send(openPrMessage(agent)))] : [];
+  return canOpenPr(agent, agents()) ? [menuItem(t('Open pull request'), () => send(openPrMessage(agent)))] : [];
 }
 
 export function prFlag(agent, short = false) {

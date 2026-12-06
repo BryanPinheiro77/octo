@@ -22,6 +22,9 @@ const KEY_BEGIN: &str = "-----BEGIN ";
 const KEY_END: &str = "-----END ";
 const KEY_MARK: &str = "PRIVATE KEY-----";
 const NO_TASK: &str = "(no task was given to it)";
+const BRIEF_START: &str = "You are taking over the work of ";
+const TASK_HEADER: &str = "\n\nOriginal task:\n";
+const STAND_HEADER: &str = "\n\nWhere it stands:\n";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Choice {
@@ -236,6 +239,19 @@ fn screen_tail(screen: &str) -> Vec<String> {
     mask_secrets(&lines[first..last]).iter().map(|line| clipped(line, MAX_LINE_CHARS)).collect()
 }
 
+pub fn original_task(task: &str) -> &str {
+    let task = task.trim();
+    if !task.starts_with(BRIEF_START) {
+        return task;
+    }
+    let Some((_, rest)) = task.split_once(TASK_HEADER) else { return task };
+    let Some(end) = rest.rfind(STAND_HEADER) else { return task };
+    match rest[..end].trim() {
+        NO_TASK => "",
+        original => original_task(original),
+    }
+}
+
 pub fn brief(handoff: &Handoff) -> String {
     let task = handoff.task.trim();
     let task = if task.is_empty() { NO_TASK.to_string() } else { clipped(task, MAX_TASK_CHARS) };
@@ -346,6 +362,41 @@ mod tests {
             kinds(&choices(AgentKind::Qwen, &INSTALLED, &api_key, 80, NOW)),
             [AgentKind::Claude, AgentKind::Codex, AgentKind::Kimi]
         );
+    }
+
+    #[test]
+    fn the_original_task_is_read_back_from_a_brief_even_after_two_handoffs() {
+        let first = brief(&Handoff {
+            from_id: 1,
+            from_name: "a",
+            from_kind: AgentKind::Claude,
+            task: "Fix the login\nand its tests",
+            branch: Some("octo/a"),
+            files: &[],
+            screen: "line one\n\nWhere it stands:",
+        });
+        assert_eq!(original_task(&first), "Fix the login\nand its tests");
+        let second = brief(&Handoff {
+            from_id: 2,
+            from_name: "a-cont",
+            from_kind: AgentKind::Codex,
+            task: &first,
+            branch: None,
+            files: &[],
+            screen: "",
+        });
+        assert_eq!(original_task(&second), "Fix the login\nand its tests");
+        assert_eq!(original_task("  plain task  "), "plain task");
+        let empty = brief(&Handoff {
+            from_id: 3,
+            from_name: "b",
+            from_kind: AgentKind::Claude,
+            task: " ",
+            branch: None,
+            files: &[],
+            screen: "",
+        });
+        assert_eq!(original_task(&empty), "");
     }
 
     #[test]

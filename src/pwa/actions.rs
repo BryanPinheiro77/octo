@@ -486,7 +486,8 @@ fn open_pr(hub: &Arc<Hub>, agent: AgentId, answer: PrAnswer, reply: &Sender<Even
     spawn("orkai-pwa-pr", move || {
         let runner = hub.runner();
         let title = pullrequest::title(&record);
-        let proposed = || pullrequest::body(&record.task, &worktree::files(&worktree).unwrap_or_default());
+        let proposed =
+            || pullrequest::body(handoff::original_task(&record.task), &worktree::files(&worktree).unwrap_or_default());
         if reviewing {
             return match pullrequest::preview(runner.as_ref(), &worktree) {
                 Ok(pullrequest::Preview::Existing(pr)) => {

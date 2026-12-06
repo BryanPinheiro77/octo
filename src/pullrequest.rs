@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::launch;
 use crate::model::{AgentId, AgentRecord, PullRequest, Worktree};
 use crate::worktree::FileChange;
+use crate::{handoff, launch};
 
 pub const CHECKS_EVERY: Duration = Duration::from_secs(60);
 pub const MAX_POLLED: usize = 20;
@@ -508,7 +508,7 @@ fn first_line(text: &str) -> &str {
 }
 
 pub fn title(record: &AgentRecord) -> String {
-    let line: String = first_line(&record.task).chars().take(MAX_TITLE_CHARS).collect();
+    let line: String = first_line(handoff::original_task(&record.task)).chars().take(MAX_TITLE_CHARS).collect();
     if line.is_empty() { record.name.clone() } else { line }
 }
 
@@ -520,6 +520,7 @@ pub fn body(task: &str, files: &[FileChange]) -> String {
         out.push_str(&task);
         out.push_str("\n\n");
     }
+    let files: Vec<&FileChange> = files.iter().filter(|file| !sensitive(&file.path)).collect();
     if files.is_empty() {
         return out.trim_end().to_string();
     }
@@ -1025,6 +1026,8 @@ mod tests {
         assert_eq!(title(&record), record.name);
         record.task = "x".repeat(300);
         assert_eq!(title(&record).chars().count(), MAX_TITLE_CHARS);
+        record.task = "You are taking over the work of claude old (#1), which is running out of its plan.\n\nOriginal task:\nFix the login redirect\nand more\n\nWhere it stands:\n- Branch: b".into();
+        assert_eq!(title(&record), "Fix the login redirect", "a continuation is titled by the original task");
 
         let files = vec![
             FileChange { path: "src/a.rs".into(), renamed_from: None, insertions: 3, deletions: 1 },
@@ -1034,6 +1037,14 @@ mod tests {
         assert!(text.contains("## Task\n\nFix the login redirect"), "{text}");
         assert!(text.contains("- `src/a.rs` (+3 -1)\n- `src/b.rs` (+0 -9)"), "{text}");
         assert_eq!(body("", &[]), "");
+        let with_secrets = vec![
+            FileChange { path: "src/a.rs".into(), renamed_from: None, insertions: 1, deletions: 0 },
+            FileChange { path: ".env".into(), renamed_from: None, insertions: 2, deletions: 0 },
+            FileChange { path: "deploy/id_rsa".into(), renamed_from: None, insertions: 3, deletions: 0 },
+        ];
+        let text = body("t", &with_secrets);
+        assert!(text.contains("`src/a.rs`") && !text.contains(".env") && !text.contains("id_rsa"), "{text}");
+        assert_eq!(body("", &with_secrets[1..]), "", "only secret-looking files leave no list");
         let many: Vec<FileChange> = (0..40)
             .map(|n| FileChange { path: format!("f{n}"), renamed_from: None, insertions: 1, deletions: 0 })
             .collect();

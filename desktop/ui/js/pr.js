@@ -1,4 +1,5 @@
 import { h } from './dom.js';
+import { liveContinuation } from './handoff.js';
 import { t } from './i18n.js';
 import { queueMessage, queueable } from './queue.js';
 
@@ -10,8 +11,8 @@ export function hasWork(agent) {
   return Boolean(agent) && Boolean(agent.changes) && agent.changes.files > 0;
 }
 
-export function canOpenPr(agent) {
-  return Boolean(agent) && Boolean(agent.branch) && !agent.pr && hasWork(agent);
+export function canOpenPr(agent, agents = []) {
+  return Boolean(agent) && Boolean(agent.branch) && !agent.pr && hasWork(agent) && !liveContinuation(agent, agents);
 }
 
 export function hasPr(agent) {

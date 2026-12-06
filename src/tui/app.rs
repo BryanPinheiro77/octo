@@ -2784,8 +2784,7 @@ fn ai_names() -> String {
 }
 
 pub fn merge_message(record: &AgentRecord) -> String {
-    let subject: String = record
-        .task
+    let subject: String = crate::handoff::original_task(&record.task)
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
@@ -2829,6 +2828,9 @@ mod tests {
         assert_eq!(merge_message(&record), "fix-login: Fix the login redirect loop");
         record.task = "x".repeat(200);
         assert_eq!(merge_message(&record).chars().count(), "fix-login: ".len() + MERGE_SUBJECT_MAX);
+        record.name = "fix-login-cont".into();
+        record.task = "You are taking over the work of claude fix-login (#1), which is running out of its plan.\n\nOriginal task:\nFix the login redirect loop\n\nWhere it stands:\n- Branch: b".into();
+        assert_eq!(merge_message(&record), "fix-login-cont: Fix the login redirect loop");
     }
 
     #[test]
