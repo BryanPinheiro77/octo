@@ -25,6 +25,7 @@ use orkai::pwa::push;
 use orkai::pwa::server::{OUTDATED, Outbox, Peer, REPLACED, Server, UNPAIRED};
 use orkai::routines::{Draft, Missed, RunResult, Schedule};
 use orkai::store::Store;
+use orkai::trash::{Item, ItemKind};
 
 const TIMEOUT: Duration = Duration::from_secs(25);
 const HOST: &str = "testhost";
@@ -571,8 +572,45 @@ fn the_phone_starts_stops_and_removes_agents() {
     phone.send(&PhoneMsg::Stop { agent: id });
     phone.overview_where(|overview| agent(overview, id).is_some_and(|a| a.state == AgentState::Exited));
     phone.send(&PhoneMsg::Remove { agent: id });
-    phone.overview_where(|overview| agent(overview, id).is_none());
-    assert!(fx.store.load_agent(id).is_err(), "the record is gone");
+    let item = trashed_item(&mut phone, "term-1");
+    phone.overview_where(|overview| agent(overview, id).is_none() && overview.trash == 1);
+    assert!(fx.store.load_agent(id).is_err(), "the record left the list of agents");
+    assert!(fx.store.home().trashed_dir(item).is_dir(), "but its data waits in the trash");
+
+    phone.send(&PhoneMsg::RestoreTrash { id: item });
+    phone.overview_where(|overview| {
+        agent(overview, id).is_some_and(|a| a.state == AgentState::Exited && a.name == "term-1") && overview.trash == 0
+    });
+    assert!(fx.store.load_agent(id).is_ok(), "restored as a stopped agent");
+
+    phone.send(&PhoneMsg::Remove { agent: id });
+    let item = trashed_item(&mut phone, "term-1");
+    phone.send(&PhoneMsg::PurgeTrash { id: item });
+    phone.overview_where(|overview| overview.trash == 0);
+    wait_until("the trashed data is deleted for good", || !fx.store.home().trashed_dir(item).exists());
+}
+
+fn trashed_item(phone: &mut Phone, name: &str) -> u64 {
+    phone.until(|message| match message {
+        BridgeMsg::Trashed { item, name: trashed, .. } if trashed == name => Some(item),
+        _ => None,
+    })
+}
+
+fn trash_list(phone: &mut Phone) -> Vec<Item> {
+    phone.send(&PhoneMsg::Trash);
+    phone.until(|message| match message {
+        BridgeMsg::Trash { items } => Some(items),
+        _ => None,
+    })
+}
+
+fn wait_until(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !check() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]
@@ -666,11 +704,21 @@ fn notice_with(phone: &mut Phone, words: &[&str]) -> String {
     })
 }
 
-fn stop_and_remove(pair: &mut Continued, id: AgentId) -> String {
+fn stop_and_remove(pair: &mut Continued, id: AgentId) -> u64 {
     pair.phone.send(&PhoneMsg::Stop { agent: id });
     pair.phone.overview_where(|o| agent(o, id).is_some_and(|a| a.state == AgentState::Exited));
     pair.phone.send(&PhoneMsg::Remove { agent: id });
-    notice_with(&mut pair.phone, &["kept", "could not", "removed"])
+    pair.phone.until(|message| match message {
+        BridgeMsg::Trashed { item, .. } => Some(item),
+        _ => None,
+    })
+}
+
+fn purge(pair: &mut Continued, item: u64) {
+    pair.phone.send(&PhoneMsg::PurgeTrash { id: item });
+    pair.phone.overview_where(|o| o.trash == 0);
+    let home = pair.fx.store.home().clone();
+    wait_until("the trashed item is deleted", || !home.trashed_dir(item).exists());
 }
 
 #[test]
@@ -687,24 +735,22 @@ fn removing_the_agent_that_was_continued_keeps_the_worktree_the_continuation_sti
     .unwrap();
 
     let old = pair.old;
-    let said = stop_and_remove(&mut pair, old);
-    assert!(said.contains(&format!("#{}", pair.new)) && said.contains("kept"), "{said}");
-    std::thread::sleep(Duration::from_secs(2));
+    let old_item = stop_and_remove(&mut pair, old);
     assert!(tree.path.join("work.txt").exists() && tree.path.join("loose.txt").exists(), "the work is still there");
     assert!(git_output(&pair.repo, &["branch", "--list", &tree.branch]).contains(&tree.branch), "the branch is kept");
-    assert!(pair.fx.store.load_agent(pair.old).is_err(), "the old record is gone");
+    assert!(pair.fx.store.load_agent(pair.old).is_err(), "the old record left the list of agents");
     pair.phone.overview_where(|o| agent(o, pair.new).is_some_and(running));
 
-    pair.phone.send(&PhoneMsg::Stop { agent: pair.new });
-    pair.phone.overview_where(|o| agent(o, pair.new).is_some_and(|a| a.state == AgentState::Exited));
-    pair.phone.send(&PhoneMsg::Remove { agent: pair.new });
-    let deadline = Instant::now() + TIMEOUT;
+    purge(&mut pair, old_item);
+    assert!(tree.path.join("loose.txt").exists(), "deleting the old one for good leaves what the continuation uses");
+    assert!(git_output(&pair.repo, &["branch", "--list", &tree.branch]).contains(&tree.branch));
+
+    let new = pair.new;
+    let new_item = stop_and_remove(&mut pair, new);
+    assert!(tree.path.exists(), "nothing is deleted before the item leaves the trash");
+    purge(&mut pair, new_item);
     let kept = |repo: &Path| !git_output(repo, &["branch", "--list", &tree.branch]).is_empty();
-    while (tree.path.exists() || kept(&pair.repo)) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    assert!(!tree.path.exists(), "the last agent that uses the worktree deletes it as before");
-    assert!(!kept(&pair.repo), "and its branch");
+    wait_until("the last user of the worktree deletes it", || !tree.path.exists() && !kept(&pair.repo));
 }
 
 #[test]
@@ -712,10 +758,10 @@ fn removing_the_continuation_first_keeps_the_worktree_of_the_old_agent() {
     let mut pair = a_terminal_continued_in_the_same_worktree();
     let tree = pair.fx.store.load_agent(pair.old).unwrap().worktree.unwrap();
     let new = pair.new;
-    let said = stop_and_remove(&mut pair, new);
-    assert!(said.contains("kept") && said.contains(&format!("#{}", pair.old)), "{said}");
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(tree.path.join("work.txt").exists());
+    let item = stop_and_remove(&mut pair, new);
+    purge(&mut pair, item);
+    assert!(tree.path.join("work.txt").exists(), "the old agent still works in it");
+    assert!(pair.fx.store.load_agent(pair.old).is_ok());
 }
 
 #[test]
@@ -1053,6 +1099,167 @@ fn sessions_are_renamed_and_deleted_and_trust_needs_a_repository() {
         BridgeMsg::Notice { tone: Tone::Error, .. } => Some(()),
         _ => None,
     });
+}
+
+fn start_in_session(phone: &mut Phone, session: &str, cwd: &Path) {
+    phone.send(&PhoneMsg::Start(StartRequest {
+        kind: AgentKind::Terminal,
+        session: session.into(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        task: String::new(),
+        worktree: false,
+        bypass: false,
+        remote_control: false,
+        model: None,
+        effort: None,
+        attachments: Vec::new(),
+        profile: None,
+    }));
+}
+
+#[test]
+fn deleting_a_session_with_agents_sends_them_to_the_trash_together_and_restoring_brings_them_back() {
+    let fx = fixture();
+    let mut phone = Phone::pair(fx.port, &fx.secret);
+    phone.overview_where(|_| true);
+    let cwd = fx.dir.join("project");
+    std::fs::create_dir_all(&cwd).unwrap();
+    phone.send(&PhoneMsg::Session { name: "nightly".into() });
+    phone.overview_where(|overview| overview.sessions.iter().any(|session| session.name == "nightly"));
+    start_in_session(&mut phone, "nightly", &cwd);
+    start_in_session(&mut phone, "nightly", &cwd);
+    let both = phone.overview_where(|overview| {
+        overview.agents.iter().filter(|a| a.session == "nightly" && running(a)).count() == 2
+    });
+    let ids: Vec<AgentId> = both.agents.iter().map(|a| a.id).collect();
+
+    phone.send(&PhoneMsg::DeleteSession { name: "nightly".into() });
+    let (item, agents) = phone.until(|message| match message {
+        BridgeMsg::Trashed { item, name, agents } if name == "nightly" => Some((item, agents)),
+        _ => None,
+    });
+    assert_eq!(agents, 2, "the running agents were stopped and trashed with the session");
+    let gone = phone.overview_where(|overview| {
+        overview.agents.is_empty() && !overview.sessions.iter().any(|session| session.name == "nightly")
+    });
+    assert_eq!(gone.trash, 1, "a session is one item in the trash");
+    let items = trash_list(&mut phone);
+    assert_eq!((items[0].kind, items[0].name.as_str(), items[0].agents), (ItemKind::Session, "nightly", 2));
+
+    phone.send(&PhoneMsg::RestoreTrash { id: item });
+    let back = phone.overview_where(|overview| {
+        overview.sessions.iter().any(|session| session.name == "nightly")
+            && overview.agents.iter().filter(|a| a.session == "nightly").count() == 2
+            && overview.trash == 0
+    });
+    let mut restored: Vec<AgentId> = back.agents.iter().map(|a| a.id).collect();
+    restored.sort_unstable();
+    let mut original = ids;
+    original.sort_unstable();
+    assert_eq!(restored, original, "the same agents are back");
+}
+
+#[test]
+fn emptying_the_trash_deletes_everything_that_is_listed_and_a_deleted_item_cannot_come_back() {
+    let fx = fixture();
+    let mut phone = Phone::pair(fx.port, &fx.secret);
+    phone.overview_where(|_| true);
+    let cwd = fx.dir.join("project");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let first = add_agent(&fx.store, "first", cwd.clone());
+    let second = add_agent(&fx.store, "second", cwd);
+    phone.overview_where(|o| agent(o, first).is_some() && agent(o, second).is_some());
+    for id in [first, second] {
+        std::fs::write(fx.store.home().exit_file(id), r#"{"code":0,"at_ms":1}"#).unwrap();
+    }
+    phone.overview_where(|o| {
+        [first, second].iter().all(|id| agent(o, *id).is_some_and(|a| a.state == AgentState::Exited))
+    });
+    phone.send(&PhoneMsg::Remove { agent: first });
+    let item = trashed_item(&mut phone, "first");
+    phone.send(&PhoneMsg::Remove { agent: second });
+    trashed_item(&mut phone, "second");
+    assert_eq!(trash_list(&mut phone).len(), 2);
+
+    phone.send(&PhoneMsg::EmptyTrash);
+    assert!(trash_list(&mut phone).is_empty());
+    wait_until("both folders are deleted", || {
+        std::fs::read_dir(fx.store.home().trash_dir()).map_or(true, |dir| dir.count() == 0)
+    });
+    phone.send(&PhoneMsg::RestoreTrash { id: item });
+    phone.until(|message| match message {
+        BridgeMsg::Notice { tone: Tone::Error, .. } => Some(()),
+        _ => None,
+    });
+    assert!(fx.store.list_agents().unwrap().is_empty());
+}
+
+#[test]
+fn picking_a_racer_sends_the_others_to_the_trash_and_keeps_their_worktrees_until_the_deadline() {
+    let fx = fixture();
+    let mut phone = Phone::pair(fx.port, &fx.secret);
+    phone.overview_where(|_| true);
+    let repo = fx.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "test@orkai.dev"]);
+    git(&repo, &["config", "user.name", "orkai test"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(
+        repo.join("readme.txt"),
+        "hello
+",
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "start"]);
+    let size = TermSize { rows: 24, cols: 80 };
+    let draft = |name: &str| NewAgent {
+        session: "default".into(),
+        name: name.into(),
+        kind: AgentKind::Terminal,
+        cwd: repo.clone(),
+        task: String::new(),
+    };
+    let winner = fx.hub.launcher().create(draft("winner"), size, true, false, false, Default::default()).unwrap();
+    let loser = fx.hub.launcher().create(draft("loser"), size, true, false, false, Default::default()).unwrap();
+    for id in [winner.id, loser.id] {
+        let mut record = fx.store.load_agent(id).unwrap();
+        record.race = Some(7);
+        fx.store.save_agent(&record).unwrap();
+    }
+    let (win_tree, lose_tree) = (winner.worktree.clone().unwrap(), loser.worktree.clone().unwrap());
+    std::fs::write(
+        win_tree.path.join("won.txt"),
+        "the answer
+",
+    )
+    .unwrap();
+    std::fs::write(
+        lose_tree.path.join("lost.txt"),
+        "the discarded try
+",
+    )
+    .unwrap();
+    phone.overview_where(|o| {
+        [winner.id, loser.id]
+            .iter()
+            .all(|id| agent(o, *id).is_some_and(|a| a.state == AgentState::Idle && a.race == Some(7)))
+    });
+
+    phone.send(&PhoneMsg::Pick { agent: winner.id });
+    let item = trashed_item(&mut phone, "loser");
+    let after = phone.overview_where(|o| agent(o, loser.id).is_none() && o.trash == 1);
+    assert!(agent(&after, winner.id).is_some(), "the winner stays");
+    assert!(lose_tree.path.join("lost.txt").exists(), "the discarded work waits in its worktree");
+    assert!(!git_output(&repo, &["branch", "--list", &lose_tree.branch]).is_empty(), "and its branch");
+    assert_eq!(trash_list(&mut phone)[0].name, "loser");
+
+    phone.send(&PhoneMsg::PurgeTrash { id: item });
+    wait_until("the loser worktree is deleted at the end", || {
+        !lose_tree.path.exists() && git_output(&repo, &["branch", "--list", &lose_tree.branch]).is_empty()
+    });
+    assert!(win_tree.path.exists(), "the winner worktree is not touched");
 }
 
 fn git(dir: &Path, args: &[&str]) {

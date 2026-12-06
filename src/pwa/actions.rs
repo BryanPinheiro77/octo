@@ -33,6 +33,7 @@ use crate::store::Store;
 use crate::subagents::{self, SubagentWatcher};
 use crate::termfmt;
 use crate::tokens;
+use crate::trash;
 use crate::tui::app::{
     MAX_RACERS, first_line, merge_message, parse_race, race_header, read_tail, review_task, reviewer_for,
 };
@@ -70,6 +71,7 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
     match message {
         PhoneMsg::Stop { agent } => stop(hub, agent, reply),
         PhoneMsg::Remove { agent } => remove(hub, agent, reply),
+        PhoneMsg::Erase { agent } => erase(hub, agent, reply),
         PhoneMsg::Seen { agent } => {
             let _ = hub.send(agent, &ClientMsg::Seen);
         }
@@ -124,13 +126,7 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
             }
             Err(err) => notice(reply, Tone::Error, err.to_string()),
         },
-        PhoneMsg::DeleteSession { name } => match hub.store().delete_session(&name) {
-            Ok(()) => {
-                hub.nudge();
-                notice(reply, Tone::Info, format!("session {name} deleted"));
-            }
-            Err(err) => notice(reply, Tone::Error, err.to_string()),
-        },
+        PhoneMsg::DeleteSession { name } => delete_session(hub, name, reply),
         PhoneMsg::MoveAgent { agent, session } => move_agent(hub, agent, &session, reply),
         PhoneMsg::Trust { cwd, command } => trust(hub, &cwd, command, reply),
         queued @ (PhoneMsg::Enqueue { .. }
@@ -170,6 +166,10 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         PhoneMsg::Consumption => {
             let _ = reply.send(Event::Reply(BridgeMsg::Consumption(hub.consumption())));
         }
+        PhoneMsg::Trash => send_trash(hub, reply),
+        PhoneMsg::RestoreTrash { id } => restore_trash(hub, id, reply),
+        PhoneMsg::PurgeTrash { id } => purge_trash(hub, trash::claim_item(hub.store().home(), id, now_ms()), reply),
+        PhoneMsg::EmptyTrash => purge_trash(hub, trash::claim_all(hub.store().home(), now_ms()), reply),
         PhoneMsg::Search { id, query, want } => search(hub, id, query, want, reply),
         PhoneMsg::Orchestrator => match hub.orchestrator() {
             Some(octo) => octo.show(hub, reply),
@@ -262,6 +262,26 @@ pub(crate) fn retire_agents(hub: &Hub, agents: &[AgentId]) {
     }
 }
 
+fn changed_files(hub: &Hub, agent: AgentId) -> Option<u32> {
+    hub.agent_view(agent).and_then(|view| view.changes).and_then(|changes| u32::try_from(changes.files).ok())
+}
+
+fn trashed(hub: &Hub, put: trash::Put, name: String, agents: usize, reply: &Sender<Event>) -> std::io::Result<()> {
+    hub.nudge();
+    hub.purge_in_background(put.evicted, Some(reply.clone()));
+    if let Some(problem) = put.problem {
+        notice(reply, Tone::Error, problem);
+    }
+    let _ = reply.send(Event::Reply(BridgeMsg::Trashed { item: put.item, name, agents }));
+    Ok(())
+}
+
+pub(crate) fn trash_stopped(hub: &Hub, record: AgentRecord, reply: &Sender<Event>) -> std::io::Result<()> {
+    let changed = changed_files(hub, record.id);
+    let put = trash::put(hub.store(), None, &[(record.id, changed)], now_ms()).map_err(std::io::Error::other)?;
+    trashed(hub, put, record.name, 1, reply)
+}
+
 pub(crate) fn remove_stopped(hub: &Hub, record: AgentRecord, reply: &Sender<Event>) -> std::io::Result<()> {
     hub.store().remove_agent(record.id)?;
     hub.nudge();
@@ -286,10 +306,103 @@ fn remove(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {
         return notice(reply, Tone::Warn, format!("stop {} before removing it", record.name));
     }
     let name = record.name.clone();
+    if let Err(err) = trash_stopped(hub, record, reply) {
+        notice(reply, Tone::Error, format!("could not remove {name}: {err}"));
+    }
+}
+
+fn erase(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {
+    let Some(record) = hub.record(agent) else { return };
+    if !is_stopped(hub, agent) {
+        return notice(reply, Tone::Warn, format!("stop {} before removing it", record.name));
+    }
+    let name = record.name.clone();
     match remove_stopped(hub, record, reply) {
         Ok(()) => notice(reply, Tone::Info, format!("{name} removed")),
         Err(err) => notice(reply, Tone::Error, format!("could not remove {name}: {err}")),
     }
+}
+
+const SESSION_WAIT: Duration = Duration::from_secs(20);
+
+fn delete_session(hub: &Arc<Hub>, name: String, reply: &Sender<Event>) {
+    let members: Vec<AgentRecord> =
+        hub.store().list_agents().unwrap_or_default().into_iter().filter(|record| record.session == name).collect();
+    if members.is_empty() {
+        return match hub.store().delete_session(&name) {
+            Ok(()) => {
+                hub.nudge();
+                notice(reply, Tone::Info, format!("session {name} deleted"));
+            }
+            Err(err) => notice(reply, Tone::Error, err.to_string()),
+        };
+    }
+    for member in members.iter().filter(|member| !is_stopped(hub, member.id)) {
+        let _ = hub.send(member.id, &ClientMsg::Kill);
+    }
+    let (hub, reply) = (Arc::clone(hub), reply.clone());
+    spawn("orkai-pwa-trash-session", move || {
+        let deadline = Instant::now() + SESSION_WAIT;
+        while members.iter().any(|member| !is_stopped(&hub, member.id)) {
+            if Instant::now() >= deadline {
+                return notice(&reply, Tone::Warn, format!("stop the agents of {name} before deleting it"));
+            }
+            thread::sleep(DISCARD_POLL);
+        }
+        if let Err(err) = trash_session(&hub, &name, &reply) {
+            notice(&reply, Tone::Error, format!("could not delete {name}: {err}"));
+        }
+    });
+}
+
+fn trash_session(hub: &Hub, name: &str, reply: &Sender<Event>) -> std::io::Result<()> {
+    let store = hub.store();
+    let session = store.load_sessions()?.into_iter().find(|session| session.name == name);
+    let Some(session) = session else {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("session {name} not found")));
+    };
+    let agents: Vec<(AgentId, Option<u32>)> = store
+        .list_agents()?
+        .into_iter()
+        .filter(|record| record.session == name)
+        .map(|record| (record.id, changed_files(hub, record.id)))
+        .collect();
+    let put = trash::put(store, Some(session), &agents, now_ms()).map_err(std::io::Error::other)?;
+    let count = put.moved;
+    if put.problem.is_none() {
+        store.delete_session(name)?;
+    }
+    trashed(hub, put, name.to_string(), count, reply)
+}
+
+fn send_trash(hub: &Hub, reply: &Sender<Event>) {
+    let _ = reply.send(Event::Reply(BridgeMsg::Trash { items: hub.trash_items() }));
+}
+
+fn restore_trash(hub: &Hub, id: u64, reply: &Sender<Event>) {
+    match trash::restore(hub.store(), id, &hub.routine_session(), now_ms()) {
+        Ok(restored) => {
+            hub.nudge();
+            match restored.problem {
+                Some(problem) => notice(reply, Tone::Warn, problem),
+                None => notice(reply, Tone::Success, format!("{} restored", restored.name)),
+            }
+        }
+        Err(problem) => notice(reply, Tone::Error, problem),
+    }
+    send_trash(hub, reply);
+}
+
+fn purge_trash(hub: &Hub, claimed: Result<Vec<trash::Entry>, String>, reply: &Sender<Event>) {
+    match claimed {
+        Ok(claimed) if claimed.is_empty() => {}
+        Ok(claimed) => {
+            hub.purge_in_background(claimed, Some(reply.clone()));
+            notice(reply, Tone::Info, "deleted for good");
+        }
+        Err(problem) => notice(reply, Tone::Error, problem),
+    }
+    send_trash(hub, reply);
 }
 
 pub(crate) fn rename_agent(hub: &Hub, agent: AgentId, name: &str) -> Result<Option<(String, String)>, String> {

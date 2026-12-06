@@ -13,6 +13,7 @@ use crate::orchestrator::relay;
 use crate::paths::{Home, create_private_dir};
 use crate::queue::Queue;
 use crate::tokens::Tokens;
+use crate::trash;
 use crate::util::{lock, now_ms};
 
 const QUEUE_LOCK_WAIT: Duration = Duration::from_secs(1);
@@ -160,17 +161,19 @@ impl Store {
         fsutil::read_json(&self.home.agent_file(id))
     }
 
-    fn max_agent_id(&self) -> io::Result<AgentId> {
+    pub(crate) fn max_agent_id(&self) -> io::Result<AgentId> {
+        let trashed = trash::load(&self.home).reserved_ids().max().unwrap_or(0);
         let entries = match fs::read_dir(self.home.agents_dir()) {
             Ok(entries) => entries,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(trashed),
             Err(err) => return Err(err),
         };
         Ok(entries
             .flatten()
             .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<AgentId>().ok()))
             .max()
-            .unwrap_or(0))
+            .unwrap_or(0)
+            .max(trashed))
     }
 
     pub fn create_agent(&self, draft: NewAgent) -> io::Result<AgentRecord> {

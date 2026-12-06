@@ -20,6 +20,7 @@ import {
 } from './state.js';
 import { openPullRequest } from './prmenu.js';
 import { toast } from './toast.js';
+import { KEEP_DAYS } from './trash.js';
 import { send } from './transport.js';
 
 export const COMMANDS = [
@@ -104,14 +105,14 @@ export async function renameSession(name, arg) {
 }
 
 export async function deleteSession(name) {
-  const sure = await confirm({ title: t('Delete the session {name}?', { name }), text: t('Only a session without agents can be deleted.'), action: t('Delete'), danger: true });
+  const sure = await confirm({ title: t('Delete the session {name}?', { name }), text: t('Its agents are stopped and move to the trash with the session for {days} days.', { days: KEEP_DAYS }), action: t('Delete'), danger: true });
   if (sure) send({ type: 'deleteSession', name });
 }
 
 async function pick(agent) {
   const sure = await confirm({
     title: t('Pick {name}?', { name: agent.name }),
-    text: t('{branch} is merged into the repository and the other agents of the race are stopped and deleted with their worktrees.', { branch: agent.branch }),
+    text: t('{branch} is merged into the repository and the other agents of the race are stopped and moved to the trash with their worktrees.', { branch: agent.branch }),
     action: t('Pick'),
     danger: true,
   });

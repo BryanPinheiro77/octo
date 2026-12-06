@@ -37,6 +37,8 @@ import { showConsumption } from './consumptionview.js';
 import { initSearchView, onSearchResults } from './searchview.js';
 import { onModelsHeard, onProfile } from './profilesview.js';
 import { onRoutine } from './routinesview.js';
+import { onTrash, trashShown } from './trashview.js';
+import { trashMessage, trashedNotice } from './trash.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
 import { findAgent, inSession, now, saveTabs, selectSession, setGridSize, setView, state, visible } from './state.js';
 import { initStatusBar, renderStatusBar } from './statusbar.js';
@@ -480,6 +482,15 @@ function onMessage(message) {
     case 'consumption':
       showConsumption(message);
       break;
+    case 'trash':
+      onTrash(message);
+      break;
+    case 'trashed': {
+      const trashed = trashedNotice(message);
+      toast(trashed.text, 'info', { label: trashed.action.label, run: () => send(trashed.action.message) });
+      if (trashShown()) send(trashMessage());
+      break;
+    }
     case 'searchResults':
       if (onSearchResults(message)) render();
       break;

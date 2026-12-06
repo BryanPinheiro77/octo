@@ -9,7 +9,7 @@ import { prItems } from './prmenu.js';
 import { agentMuteItems } from './mutemenu.js';
 import { DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN, OCTO_RAIL_DEFAULT, OCTO_RAIL_MAX, OCTO_RAIL_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, SPINNER, USAGE_FOLDED, USAGE_WARN, WEEKLY_USAGE, agentTip, alive, detailsWidth, duration, flyoutPlace, glyph, kindColor, kindMark, label, octoRailWidth, plural, resetMoment, sessionMark, shortModel, sidebarWidth, subagentLine, usageColor, usageOrder, usageShown } from './format.js';
 import { language, t } from './i18n.js';
-import { ICON_BOOKMARK, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_DETAILS_COLLAPSE, ICON_DETAILS_EXPAND, ICON_PLUS, ICON_SIDEBAR_COLLAPSE, ICON_SIDEBAR_EXPAND, providerIcon } from './icons.js';
+import { ICON_BOOKMARK, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_DETAILS_COLLAPSE, ICON_DETAILS_EXPAND, ICON_PLUS, ICON_SIDEBAR_COLLAPSE, ICON_SIDEBAR_EXPAND, ICON_TRASH, providerIcon } from './icons.js';
 import { hideTip, motionMs } from './motion.js';
 import { agents, currentView, currentViews, inSession, now, selectSession, sessionAgents, state, toggleExpanded, toggleUsage } from './state.js';
 import { send } from './transport.js';
@@ -17,6 +17,8 @@ import { ringTip, usageRing } from './usageview.js';
 import { consumptionMessage } from './consumptionview.js';
 import { openViewMenu } from './viewmenu.js';
 import { viewCounts } from './views.js';
+import { openTrash } from './trashview.js';
+import { KEEP_DAYS, trashCount } from './trash.js';
 
 const WIDTH_KEY = 'octo.sidebar';
 const DETAILS_WIDTH_KEY = 'octo.details';
@@ -405,6 +407,28 @@ function renderViews() {
   host.replaceChildren(...views.map((view) => viewRow(view, counts.get(view.id), Boolean(active) && active.id === view.id, modified && active.id === view.id)));
 }
 
+function renderTrash() {
+  const count = trashCount(state.overview);
+  const section = $('trash-section');
+  section.hidden = count === 0;
+  const host = $('trash-entry');
+  if (!count) {
+    host.dataset.signature = '';
+    return;
+  }
+  if (host.dataset.signature === String(count)) return;
+  host.dataset.signature = String(count);
+  host.replaceChildren(
+    h(
+      'button',
+      { class: 'session-row view-row', type: 'button', title: t('Deleted agents and sessions stay here for {days} days, with their worktrees and history.', { days: KEEP_DAYS }), onclick: openTrash },
+      h('span', { class: 'chevron' }, svg(ICON_TRASH)),
+      h('span', { class: 'session-name' }, t('Trash')),
+      h('span', { class: 'session-count' }, String(count)),
+    ),
+  );
+}
+
 export function renderSidebar(onSelect, onOpen) {
   $('host').textContent = state.host;
   const overview = state.overview;
@@ -430,6 +454,7 @@ export function renderSidebar(onSelect, onOpen) {
     renderRail(overview.sessions, onSelect, onOpen);
   }
   renderViews();
+  renderTrash();
   renderUsage();
   paintFlyout();
 }

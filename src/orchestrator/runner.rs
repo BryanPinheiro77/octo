@@ -1393,7 +1393,7 @@ impl Orchestrator {
                 if !actions::is_stopped(hub, agent) {
                     return format!("Could not remove {name}: stop it first");
                 }
-                match actions::remove_stopped(hub, record, reply) {
+                match actions::trash_stopped(hub, record, reply) {
                     Ok(()) => format!("Removed {name}"),
                     Err(err) => format!("Could not remove {name}: {err}"),
                 }

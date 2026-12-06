@@ -31,6 +31,7 @@ import { t } from './i18n.js';
 import { ICON_BRANCH, ICON_STOP, ICON_TRASH } from './icons.js';
 import { mark, usesKai } from './brand.js';
 import { sleeping } from './kai.js';
+import { KEEP_DAYS } from './trash.js';
 import { glide, motion, reducedMotion, rise, slideThumb } from './motion.js';
 import { renderFilterBar, noMatches } from './filterbar.js';
 import { queueable, queued } from './queue.js';
@@ -47,15 +48,8 @@ async function stopAgent(agent) {
   if (sure) send({ type: 'stop', agent: agent.id });
 }
 
-async function removeAgent(agent) {
-  const worktree = agent.branch ? ` ${t('Its worktree and the {branch} branch are deleted too.', { branch: agent.branch })}` : '';
-  const sure = await confirm({
-    title: t('Remove {name}?', { name: agent.name }),
-    text: `${t('The agent and its recorded output are deleted.')}${worktree}`,
-    action: t('Remove'),
-    danger: true,
-  });
-  if (sure) send({ type: 'remove', agent: agent.id });
+function removeAgent(agent) {
+  send({ type: 'remove', agent: agent.id });
 }
 
 export function stopOrRemove(agent) {
@@ -183,10 +177,9 @@ async function stopIdle() {
 async function removeStopped() {
   const targets = idleStopped(visible());
   if (!targets.length) return;
-  const worktrees = targets.some((agent) => agent.branch) ? ` ${t('Their worktrees and branches are deleted too.')}` : '';
   const sure = await confirm({
     title: t('Remove {agents}?', { agents: plural(targets.length, t('stopped agent'), t('stopped agents')) }),
-    text: `${t('The agents and their recorded output are deleted.')}${worktrees}`,
+    text: t('They move to the trash for {days} days, with their worktrees and history.', { days: KEEP_DAYS }),
     action: t('Remove all'),
     danger: true,
   });

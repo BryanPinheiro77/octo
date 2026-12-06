@@ -52,6 +52,10 @@ fn is_transient(err: &io::Error) -> bool {
     matches!(err.kind(), io::ErrorKind::PermissionDenied) || err.raw_os_error() == Some(32)
 }
 
+pub fn move_path(from: &Path, to: &Path) -> io::Result<()> {
+    replace_file(from, to)
+}
+
 pub fn write_if_changed(path: &Path, data: &[u8]) -> io::Result<bool> {
     if fs::read(path).is_ok_and(|current| current == data) {
         return Ok(false);

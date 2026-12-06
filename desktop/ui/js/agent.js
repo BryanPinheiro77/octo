@@ -67,15 +67,8 @@ async function stop(agent) {
   if (sure) send({ type: 'stop', agent: agent.id });
 }
 
-async function remove(agent) {
-  const worktree = agent.branch ? ` ${t('Its worktree and the {branch} branch are deleted too.', { branch: agent.branch })}` : '';
-  const sure = await confirm({
-    title: t('Remove {name}?', { name: agent.name }),
-    text: `${t('The agent and its recorded output are deleted.')}${worktree}`,
-    action: t('Remove'),
-    danger: true,
-  });
-  if (sure) send({ type: 'remove', agent: agent.id });
+function remove(agent) {
+  send({ type: 'remove', agent: agent.id });
 }
 
 export async function merge(agent) {

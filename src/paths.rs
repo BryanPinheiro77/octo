@@ -70,6 +70,14 @@ impl Home {
         self.agents_dir().join(id.to_string())
     }
 
+    pub fn trash_dir(&self) -> PathBuf {
+        self.root.join("trash")
+    }
+
+    pub fn trashed_dir(&self, entry: u64) -> PathBuf {
+        self.trash_dir().join(entry.to_string())
+    }
+
     pub fn agent_file(&self, id: AgentId) -> PathBuf {
         self.agent_dir(id).join("agent.json")
     }

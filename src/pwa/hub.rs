@@ -30,7 +30,7 @@ use crate::protocol::{ClientMsg, HolderMsg};
 use crate::pullrequest::{self, PrState, Problem, Runner, Status, System};
 use crate::pwa::protocol::{
     AgentView, BridgeMsg, ChangeCount, HandoffView, Overview, PhoneMsg, PrView, ProfileLink, RoutineAlertView,
-    RoutineLink, SessionView, SubagentView, UsageEntry, UsageWindow,
+    RoutineLink, SessionView, SubagentView, Tone, UsageEntry, UsageWindow,
 };
 use crate::pwa::push;
 use crate::queue::{self, Queue};
@@ -39,6 +39,7 @@ use crate::search::Want;
 use crate::store::Store;
 use crate::subagents::{self, Subagent, SubagentWatcher};
 use crate::tokens::{self, Breakdown, Source, TokenView, Tokens};
+use crate::trash::{self, Trash};
 use crate::tui::format::{display_path, project_label};
 use crate::tui::render::{USAGE_MONTHLY_LABEL, USAGE_SESSION_LABEL, USAGE_WEEKLY_LABEL};
 use crate::tui::theme;
@@ -52,6 +53,7 @@ const RESCAN_EVERY: Duration = Duration::from_secs(1);
 const SCAN_EVERY: Duration = Duration::from_secs(2);
 const FRESH_RECORD_MS: u64 = 60_000;
 const ROUTINES_EVERY: Duration = Duration::from_secs(30);
+const TRASH_EVERY: Duration = Duration::from_secs(300);
 const TOKENS_EVERY: Duration = Duration::from_secs(15);
 const TOKENS_RECENT_MS: u64 = 10 * 60 * 1_000;
 const MAX_TOKEN_READS: usize = 40;
@@ -303,6 +305,23 @@ impl RememberedProfiles {
     }
 }
 
+struct RememberedTrash {
+    trash: Trash,
+    stamp: trash::Stamp,
+}
+
+impl RememberedTrash {
+    fn read(home: &Home) -> Self {
+        Self { stamp: trash::stamp(home), trash: trash::load(home) }
+    }
+
+    fn refresh(&mut self, home: &Home) {
+        if trash::stamp(home) != self.stamp {
+            *self = Self::read(home);
+        }
+    }
+}
+
 struct RememberedRoutines {
     routines: Routines,
     stamp: routines::Stamp,
@@ -382,6 +401,7 @@ struct Inner {
     checks_busy: bool,
     checks_after: AgentId,
     routines_at: Option<Instant>,
+    trash_at: Option<Instant>,
     relaunching: HashSet<AgentId>,
     continuing: HashSet<AgentId>,
     drained: BTreeMap<AgentId, u64>,
@@ -425,6 +445,7 @@ pub struct Hub {
     views: Mutex<RememberedViews>,
     routines: Mutex<RememberedRoutines>,
     profiles: Mutex<RememberedProfiles>,
+    trash: Mutex<RememberedTrash>,
     raised: Mutex<Raised>,
     jobs: Jobs,
     runner: Arc<dyn Runner>,
@@ -474,6 +495,7 @@ impl Hub {
             views: Mutex::new(RememberedViews::read(launcher.store().home())),
             routines: Mutex::new(RememberedRoutines::read(launcher.store().home())),
             profiles: Mutex::new(RememberedProfiles::read(launcher.store().home())),
+            trash: Mutex::new(RememberedTrash::read(launcher.store().home())),
             raised: Mutex::new(Raised::default()),
             store: launcher.store().clone(),
             scanners: Mutex::new(Scanners {
@@ -637,6 +659,44 @@ impl Hub {
         }
         self.nudge();
         Ok(())
+    }
+
+    pub fn trash_count(&self) -> usize {
+        let mut remembered = lock(&self.trash);
+        remembered.refresh(self.store.home());
+        remembered.trash.count(now_ms())
+    }
+
+    pub fn trash_items(&self) -> Vec<trash::Item> {
+        trash::load(self.store.home()).items(now_ms())
+    }
+
+    pub(crate) fn purge_in_background(&self, claimed: Vec<trash::Entry>, reply: Option<Sender<Event>>) {
+        if claimed.is_empty() {
+            return;
+        }
+        let store = self.store.clone();
+        crate::pwa::actions::spawn("orkai-trash-purge", move || {
+            for problem in trash::purge(&store, &claimed, now_ms()) {
+                if let Some(reply) = &reply {
+                    crate::pwa::actions::notice(reply, Tone::Error, problem);
+                }
+            }
+        });
+        self.nudge();
+    }
+
+    fn run_trash(&self) {
+        {
+            let mut inner = self.inner();
+            if inner.trash_at.is_some_and(|at| at.elapsed() < TRASH_EVERY) {
+                return;
+            }
+            inner.trash_at = Some(Instant::now());
+        }
+        if let Ok(claimed) = trash::claim_expired(self.store.home(), now_ms(), trash::MAX_PURGES_PER_TICK) {
+            self.purge_in_background(claimed, None);
+        }
     }
 
     pub fn routines(&self) -> Routines {
@@ -1244,6 +1304,7 @@ impl Hub {
             self.refresh_checks();
             self.continue_exhausted();
             self.run_routines();
+            self.run_trash();
             self.refresh_scan();
             self.refresh_tokens();
             let inner = self.inner();
@@ -1558,6 +1619,7 @@ impl Hub {
             views: self.views().views().to_vec(),
             routines,
             profiles: self.profiles().profiles().iter().map(Profile::summary).collect(),
+            trash: self.trash_count(),
             routine_alerts: lock(&self.raised).list.clone(),
             plan_warn: self.plan_warn(),
             handoff: self.handoff_views(inner),
@@ -2255,6 +2317,42 @@ mod tests {
         assert_eq!(bridge.views().views().len(), 1);
         assert_eq!(views::load(store.home()).views().len(), 1);
         assert!(desktop.delete_view(shown[1].id).is_err(), "it is already gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_trash_count_follows_other_hubs_and_the_expired_are_deleted_by_one_hub_only() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-trash-{}-{}", std::process::id(), now_ms()));
+        let (store, record) = record_of(&dir, 1, 1);
+        let open = || {
+            Hub::new(
+                Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap(),
+                "host".into(),
+            )
+        };
+        let (desktop, bridge) = (open(), open());
+        assert_eq!(desktop.trash_count(), 0);
+        let trashed_at = now_ms();
+        let put = trash::put(&store, None, &[(record.id, None)], trashed_at).unwrap();
+        assert_eq!(desktop.trash_count(), 1, "the other hub sees what was trashed");
+        assert_eq!(desktop.overview(&desktop.inner()).trash, 1);
+        assert_eq!(bridge.trash_items()[0].name, "agent");
+
+        desktop.run_trash();
+        assert_eq!(trash::load(store.home()).entries().len(), 1, "a week has not passed yet");
+        assert!(store.home().trashed_dir(put.item).is_dir());
+
+        let later = trashed_at + trash::KEEP_MS;
+        let claimed = trash::claim_expired(store.home(), later, trash::MAX_PURGES_PER_TICK).unwrap();
+        assert_eq!(claimed.len(), 1, "the first hub to claim it takes it");
+        assert!(trash::claim_expired(store.home(), later, trash::MAX_PURGES_PER_TICK).unwrap().is_empty());
+        desktop.purge_in_background(claimed, None);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while store.home().trashed_dir(put.item).exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!store.home().trashed_dir(put.item).exists());
+        assert_eq!(bridge.trash_count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

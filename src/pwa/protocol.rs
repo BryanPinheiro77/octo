@@ -16,6 +16,7 @@ use crate::queue::Queued;
 use crate::routines::{Draft, Routine, RunResult, Summary};
 use crate::search::{Hit, Want};
 use crate::tokens::{Breakdown, TokenView};
+use crate::trash;
 use crate::views::SavedView;
 
 pub const VERSION: u32 = 2;
@@ -152,6 +153,14 @@ pub enum PhoneMsg {
         id: u64,
     },
     Consumption,
+    Trash,
+    RestoreTrash {
+        id: u64,
+    },
+    PurgeTrash {
+        id: u64,
+    },
+    EmptyTrash,
     Search {
         id: u64,
         query: String,
@@ -177,6 +186,9 @@ pub enum PhoneMsg {
         agent: AgentId,
     },
     Remove {
+        agent: AgentId,
+    },
+    Erase {
         agent: AgentId,
     },
     Seen {
@@ -483,6 +495,14 @@ pub enum BridgeMsg {
     Routine(Routine),
     Profile(Profile),
     Consumption(Breakdown),
+    Trash {
+        items: Vec<trash::Item>,
+    },
+    Trashed {
+        item: u64,
+        name: String,
+        agents: usize,
+    },
     SearchResults {
         id: u64,
         hits: Vec<Hit>,
@@ -558,6 +578,8 @@ pub struct Overview {
     pub routines: Vec<Summary>,
     #[serde(default)]
     pub profiles: Vec<profiles::Summary>,
+    #[serde(default)]
+    pub trash: usize,
     #[serde(default)]
     pub routine_alerts: Vec<RoutineAlertView>,
     #[serde(default = "default_plan_warn")]
@@ -1498,6 +1520,47 @@ mod tests {
         assert_eq!(serde_json::from_str::<PhoneMsg>(r#"{"type":"consumption"}"#).unwrap(), PhoneMsg::Consumption);
         let reply = BridgeMsg::Consumption(Breakdown::default());
         assert_eq!(serde_json::from_value::<BridgeMsg>(serde_json::to_value(&reply).unwrap()).unwrap(), reply);
+    }
+
+    #[test]
+    fn the_trash_is_asked_restored_and_emptied_by_item_and_listed_with_what_each_item_keeps() {
+        for (text, message) in [
+            (r#"{"type":"trash"}"#, PhoneMsg::Trash),
+            (r#"{"type":"restoreTrash","id":4}"#, PhoneMsg::RestoreTrash { id: 4 }),
+            (r#"{"type":"purgeTrash","id":4}"#, PhoneMsg::PurgeTrash { id: 4 }),
+            (r#"{"type":"emptyTrash"}"#, PhoneMsg::EmptyTrash),
+            (r#"{"type":"erase","agent":3}"#, PhoneMsg::Erase { agent: 3 }),
+        ] {
+            assert_eq!(serde_json::from_str::<PhoneMsg>(text).unwrap(), message, "{text}");
+        }
+        let item = trash::Item {
+            id: 4,
+            kind: trash::ItemKind::Session,
+            name: "nightly".into(),
+            agent: None,
+            project: "me/app".into(),
+            session: "nightly".into(),
+            agents: 2,
+            trashed_at: 10,
+            expires_at: 20,
+            worktrees: 1,
+            branch: None,
+            changed: Some(3),
+        };
+        let reply = BridgeMsg::Trash { items: vec![item] };
+        let sent = serde_json::to_value(&reply).unwrap();
+        assert_eq!(sent["type"], "trash");
+        assert_eq!(sent["items"][0]["kind"], "session");
+        assert_eq!(sent["items"][0]["expiresAt"], 20);
+        assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), reply);
+        let moved = serde_json::to_value(BridgeMsg::Trashed { item: 4, name: "nightly".into(), agents: 2 }).unwrap();
+        assert_eq!(moved, serde_json::json!({"type": "trashed", "item": 4, "name": "nightly", "agents": 2}));
+        let old = r#"{"host":"pc","now":1,"session":"s","sessions":[],"agents":[],"whereDir":"/","dirs":{},"worktree":false,"kinds":[]}"#;
+        assert_eq!(
+            serde_json::from_str::<Overview>(old).unwrap().trash,
+            0,
+            "an overview without a trash reads as empty"
+        );
     }
 
     #[test]
