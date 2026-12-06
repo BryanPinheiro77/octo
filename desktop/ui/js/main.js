@@ -8,6 +8,7 @@ import { DESKTOP_CHANNEL, alertFires, quietHere, rulesOf } from './mute.js';
 import { renderBoard, renderHead, spinBoard, stopOrRemove, tickBoard } from './board.js';
 import { mark, usesKai } from './brand.js';
 import { checksAlert, checksNotice, detectChecksAlerts } from './pr.js';
+import { detectRoutineAlerts, routineAlert, routineNotice } from './routines.js';
 import { askPrPreview, askToFix } from './prmenu.js';
 import { initQueue } from './queue.js';
 import { initComposer, renderComposer, renderPalette, setCommandRunner, toggleWorktree } from './composer.js';
@@ -31,7 +32,7 @@ import { initNotes } from './notes.js';
 import { initOcto, renderOcto, renderOctoNav, showActivity, showInstructions, tickOcto } from './octo.js';
 import { needsCount, orchestratorView, viewRequest } from './orchestrator.js';
 import { openPairing, watchPhone } from './pair.js';
-import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, watchInstalls } from './settings.js';
+import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, showRoutines, watchInstalls } from './settings.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
 import { findAgent, inSession, now, saveTabs, selectSession, setGridSize, setView, state, visible } from './state.js';
 import { initStatusBar, renderStatusBar } from './statusbar.js';
@@ -65,7 +66,7 @@ let terminal = null;
 let watchedState = null;
 let pageAfterReload = null;
 let agentAfterReload = null;
-const alerting = { previous: new Map(), last: new Map(), checks: new Map(), remembered: new Map(), title: null };
+const alerting = { previous: new Map(), last: new Map(), checks: new Map(), remembered: new Map(), routines: new Map(), title: null };
 
 function sessionNames() {
   return state.overview ? state.overview.sessions.map((session) => session.name) : [];
@@ -296,7 +297,9 @@ function raiseAlerts(agents) {
   alerting.checks = failing.signatures;
   alerting.remembered = failing.remembered;
   for (const item of failing.remember) send({ type: 'prAlerted', agent: item.agent, signature: item.signature });
-  const alerts = [...finished, ...failing.alerts.map(checksAlert)];
+  const ended = detectRoutineAlerts(alerting.routines, agents);
+  alerting.routines = ended.results;
+  const alerts = [...finished, ...failing.alerts.map(checksAlert), ...ended.alerts.map(routineAlert)];
   const scope = currentScope();
   if (alerts.length) {
     const rules = rulesOf(state.overview);
@@ -305,6 +308,7 @@ function raiseAlerts(agents) {
     const context = filterContext(agents, state.usage || [], agents);
     for (const alert of finished) if (alertFires(rules, alert, DESKTOP_CHANNEL, now(), outside)) toast(notice(alert).text, notice(alert).tone);
     for (const agent of failing.alerts) if (alertFires(rules, checksAlert(agent), DESKTOP_CHANNEL, now(), outside)) toast(checksNotice(agent), 'warn', { label: t('Ask the agent to fix'), run: () => askToFix(agent) });
+    for (const item of ended.alerts) if (alertFires(rules, routineAlert(item), DESKTOP_CHANNEL, now(), outside)) toast(routineNotice(item).text, routineNotice(item).tone);
     const facts = (alert) => ({ ...alert, facts: focusFacts(byId.get(alert.id), context) });
     invoke('alert', { alerts: alerts.map(facts), language: language(), remote: Boolean(REMOTE) }).catch((err) => toast(t('could not alert: {error}', { error: err }), 'warn'));
   }
@@ -376,6 +380,7 @@ function onMessage(message) {
       }
       raiseAlerts(message.agents);
       render();
+      if (state.active === 'settings') showRoutines();
       if (remoteView) remoteView.settle();
       reopenTerminal();
       if (agentAfterReload !== null) {

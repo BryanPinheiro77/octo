@@ -10,6 +10,7 @@ use crate::mute::{Focus, FocusOn, Rule, Target};
 use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserAnswer};
 use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
+use crate::routines::{Draft, Routine, RunResult};
 use crate::views::SavedView;
 
 pub const VERSION: u32 = 2;
@@ -110,6 +111,23 @@ pub enum PhoneMsg {
         by: i32,
     },
     DeleteView {
+        id: u64,
+    },
+    SaveRoutine {
+        routine: Draft,
+    },
+    UpdateRoutine {
+        id: u64,
+        routine: Draft,
+    },
+    DeleteRoutine {
+        id: u64,
+    },
+    ToggleRoutine {
+        id: u64,
+        enabled: bool,
+    },
+    RunRoutine {
         id: u64,
     },
     Paste {
@@ -498,6 +516,8 @@ pub struct Overview {
     pub focus: Option<Focus>,
     #[serde(default)]
     pub views: Vec<SavedView>,
+    #[serde(default)]
+    pub routines: Vec<Routine>,
     #[serde(default = "default_plan_warn")]
     pub plan_warn: u8,
     #[serde(default)]
@@ -560,6 +580,15 @@ pub struct AgentView {
     pub continued_in: Option<AgentId>,
     #[serde(default)]
     pub pr: Option<PrView>,
+    #[serde(default)]
+    pub routine: Option<RoutineLink>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineLink {
+    pub id: u64,
+    pub result: RunResult,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -706,6 +735,7 @@ pub struct PlaceView {
 mod tests {
     use super::*;
     use crate::mute::Channel;
+    use crate::routines::{Missed, Schedule};
 
     #[test]
     fn a_phone_has_no_message_that_installs_an_agent() {
@@ -809,6 +839,20 @@ mod tests {
             (r#"{"type":"renameView","id":2,"name":"Claude"}"#, PhoneMsg::RenameView { id: 2, name: "Claude".into() }),
             (r#"{"type":"moveView","id":2,"by":-1}"#, PhoneMsg::MoveView { id: 2, by: -1 }),
             (r#"{"type":"deleteView","id":2}"#, PhoneMsg::DeleteView { id: 2 }),
+            (
+                r#"{"type":"saveRoutine","routine":{"name":"Nightly","folder":"/w","agent":"claude","instruction":"update deps","schedule":{"kind":"every","hours":6},"missed":"runOnOpen"}}"#,
+                PhoneMsg::SaveRoutine { routine: routine_draft(Schedule::Every { hours: 6 }, Missed::RunOnOpen) },
+            ),
+            (
+                r#"{"type":"updateRoutine","id":2,"routine":{"name":"Nightly","folder":"/w","agent":"claude","instruction":"update deps","schedule":{"kind":"weekdays","days":[1,5],"at":540}}}"#,
+                PhoneMsg::UpdateRoutine {
+                    id: 2,
+                    routine: routine_draft(Schedule::Weekdays { days: vec![1, 5], at: 540 }, Missed::Skip),
+                },
+            ),
+            (r#"{"type":"deleteRoutine","id":2}"#, PhoneMsg::DeleteRoutine { id: 2 }),
+            (r#"{"type":"toggleRoutine","id":2,"enabled":false}"#, PhoneMsg::ToggleRoutine { id: 2, enabled: false }),
+            (r#"{"type":"runRoutine","id":2}"#, PhoneMsg::RunRoutine { id: 2 }),
             (r#"{"type":"scroll","lines":-3}"#, PhoneMsg::Scroll { lines: -3 }),
             (r#"{"type":"peek","agents":[2,5],"rows":6}"#, PhoneMsg::Peek { agents: vec![2, 5], rows: 6 }),
             (r#"{"type":"details","agent":4}"#, PhoneMsg::Details { agent: 4 }),
@@ -1167,6 +1211,43 @@ mod tests {
         let sent = serde_json::to_value(Overview { focus: Some(focus.clone()), ..overview }).unwrap();
         assert_eq!(sent["focus"], serde_json::json!({"on": {"kind": "view", "value": 2}}));
         assert_eq!(serde_json::from_value::<Overview>(sent).unwrap().focus, Some(focus));
+    }
+
+    fn routine_draft(schedule: Schedule, missed: Missed) -> Draft {
+        Draft {
+            name: "Nightly".into(),
+            folder: "/w".into(),
+            agent: AgentKind::Claude,
+            instruction: "update deps".into(),
+            schedule,
+            missed,
+        }
+    }
+
+    #[test]
+    fn an_overview_without_routines_still_reads_and_an_agent_of_a_routine_carries_its_result() {
+        let old = r#"{"host":"pc","now":1,"session":"s","sessions":[],"agents":[],"whereDir":"/","dirs":{},"worktree":false,"kinds":[]}"#;
+        let overview: Overview = serde_json::from_str(old).unwrap();
+        assert!(overview.routines.is_empty());
+        let link = RoutineLink { id: 3, result: RunResult::TestsFailed };
+        assert_eq!(serde_json::to_value(link).unwrap(), serde_json::json!({"id": 3, "result": "testsFailed"}));
+        let routine = Routine {
+            id: 3,
+            name: "Nightly".into(),
+            folder: "/w".into(),
+            agent: AgentKind::Claude,
+            instruction: "update deps".into(),
+            schedule: Schedule::Daily { at: 60 },
+            enabled: true,
+            missed: Missed::Skip,
+            next_due: Some(9),
+            last_run: None,
+            history: Vec::new(),
+        };
+        let sent = serde_json::to_value(Overview { routines: vec![routine.clone()], ..overview }).unwrap();
+        assert_eq!(sent["routines"][0]["nextDue"], 9);
+        let read: Overview = serde_json::from_value(sent).unwrap();
+        assert_eq!(read.routines, [routine]);
     }
 
     #[test]

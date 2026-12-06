@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::config::FULL_VOLUME;
 use crate::fsutil::write_if_changed;
 use crate::model::AgentState;
-use crate::notify::Alert;
+use crate::notify::{Alert, Cause};
 use crate::paths::Home;
 
 pub const SAMPLE_RATE: u32 = 44_100;
@@ -35,7 +35,11 @@ impl Chime {
         if alerts.is_empty() {
             return None;
         }
-        Some(if alerts.iter().any(|alert| alert.state == AgentState::Paused) { Chime::Waiting } else { Chime::Done })
+        Some(if alerts.iter().any(|alert| alert.state == AgentState::Paused || alert.cause == Cause::Routine) {
+            Chime::Waiting
+        } else {
+            Chime::Done
+        })
     }
 
     pub fn file_name(self) -> &'static str {
@@ -248,6 +252,12 @@ mod tests {
         assert_eq!(Chime::for_alerts(&[alert(AgentState::Done)]), Some(Chime::Done));
         assert_eq!(Chime::for_alerts(&[alert(AgentState::Paused)]), Some(Chime::Waiting));
         assert_eq!(Chime::for_alerts(&[alert(AgentState::Done), alert(AgentState::Paused)]), Some(Chime::Waiting));
+    }
+
+    #[test]
+    fn a_failed_routine_chimes_as_something_that_needs_you() {
+        let failed = Alert { cause: Cause::Routine, ..alert(AgentState::Done) };
+        assert_eq!(Chime::for_alerts(&[failed]), Some(Chime::Waiting));
     }
 
     #[test]

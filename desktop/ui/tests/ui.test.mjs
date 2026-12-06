@@ -1341,7 +1341,7 @@ test('every text the app shows has a Portuguese version', async () => {
   assert.ok(keys.size > 200, `only ${keys.size} texts found`);
   for (const key of keys) assert.ok(Object.hasOwn(PT, key), `no Portuguese for: ${key}`);
   const shown = [
-    ...['Appearance', 'Agents', 'Alerts', 'Phone', 'Updates'],
+    ...['Appearance', 'Agents', 'Alerts', 'Routines', 'Phone', 'Updates'],
     ...['running', 'passed', 'failed', 'untrusted'],
     ...[...rust('src/tui/render.rs').matchAll(/USAGE_(?:WEEKLY|MONTHLY)_LABEL: &str = "([^"]+)"/g)].map((match) => match[1]),
     ...[...rust('src/usage.rs').matchAll(/Problem::\w+ => "([^"]+)"/g)].map((match) => match[1]),
@@ -2612,7 +2612,7 @@ test('installing asks first, sends only the kind and is out of reach of the phon
 
 test('settings show one section at a time, so every entry of the nav always does something', () => {
   const settings = readFileSync(join(REPO, 'desktop/ui/js/settings.js'), 'utf8');
-  assert.match(settings, /const SECTIONS = \{ Appearance: appearanceSection, Agents: agentsSection, Alerts: alertsSection, Phone: phoneSection, Updates: updatesSection \};/);
+  assert.match(settings, /const SECTIONS = \{ Appearance: appearanceSection, Agents: agentsSection, Alerts: alertsSection, Routines: \(\) => routinesSection\(openAgent, render\), Phone: phoneSection, Updates: updatesSection \};/);
   assert.match(settings, /h\('div', \{ class: 'settings-content' \}, SECTIONS\[shownSection\]\(\)\)/, 'only the chosen section is on the page');
   assert.match(settings, /'aria-current': String\(name === shownSection\), onclick: \(\) => showSection\(name\)/);
   assert.doesNotMatch(settings, /scrollIntoView|addEventListener\('scroll'/, 'the nav depends on nothing that a short page cannot do');
@@ -4662,4 +4662,122 @@ test('the island shows a Focus pill with the count in its tooltip, and the core 
   const messages = [...rust('src/mute.rs').matchAll(/^const (FOCUS_[A-Z_]+): &str = "([^"]+)";$/gm)].map((found) => found[2]);
   assert.equal(messages.length, 3);
   for (const message of messages) assert.notEqual(translateHub('pt-BR', message), message, message);
+});
+
+const routineForm = (over = {}) => ({
+  name: 'Nightly', folder: '/work/app', agent: 'claude', instruction: 'Update the dependencies', kind: 'daily', time: '09:00', days: [1, 2, 3], hours: 6, missed: 'skip', ...over,
+});
+
+test('the routine editor refuses what the core would refuse, and says which field is wrong', async () => {
+  const { MAX_ROUTINE_INSTRUCTION, MAX_ROUTINE_NAME, MAX_ROUTINES, validateForm } = await import('../js/routines.js');
+  assert.equal(validateForm(routineForm()), null);
+  const field = (over, routines, editing) => (validateForm(routineForm(over), routines, editing) || {}).field;
+  assert.equal(field({ name: '  ' }), 'name');
+  assert.equal(field({ name: 'x'.repeat(MAX_ROUTINE_NAME + 1) }), 'name');
+  assert.equal(field({ name: 'x'.repeat(MAX_ROUTINE_NAME) }), undefined);
+  assert.equal(field({ folder: '' }), 'folder');
+  assert.equal(field({ agent: '' }), 'agent');
+  assert.equal(field({ instruction: ' ' }), 'instruction');
+  assert.equal(field({ instruction: 'x'.repeat(MAX_ROUTINE_INSTRUCTION + 1) }), 'instruction');
+  assert.equal(field({ kind: 'daily', time: '25:00' }), 'time');
+  assert.equal(field({ kind: 'daily', time: '' }), 'time');
+  assert.equal(field({ kind: 'weekdays', days: [] }), 'days');
+  assert.equal(field({ kind: 'weekdays', days: [0] }), undefined);
+  for (const hours of [0, 25, 1.5, 'x', '']) assert.equal(field({ kind: 'every', hours }), 'hours', String(hours));
+  for (const hours of [1, 24, '12']) assert.equal(field({ kind: 'every', hours }), undefined, String(hours));
+  const existing = [{ id: 3, name: 'nightly' }];
+  assert.equal(field({}, existing, null), 'name', 'names are unique without regard to case');
+  assert.equal(field({}, existing, 3), undefined, 'a routine may keep its own name');
+  const full = Array.from({ length: MAX_ROUTINES }, (_, id) => ({ id, name: `r${id}` }));
+  assert.equal(field({ name: 'one more' }, full, null), 'name');
+  assert.equal(field({ name: 'r1' }, full, 1), undefined, 'editing is allowed at the limit');
+});
+
+test('the routine editor builds the messages the core reads and loads a saved routine back', async () => {
+  const { deleteRoutineMessage, draftOf, formOf, runRoutineMessage, saveRoutineMessage, toggleRoutineMessage, updateRoutineMessage } = await import('../js/routines.js');
+  assert.deepEqual(saveRoutineMessage(routineForm({ name: ' Nightly ', instruction: ' go ' })), {
+    type: 'saveRoutine', routine: { name: 'Nightly', folder: '/work/app', agent: 'claude', instruction: 'go', schedule: { kind: 'daily', at: 540 }, missed: 'skip' },
+  });
+  assert.deepEqual(draftOf(routineForm({ kind: 'weekdays', days: [3, 1, 3], time: '07:30', missed: 'runOnOpen' })).schedule, { kind: 'weekdays', days: [1, 3], at: 450 });
+  assert.deepEqual(draftOf(routineForm({ kind: 'every', hours: '4' })).schedule, { kind: 'every', hours: 4 });
+  assert.equal(updateRoutineMessage(7, routineForm()).id, 7);
+  assert.equal(updateRoutineMessage(7, routineForm()).type, 'updateRoutine');
+  assert.deepEqual(deleteRoutineMessage(7), { type: 'deleteRoutine', id: 7 });
+  assert.deepEqual(toggleRoutineMessage(7, false), { type: 'toggleRoutine', id: 7, enabled: false });
+  assert.deepEqual(runRoutineMessage(7), { type: 'runRoutine', id: 7 });
+  const routine = { id: 1, name: 'Nightly', folder: '/w', agent: 'codex', instruction: 'go', schedule: { kind: 'weekdays', days: [1, 5], at: 75 }, missed: 'runOnOpen' };
+  assert.deepEqual(formOf(routine), { name: 'Nightly', folder: '/w', agent: 'codex', instruction: 'go', kind: 'weekdays', time: '01:15', days: [1, 5], hours: 6, missed: 'runOnOpen' });
+});
+
+test('the routine list shows when it runs next and how the last run went', async () => {
+  const { lastResultText, nextRunText, resultTone, scheduleText } = await import('../js/routines.js');
+  const at = (day, hour, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
+  const now = at(5, 10);
+  const routine = (over) => ({ enabled: true, nextDue: null, history: [], ...over });
+  assert.equal(nextRunText(routine({ nextDue: at(5, 23, 5) }), now), 'Today at 23:05');
+  assert.equal(nextRunText(routine({ nextDue: at(6, 9) }), now), 'Tomorrow at 09:00');
+  assert.match(nextRunText(routine({ nextDue: at(8, 9) }), now), / at 09:00$/);
+  assert.equal(nextRunText(routine({ nextDue: at(5, 9) }), now), 'Starting soon');
+  assert.equal(nextRunText(routine({ enabled: false, nextDue: at(6, 9) }), now), 'Off');
+  assert.equal(nextRunText(routine({ nextDue: null }), now), 'Off');
+  assert.equal(lastResultText(routine({}), now), 'Never ran');
+  assert.equal(lastResultText(routine({ history: [{ at: at(5, 8), agent: 4, result: 'testsFailed' }] }), now), 'Tests failed · Today at 08:00');
+  assert.equal(scheduleText({ kind: 'daily', at: 540 }), 'Every day at 09:00');
+  assert.equal(scheduleText({ kind: 'every', hours: 1 }), 'Every hour');
+  assert.equal(scheduleText({ kind: 'every', hours: 6 }), 'Every 6 hours');
+  assert.equal(scheduleText({ kind: 'weekdays', days: [0, 3, 1], at: 75 }), 'Mon, Wed, Sun at 01:15');
+  assert.deepEqual(['testsFailed', 'failed', 'passed', 'done', 'running', 'skippedRunning'].map(resultTone), ['bad', 'bad', 'good', 'good', 'busy', 'quiet']);
+});
+
+test('a routine run raises one done alert, a failed one an alert that mutes and focus cannot hide', async () => {
+  const { detectRoutineAlerts, routineAlert, runsAgent } = await import('../js/routines.js');
+  const { detectAlerts } = await import('../js/alerts.js');
+  const { DESKTOP_CHANNEL, alertFires } = await import('../js/mute.js');
+  const agent = (result, state = 'done') => ({ id: 9, name: 'nightly 2026-12-05', kind: 'claude', state, session: 'default', project: 'dev/app', cwd: '/w', activity: 'Finished', routine: result ? { id: 1, result } : undefined });
+  assert.equal(runsAgent(agent('running')), true);
+  assert.equal(runsAgent(agent('passed')), false);
+  assert.equal(runsAgent(agent(null)), false);
+  const working = detectRoutineAlerts(new Map(), [agent('running', 'working')]);
+  assert.equal(working.alerts.length, 0);
+  assert.equal(working.results.get(9), 'running');
+  assert.equal(detectRoutineAlerts(working.results, [agent('running')]).alerts.length, 0, 'still running');
+  const passed = detectRoutineAlerts(working.results, [agent('passed')]);
+  assert.equal(passed.alerts.length, 1);
+  assert.equal(passed.alerts[0].failed, false);
+  assert.equal(routineAlert(passed.alerts[0]).cause, undefined);
+  assert.equal(detectRoutineAlerts(passed.results, [agent('passed')]).alerts.length, 0, 'it is raised once');
+  const failed = detectRoutineAlerts(working.results, [agent('testsFailed')]);
+  const alert = routineAlert(failed.alerts[0]);
+  assert.equal(alert.cause, 'routine');
+  const everything = [{ target: { kind: 'agent', value: 9 } }, { target: { kind: 'project', value: 'dev/app' } }, { target: { kind: 'channel', value: DESKTOP_CHANNEL } }];
+  assert.equal(alertFires(everything, alert, DESKTOP_CHANNEL, 1, () => true), true, 'a failed routine is never muted');
+  assert.equal(alertFires(everything, routineAlert(passed.alerts[0]), DESKTOP_CHANNEL, 1), false, 'a passing one can be');
+  const generic = detectAlerts(new Map([[9, 'working']]), [agent('running')], null, 1, new Map());
+  assert.equal(generic.alerts.length, 0, 'the generic finished alert waits for the routine verdict');
+});
+
+test('the routine limits, messages and words match the core and have pt-BR texts', async () => {
+  const limits = await import('../js/routines.js');
+  const core = rust('src/routines.rs');
+  const number = (name) => Number(new RegExp(`const ${name}: (?:usize|u8|u16) = ([\\d_]+);`).exec(core)[1].replaceAll('_', ''));
+  assert.equal(number('MAX_ROUTINES'), limits.MAX_ROUTINES);
+  assert.equal(number('MAX_NAME_CHARS'), limits.MAX_ROUTINE_NAME);
+  assert.equal(number('MAX_FOLDER_CHARS'), limits.MAX_ROUTINE_FOLDER);
+  assert.equal(number('MAX_INSTRUCTION_CHARS'), limits.MAX_ROUTINE_INSTRUCTION);
+  assert.equal(number('MAX_EVERY_HOURS'), limits.MAX_EVERY_HOURS);
+  assert.equal(number('MAX_HISTORY'), limits.MAX_ROUTINE_HISTORY);
+  const { PT, translateHub } = await import('../js/i18n.js');
+  const messages = [...core.matchAll(/^(?:pub )?const (?!LOCK_FILE|FILE)[A-Z_]+: &str = "([^"]+)";$/gm)].map((found) => found[1]);
+  assert.ok(messages.length >= 20, 'the messages of the core were found');
+  for (const message of messages) assert.notEqual(translateHub('pt-BR', message), message, message);
+  assert.match(translateHub('pt-BR', 'could not keep the routines: disk full'), /disk full/);
+  for (const text of ['Routines', 'New routine', 'Run now', 'Never ran', 'Routine failed', 'Starting soon', 'Tests failed']) assert.ok(Object.hasOwn(PT, text), text);
+});
+
+test('the routines have their own section in the settings and the overview redraws it', () => {
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  assert.match(main, /if \(state\.active === 'settings'\) showRoutines\(\);/);
+  assert.match(main, /for \(const item of ended\.alerts\)/);
+  const protocol = rust('src/pwa/protocol.rs');
+  for (const kind of ['SaveRoutine', 'UpdateRoutine', 'DeleteRoutine', 'ToggleRoutine', 'RunRoutine']) assert.match(protocol, new RegExp(`${kind} \\{`), kind);
 });

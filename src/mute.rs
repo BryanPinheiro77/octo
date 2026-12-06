@@ -93,7 +93,7 @@ impl Focus {
 }
 
 pub fn asks_for_you(alert: &Alert) -> bool {
-    alert.state != AgentState::Done && alert.cause == Cause::Agent
+    alert.cause == Cause::Routine || (alert.state != AgentState::Done && alert.cause == Cause::Agent)
 }
 
 pub fn fires(rules: &[Rule], alert: &Alert, channel: Channel, now: u64) -> bool {
@@ -334,6 +334,28 @@ mod tests {
             assert!(asks_for_you(&asking(1, "dev/app")));
         }
         assert!(!fires_remote(&[rule(Target::Channel(Channel::Phone), None)], &checks, Channel::Phone, NOW));
+    }
+
+    #[test]
+    fn a_failed_routine_is_a_call_for_you_so_no_mute_and_no_focus_silences_it() {
+        let home = temp_home("routine-failed");
+        let failed = Alert { cause: Cause::Routine, ..done(1, "dev/app") };
+        assert!(asks_for_you(&failed));
+        let everything = [
+            rule(Target::Agent(1), None),
+            rule(Target::Project("dev/app".into()), None),
+            rule(Target::Channel(Channel::Desktop), None),
+            rule(Target::Channel(Channel::Phone), None),
+        ];
+        for channel in [Channel::Desktop, Channel::Phone] {
+            assert!(fires(&everything, &failed, channel, NOW), "{channel:?}");
+            assert!(fires_remote(&everything, &failed, channel, NOW), "{channel:?}");
+        }
+        let mut mutes = focused("project:dev/other", None);
+        mutes.set(Target::Agent(1), None, NOW).unwrap();
+        let normal = done(1, "dev/app");
+        assert_eq!(ids(mutes.deliver(&home, &[failed, normal], Channel::Desktop, false, NOW)), [1]);
+        let _ = std::fs::remove_dir_all(home.root());
     }
 
     #[test]

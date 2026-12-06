@@ -153,7 +153,61 @@ pub fn local_offset_ms(now_ms: u64) -> i64 {
 }
 
 #[cfg(windows)]
-pub fn local_offset_ms(_now_ms: u64) -> i64 {
+pub fn local_offset_ms(now_ms: u64) -> i64 {
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Calendar {
+        year: u16,
+        month: u16,
+        weekday: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        millis: u16,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FileTimeToSystemTime(file: *const FileTime, system: *mut Calendar) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(
+            zone: *const std::ffi::c_void,
+            utc: *const Calendar,
+            local: *mut Calendar,
+        ) -> i32;
+    }
+
+    const FILETIME_EPOCH_MS: u64 = 11_644_473_600_000;
+    const TICKS_PER_MS: u64 = 10_000;
+    let ticks = now_ms.saturating_add(FILETIME_EPOCH_MS).saturating_mul(TICKS_PER_MS);
+    let file = FileTime { low: (ticks & u64::from(u32::MAX)) as u32, high: (ticks >> 32) as u32 };
+    let (mut utc, mut local) = (Calendar::default(), Calendar::default());
+    let converted = unsafe {
+        FileTimeToSystemTime(&file, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+    };
+    if !converted {
+        return current_offset_ms();
+    }
+    let milliseconds = |calendar: &Calendar| {
+        days_from_civil(i64::from(calendar.year), i64::from(calendar.month), i64::from(calendar.day)) * DAY_MS as i64
+            + i64::from(calendar.hour) * 3_600_000
+            + i64::from(calendar.minute) * MINUTE_MS
+            + i64::from(calendar.second) * 1_000
+            + i64::from(calendar.millis)
+    };
+    let offset = (milliseconds(&local) - milliseconds(&utc)) / MINUTE_MS * MINUTE_MS;
+    offset.clamp(-MAX_OFFSET_MS, MAX_OFFSET_MS)
+}
+
+#[cfg(windows)]
+fn current_offset_ms() -> i64 {
     const NAME_UNITS: usize = 32;
     const DATE_FIELDS: usize = 8;
     const DAYLIGHT: u32 = 2;

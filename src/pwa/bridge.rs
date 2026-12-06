@@ -24,7 +24,7 @@ use crate::store::Store;
 use crate::util::{lock, now_ms};
 
 pub const COMMAND: &str = "__pwa";
-pub const VERSION: u32 = 32;
+pub const VERSION: u32 = 33;
 pub const DEFAULT_PORT: u16 = 7470;
 pub const STALE_AFTER_MS: u64 = 15_000;
 pub const LINK_KEY: &str = "k";
@@ -328,6 +328,7 @@ impl State {
             if resumed.elapsed() >= QUEUE_CHECK_EVERY {
                 resumed = Instant::now();
                 hub.resume_queues();
+                hub.resume_routines();
             }
             let (phones, devices) = (hub.phones(), hub.devices());
             let before = lock(&self.info).phones;

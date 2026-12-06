@@ -23,6 +23,7 @@ pub enum Cause {
     #[default]
     Agent,
     Checks(u64),
+    Routine,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +54,7 @@ impl Alert {
     pub fn message(&self) -> String {
         match (self.cause, self.state) {
             (Cause::Checks(pr), _) => format!("{}: checks failing on PR #{pr}", self.name),
+            (Cause::Routine, _) => format!("{}: routine failed", self.name),
             (Cause::Agent, AgentState::Paused) => format!("{} is waiting for you", self.name),
             (Cause::Agent, _) => format!("{} finished", self.name),
         }
@@ -172,6 +174,15 @@ mod tests {
         assert_eq!(serde_json::to_string(&Cause::Checks(17)).unwrap(), r#"{"checks":17}"#);
         assert_eq!(serde_json::from_str::<Cause>(r#""agent""#).unwrap(), Cause::Agent);
         assert_eq!(Cause::default(), Cause::Agent);
+    }
+
+    #[test]
+    fn a_failed_routine_says_so_and_is_read_from_the_window_as_a_plain_word() {
+        let failed = Alert { cause: Cause::Routine, ..alert("nightly 2026-12-05", AgentState::Done) };
+        assert_eq!(failed.message(), "nightly 2026-12-05: routine failed");
+        assert_eq!(summary(std::slice::from_ref(&failed)).as_deref(), Some("nightly 2026-12-05: routine failed"));
+        assert_eq!(serde_json::to_string(&Cause::Routine).unwrap(), r#""routine""#);
+        assert_eq!(serde_json::from_str::<Cause>(r#""routine""#).unwrap(), Cause::Routine);
     }
 
     #[test]

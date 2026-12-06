@@ -74,6 +74,7 @@ pub fn summary(alerts: &[Alert], language: Language) -> Option<String> {
     match alerts {
         [] => None,
         [Alert { cause: Cause::Checks(pr), name, .. }] => Some(format!("{name}: checks falhando no PR #{pr}")),
+        [Alert { cause: Cause::Routine, name, .. }] => Some(format!("{name}: rotina falhou")),
         [alert] if alert.state == AgentState::Paused => Some(format!("{} está esperando você", alert.name)),
         [alert] => Some(format!("{} terminou", alert.name)),
         many => Some(format!("{} agentes precisam de você", many.len())),
@@ -182,6 +183,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(Alert::from(old).cause, Cause::Agent, "a window without the field still works");
+    }
+
+    #[test]
+    fn a_failed_routine_reads_in_both_languages_and_rings_as_waiting() {
+        let view: AlertView = serde_json::from_str(
+            r#"{"id":4,"name":"nightly 2026-12-05","kind":"claude","state":"done","cause":"routine","session":"s","cwd":"/w","activity":"x"}"#,
+        )
+        .unwrap();
+        let alert = Alert::from(view);
+        assert_eq!(alert.cause, Cause::Routine);
+        let english = plan(&Config::default(), std::slice::from_ref(&alert), Language::English);
+        assert_eq!(english.notification.as_deref(), Some("nightly 2026-12-05: routine failed"));
+        assert_eq!(english.chime, Some(Chime::Waiting));
+        let portuguese = plan(&Config::default(), &[alert], Language::Portuguese);
+        assert_eq!(portuguese.notification.as_deref(), Some("nightly 2026-12-05: rotina falhou"));
     }
 
     #[test]

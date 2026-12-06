@@ -14,6 +14,7 @@ use orkai::config::Config;
 use orkai::launch::Launcher;
 use orkai::model::{AgentId, AgentKind, AgentState, LaunchSpec, NewAgent};
 use orkai::paths::Home;
+use orkai::project;
 use orkai::protocol::{ClientMsg, HolderMsg, TermSize};
 use orkai::pwa::crypto::{self, Channel, Ephemeral, Secret, Side};
 use orkai::pwa::hub::{Event, Hub};
@@ -22,6 +23,7 @@ use orkai::pwa::protocol::{
 };
 use orkai::pwa::push;
 use orkai::pwa::server::{OUTDATED, Outbox, Peer, REPLACED, Server, UNPAIRED};
+use orkai::routines::{Draft, Missed, RunResult, Schedule};
 use orkai::store::Store;
 
 const TIMEOUT: Duration = Duration::from_secs(25);
@@ -1665,4 +1667,80 @@ fn restarting_a_stopped_agent_does_not_show_it_working_before_it_reports() {
     phone.send(&PhoneMsg::Restart { agent: id });
     follow(&mut phone, "restart", &mut restarted, |view| view.state == AgentState::Idle && view.started_at.is_some());
     assert!(!restarted.columns().contains(&"working"), "{}", restarted.text());
+}
+
+fn run_a_routine(test: Option<&str>) -> (Fixture, Overview) {
+    let _turn = orkai::util::lock(&ONE_LAUNCH_AT_A_TIME);
+    let fx = fixture();
+    let mut phone = Phone::pair(fx.port, &fx.secret);
+    phone.overview_where(|_| true);
+    let repo = fx.dir.join("routine-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "test@orkai.dev"]);
+    git(&repo, &["config", "user.name", "orkai test"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(
+        repo.join("readme.txt"),
+        "hello
+",
+    )
+    .unwrap();
+    if let Some(command) = test {
+        std::fs::write(repo.join(project::FILE), format!("{{\"test\":\"{command}\"}}")).unwrap();
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "start"]);
+    if test.is_some() {
+        project::trust(fx.store.home(), &project::load(&repo).unwrap().unwrap()).unwrap();
+    }
+    let steps = [Fake::Prompt, Fake::ReadLine, Fake::EndTurn, Fake::Hook("Stop"), Fake::Hang];
+    fx.hub.reconfigure(config_running(AgentKind::Claude, fake_agent(&fx, "routine", &steps))).unwrap();
+    phone.send(&PhoneMsg::SaveRoutine {
+        routine: Draft {
+            name: "Nightly".into(),
+            folder: repo.to_string_lossy().into_owned(),
+            agent: AgentKind::Claude,
+            instruction: "update the dependencies".into(),
+            schedule: Schedule::Every { hours: 24 },
+            missed: Missed::Skip,
+        },
+    });
+    let saved = phone.overview_where(|overview| !overview.routines.is_empty());
+    phone.send(&PhoneMsg::RunRoutine { id: saved.routines[0].id });
+    let shown = phone.overview_where(|overview| {
+        overview
+            .routines
+            .first()
+            .and_then(|routine| routine.history.first())
+            .is_some_and(|run| run.result != RunResult::Running)
+    });
+    (fx, shown)
+}
+
+#[test]
+fn a_routine_started_by_hand_runs_its_agent_in_a_new_worktree_and_ends_done_without_a_test_command() {
+    let (fx, shown) = run_a_routine(None);
+    let run = shown.routines[0].history[0].clone();
+    assert_eq!(run.result, RunResult::Done, "{run:?}");
+    let id = run.agent.expect("the run names its agent");
+    let view = agent(&shown, id).expect("the agent is in the overview");
+    assert!(view.name.starts_with("Nightly 20"), "{}", view.name);
+    assert_eq!(view.task, "update the dependencies");
+    assert_eq!(view.routine.map(|link| link.result), Some(RunResult::Done));
+    let record = fx.store.load_agent(id).unwrap();
+    let tree = record.worktree.expect("a new worktree");
+    assert_eq!(tree.base_branch.as_deref(), Some("main"));
+    assert_ne!(tree.path, fx.dir.join("routine-repo"), "not the project folder itself");
+    assert!(tree.path.starts_with(fx.store.home().worktrees_dir()));
+}
+
+#[test]
+fn a_routine_whose_tests_fail_is_marked_failed_and_one_whose_tests_pass_is_passed() {
+    let (_fx, failed) = run_a_routine(Some("exit 1"));
+    let run = failed.routines[0].history[0].clone();
+    assert_eq!((run.result, run.note.as_str()), (RunResult::TestsFailed, orkai::routines::TESTS_FAILED), "{run:?}");
+    assert_eq!(agent(&failed, run.agent.unwrap()).unwrap().test, Some(orkai::model::TestState::Failed));
+    let (_fx, passed) = run_a_routine(Some("exit 0"));
+    assert_eq!(passed.routines[0].history[0].result, RunResult::Passed);
 }

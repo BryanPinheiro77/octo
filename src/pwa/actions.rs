@@ -23,6 +23,7 @@ use crate::pwa::protocol::{
 };
 use crate::pwa::screen;
 use crate::queue;
+use crate::routines::{self, Routine};
 use crate::skills;
 use crate::store::Store;
 use crate::subagents::{self, SubagentWatcher};
@@ -30,7 +31,7 @@ use crate::tui::app::{
     MAX_RACERS, first_line, merge_message, parse_race, race_header, read_tail, review_task, reviewer_for,
 };
 use crate::tui::format::default_agent_name;
-use crate::util::now_ms;
+use crate::util::{local_offset_ms, now_ms};
 use crate::worktree;
 
 pub const MAX_DIFF_BYTES: usize = 512 * 1024;
@@ -137,6 +138,11 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         PhoneMsg::RenameView { id, name } => reported(hub.rename_view(id, &name), reply),
         PhoneMsg::MoveView { id, by } => reported(hub.move_view(id, by), reply),
         PhoneMsg::DeleteView { id } => reported(hub.delete_view(id), reply),
+        PhoneMsg::SaveRoutine { routine } => reported(hub.save_routine(&routine), reply),
+        PhoneMsg::UpdateRoutine { id, routine } => reported(hub.update_routine(id, &routine), reply),
+        PhoneMsg::DeleteRoutine { id } => reported(hub.delete_routine(id), reply),
+        PhoneMsg::ToggleRoutine { id, enabled } => reported(hub.toggle_routine(id, enabled), reply),
+        PhoneMsg::RunRoutine { id } => reported(hub.run_routine_now(id), reply),
         PhoneMsg::Orchestrator => match hub.orchestrator() {
             Some(octo) => octo.show(hub, reply),
             None => {
@@ -319,6 +325,10 @@ impl Launch {
 }
 
 pub(crate) fn prepare(hub: &Hub, request: StartRequest) -> Result<Launch, String> {
+    prepare_named(hub, request, None)
+}
+
+fn prepare_named(hub: &Hub, request: StartRequest, named: Option<String>) -> Result<Launch, String> {
     let StartRequest { kind, session, cwd, task, worktree, bypass, remote_control, model, effort, attachments } =
         request;
     if !hub.kinds().contains(&kind) {
@@ -340,7 +350,7 @@ pub(crate) fn prepare(hub: &Hub, request: StartRequest) -> Result<Launch, String
     if effort.as_deref().is_some_and(|effort| !models::is_valid_effort(effort)) {
         return Err("that effort level is not valid".to_string());
     }
-    let name = default_agent_name(kind, &task, |name| hub.name_taken(&session, name));
+    let name = named.unwrap_or_else(|| default_agent_name(kind, &task, |name| hub.name_taken(&session, name)));
     let task = task_with_attachments(&task, &files);
     Ok(Launch {
         draft: NewAgent { session, name, kind, cwd, task },
@@ -349,6 +359,24 @@ pub(crate) fn prepare(hub: &Hub, request: StartRequest) -> Result<Launch, String
         remote_control: remote_control && kind == AgentKind::Claude,
         choice: ModelChoice { model, effort },
     })
+}
+
+pub(crate) fn start_routine(hub: &Hub, routine: &Routine, at: u64) -> Result<AgentRecord, String> {
+    let session = hub.routine_session();
+    let name = routines::agent_name(&routine.name, at, local_offset_ms(at), |name| hub.name_taken(&session, name));
+    let request = StartRequest {
+        kind: routine.agent,
+        session,
+        cwd: routine.folder.clone(),
+        task: routine.instruction.clone(),
+        worktree: true,
+        bypass: false,
+        remote_control: false,
+        model: None,
+        effort: None,
+        attachments: Vec::new(),
+    };
+    prepare_named(hub, request, Some(name))?.run(hub).map_err(|err| format!("could not start the agent: {err}"))
 }
 
 pub(crate) fn start(hub: &Arc<Hub>, request: StartRequest, reply: &Sender<Event>) {

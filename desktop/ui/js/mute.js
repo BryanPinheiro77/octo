@@ -11,6 +11,7 @@ export const DESKTOP_CHANNEL = 'desktop';
 export const PHONE_CHANNEL = 'phone';
 
 const DONE = 'done';
+const ROUTINE_CAUSE = 'routine';
 
 export const agentTarget = (agent) => ({ kind: 'agent', value: agent.id });
 export const projectTarget = (project) => ({ kind: 'project', value: project });
@@ -46,6 +47,7 @@ export function channelMuted(rules, channel, now) {
 }
 
 export function alertFires(rules, alert, channel, now, outsideFocus = () => false) {
+  if (alert.cause === ROUTINE_CAUSE) return true;
   if (alert.state !== DONE && !(alert.cause && alert.cause.checks)) return true;
   if (outsideFocus(alert)) return false;
   return !rules.some((rule) => {

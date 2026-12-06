@@ -7,6 +7,7 @@ import { LANGUAGES, language, setLanguage, t } from './i18n.js';
 import { ICON_BELL, ICON_BELL_OFF } from './icons.js';
 import { choose, hideTip, motion, reducedMotion, rise, settle, slideThumb } from './motion.js';
 import { NOTES, noteBlock } from './notes.js';
+import { routinesSection, routinesSignature } from './routinesview.js';
 import { agents, state } from './state.js';
 import { ACCENT_KEY, DEFAULT_THEME, KAI_KEY, KAI_ON, OLD_THEME, THEME_KEY, accentChoice, applyAccent, applyTheme, kaiChoice, shownAccent, shownTheme, themeChoice } from './theme.js';
 import { toast } from './toast.js';
@@ -44,6 +45,7 @@ let openAgent = () => {};
 const pendingInstalls = new Map();
 let shownSection = 'Appearance';
 let update = null;
+let shownRoutines = '';
 
 export { accentChoice, applyTheme, kaiChoice, themeChoice };
 
@@ -613,7 +615,7 @@ function updatesSection() {
   );
 }
 
-const SECTIONS = { Appearance: appearanceSection, Agents: agentsSection, Alerts: alertsSection, Phone: phoneSection, Updates: updatesSection };
+const SECTIONS = { Appearance: appearanceSection, Agents: agentsSection, Alerts: alertsSection, Routines: () => routinesSection(openAgent, render), Phone: phoneSection, Updates: updatesSection };
 
 export function pickSection(name) {
   shownSection = name;
@@ -638,9 +640,15 @@ function nav() {
   );
 }
 
+export function showRoutines() {
+  if (shownSection !== 'Routines' || routinesSignature() === shownRoutines) return;
+  render();
+}
+
 function render() {
   const host = $('settings-view');
   if (!current || dragging) return;
+  shownRoutines = routinesSignature();
   const scroll = host.scrollTop;
   const onSlider = host.contains(document.activeElement) && document.activeElement.matches('.volume-slider');
   host.replaceChildren(h('div', { class: 'settings' }, nav(), h('div', { class: 'settings-content' }, SECTIONS[shownSection]())));

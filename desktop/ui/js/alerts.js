@@ -1,4 +1,5 @@
 import { t } from './i18n.js';
+import { runsAgent } from './routines.js';
 
 export const ALERT_REPEAT_MS = 15_000;
 export const APP_TITLE = 'Octo';
@@ -12,7 +13,7 @@ export function detectAlerts(previous, agents, viewing, now, lastAlerts) {
     states.set(agent.id, agent.state);
     const before = previous.get(agent.id);
     if (!ai(agent) || before === undefined || agent.id === viewing) continue;
-    const finished = agent.state === 'done' && before !== 'done';
+    const finished = agent.state === 'done' && before !== 'done' && !runsAgent(agent);
     const needsYou = agent.state === 'paused' && before !== 'paused';
     if (!finished && !needsYou) continue;
     const last = lastAlerts.get(agent.id);
