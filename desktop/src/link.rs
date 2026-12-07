@@ -20,7 +20,7 @@ use crate::devices::{self, Devices};
 use crate::island::Island;
 use crate::term::{self, Console};
 use crate::updates::{self, Updates};
-use crate::{agent_updates, alerts, island, pair, paste, recover, settings, system_usage};
+use crate::{agent_updates, alerts, defender, island, pair, paste, recover, settings, system_usage};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri_plugin_dialog::DialogExt;
 
@@ -252,6 +252,9 @@ pub fn run() -> io::Result<()> {
             settings::check_update,
             settings::install_agent,
             settings::recheck_agents,
+            defender::defender_status,
+            defender::defender_exclude,
+            defender::defender_skip,
             agent_updates::agent_updates,
             agent_updates::agent_version,
             agent_updates::update_agent,

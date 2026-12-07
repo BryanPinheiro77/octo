@@ -199,6 +199,34 @@ function kaiRow() {
   return row(t('Kai in the sidebar'), locked ? t('Always on in the Old theme.') : t('The animated Kai replaces the Octo mark in the sidebar, in any theme.'), control);
 }
 
+async function excludeDefender(event) {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await invoke('defender_exclude');
+    toast(t('Octo’s folders were added to the Windows Defender exclusions.'), 'success');
+  } catch (err) {
+    toast(String(err), 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function defenderBlock() {
+  if (!current.defenderAvailable) return null;
+  return h(
+    'div',
+    { class: 'setting stacked' },
+    h(
+      'div',
+      { class: 'setting-text' },
+      h('span', { class: 'setting-title' }, t('Windows Defender')),
+      h('span', { class: 'setting-description' }, t('Add the folders Octo uses to the Windows Defender exclusions, so scans do not slow its agents down or flag it. Windows asks for administrator permission.')),
+    ),
+    h('div', { class: 'setting-controls' }, h('button', { class: 'button', type: 'button', onclick: excludeDefender }, t('Add Octo’s folders'))),
+  );
+}
+
 function islandRow() {
   if (!current.islandAvailable) return null;
   return row(
@@ -588,6 +616,7 @@ function alertsSection() {
         field(joinArgs(config.notify_args), t('Arguments'), (value) => save({ notify_args: splitArgs(value) }), 'grow'),
       ),
     ),
+    defenderBlock(),
   );
 }
 

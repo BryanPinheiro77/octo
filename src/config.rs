@@ -45,6 +45,7 @@ pub struct Config {
     pub pwa_tunnel: TunnelKind,
     pub pwa_port: u16,
     pub island: bool,
+    pub defender_offered: bool,
     #[serde(deserialize_with = "percent_within_range")]
     pub plan_warn_percent: u8,
     pub plan_auto_continue: bool,
@@ -83,6 +84,7 @@ impl Default for Config {
             pwa_tunnel: TunnelKind::default(),
             pwa_port: bridge::DEFAULT_PORT,
             island: false,
+            defender_offered: false,
             plan_warn_percent: DEFAULT_PLAN_WARN_PERCENT,
             plan_auto_continue: false,
         }

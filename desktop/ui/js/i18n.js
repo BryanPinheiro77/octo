@@ -383,6 +383,15 @@ export const PT = {
   'Always on in the Old theme.': 'Sempre ligado no tema Antigo.',
   'The animated Kai replaces the Octo mark in the sidebar, in any theme.': 'O Kai animado substitui a marca do Octo na barra lateral, em qualquer tema.',
   'Island on the screen': 'Ilha na tela',
+  'Windows Defender': 'Windows Defender',
+  'Add the folders Octo uses to the Windows Defender exclusions, so scans do not slow its agents down or flag it. Windows asks for administrator permission.':
+    'Adiciona as pastas que o Octo usa às exclusões do Windows Defender, para que as verificações não deixem os agentes lentos nem o sinalizem. O Windows pede permissão de administrador.',
+  'Add Octo’s folders': 'Adicionar as pastas do Octo',
+  'Octo’s folders were added to the Windows Defender exclusions.': 'As pastas do Octo foram adicionadas às exclusões do Windows Defender.',
+  'Add Octo to Windows Defender?': 'Adicionar o Octo ao Windows Defender?',
+  'Octo can add the folders it uses to the Windows Defender exclusions, so scans do not slow its agents down or flag it. Windows asks for administrator permission. You can change this later in Settings, under Alerts.':
+    'O Octo pode adicionar as pastas que usa às exclusões do Windows Defender, para que as verificações não deixem os agentes lentos nem o sinalizem. O Windows pede permissão de administrador. Você pode mudar isso depois em Configurações, em Alertas.',
+  'Add exclusions': 'Adicionar exclusões',
   'Hover over the island to see your agents. Drag the pill or the panel header to any edge of your screen.': 'Passe o mouse sobre a ilha para ver seus agentes. Arraste a pílula ou o cabeçalho do painel para qualquer borda da tela.',
   'Open Octo': 'Abrir o Octo',
   '{count} idle': '{count} ociosos',

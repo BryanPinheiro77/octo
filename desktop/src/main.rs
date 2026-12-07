@@ -2,6 +2,7 @@
 
 mod agent_updates;
 mod alerts;
+mod defender;
 mod devices;
 mod install;
 mod island;

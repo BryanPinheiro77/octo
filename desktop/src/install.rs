@@ -96,7 +96,7 @@ fn interpreter_args(os: Os, command: &str) -> Vec<String> {
 }
 
 #[cfg(windows)]
-fn interpreter() -> Result<String, String> {
+pub(crate) fn interpreter() -> Result<String, String> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;

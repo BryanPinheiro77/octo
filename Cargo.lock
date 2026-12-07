@@ -2863,6 +2863,7 @@ dependencies = [
 name = "orkai-desktop"
 version = "0.2.58"
 dependencies = [
+ "base64 0.23.1",
  "clap",
  "gethostname",
  "objc2",

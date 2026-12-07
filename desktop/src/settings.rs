@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::link::Link;
-use crate::{install, island, login_path, updates};
+use crate::{defender, install, island, login_path, updates};
 
 pub const MIN_PORT: u16 = 1024;
 
@@ -28,6 +28,7 @@ pub struct Settings {
     pub shell_rule: &'static str,
     pub store_updates: bool,
     pub island_available: bool,
+    pub defender_available: bool,
 }
 
 pub const SHELL_RULE: &str = if cfg!(windows) { "pwsh, then powershell" } else { "your $SHELL, then bash" };
@@ -69,6 +70,7 @@ pub fn read(hub: &Hub) -> Settings {
         shell_rule: SHELL_RULE,
         store_updates: updates::from_store(),
         island_available: island::SUPPORTED,
+        defender_available: defender::AVAILABLE,
     }
 }
 
