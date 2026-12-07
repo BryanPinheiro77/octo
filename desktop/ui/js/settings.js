@@ -12,7 +12,8 @@ import { routinesSection, routinesSignature } from './routinesview.js';
 import { agents, state } from './state.js';
 import { ACCENT_KEY, DEFAULT_THEME, KAI_KEY, KAI_ON, OLD_THEME, THEME_KEY, accentChoice, applyAccent, applyTheme, kaiChoice, shownAccent, shownTheme, themeChoice } from './theme.js';
 import { toast } from './toast.js';
-import { invoke } from './transport.js';
+import { channel, invoke } from './transport.js';
+import { ENGINES, MODELS, COMPUTES, SHORTCUTS, shortcutLabel } from './transcribe.js';
 
 const CHANNELS = ['R', 'G', 'B'];
 const CHANNEL_MAX = 255;
@@ -646,7 +647,141 @@ function updatesSection() {
   );
 }
 
-const SECTIONS = { Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Routines: () => routinesSection(openAgent, render), Phone: phoneSection, Updates: updatesSection };
+let tx = null;
+let txMics = null;
+let txHistory = [];
+let txProgress = null;
+let txLoaded = false;
+
+async function loadTranscribe(withMics = false) {
+  try {
+    tx = await invoke('transcribe_status');
+    txHistory = await invoke('transcribe_history');
+    if (withMics && tx.installed) txMics = await invoke('transcribe_mics');
+  } catch (err) {
+    toast(String(err), 'error');
+  }
+  render();
+}
+
+async function installTranscribe() {
+  txProgress = t('Starting…');
+  render();
+  const notes = channel((progress) => {
+    txProgress = progress.note;
+    const line = document.querySelector('.tx-progress');
+    if (line) line.textContent = progress.note;
+  });
+  try {
+    await invoke('transcribe_install', { channel: notes });
+    toast(t('The transcription engine is installed.'), 'success');
+    txMics = null;
+    await loadTranscribe(true);
+  } catch (err) {
+    toast(String(err), 'error');
+  } finally {
+    txProgress = null;
+    render();
+  }
+}
+
+async function setTranscribeEnabled(on) {
+  try {
+    const saved = await invoke('transcribe_set_enabled', { on });
+    acked = saved;
+    current = saved;
+    await loadTranscribe();
+  } catch (err) {
+    toast(String(err), 'error');
+    render();
+  }
+}
+
+async function changeTranscribe(changes, reloadMics = false) {
+  await save(changes);
+  await loadTranscribe(reloadMics);
+}
+
+async function clearTranscribeHistory() {
+  try {
+    await invoke('transcribe_clear_history');
+    txHistory = [];
+    render();
+  } catch (err) {
+    toast(String(err), 'error');
+  }
+}
+
+function transcribeHistory() {
+  if (!txHistory.length) return h('p', { class: 'setting-description' }, t('Nothing dictated yet.'));
+  return h(
+    'div',
+    { class: 'tx-history' },
+    ...txHistory.map((entry) =>
+      h(
+        'div',
+        { class: 'tx-entry' },
+        h('span', { class: 'tx-entry-time caps' }, new Date(entry.at).toLocaleString()),
+        h('span', { class: 'tx-entry-text' }, entry.text),
+      ),
+    ),
+  );
+}
+
+function transcribeSection() {
+  const { config } = current;
+  if (!txLoaded) {
+    txLoaded = true;
+    loadTranscribe(true);
+  }
+  const ready = Boolean(tx && tx.installed);
+  const micOptions = [['', t('Default microphone')], ...(txMics || []).map((mic) => [mic.name, mic.name])];
+  const install = txProgress
+    ? h('span', { class: 'tx-progress t-muted' }, txProgress)
+    : h('button', { class: 'button', type: 'button', onclick: installTranscribe }, ready ? t('Reinstall') : t('Install'));
+  return section(
+    h(
+      'div',
+      { class: 'settings-heading with-text' },
+      h('h2', null, t('Transcription')),
+      h('p', null, t('Dictate with your microphone. The model runs on your machine, in a separate process, and types where your cursor is. Free.')),
+    ),
+    row(
+      t('Transcription engine'),
+      t('Faster Whisper is the default and uses the graphics card on NVIDIA. whisper.cpp runs on the processor on any machine.'),
+      segmented(ENGINES, config.transcribe_engine, (engine) => changeTranscribe({ transcribe_engine: engine }), t('Transcription engine')),
+    ),
+    row(
+      ready ? t('Installed') : t('Install the engine'),
+      t('Downloads a private Python and the chosen engine the first time. Switching engines may download again.'),
+      install,
+    ),
+    row(
+      t('Turn on transcription'),
+      ready ? t('Keeps the model loaded so dictation starts the instant you press the shortcut.') : t('Install the engine first.'),
+      toggle(ready && config.transcribe_enabled, (on) => setTranscribeEnabled(on), t('Turn on transcription')),
+    ),
+    row(t('Model'), t('Bigger models are more accurate and slower. Downloaded the first time you use them.'), segmented(MODELS.map((model) => [model, model]), config.transcribe_model, (model) => changeTranscribe({ transcribe_model: model }), t('Model'))),
+    row(t('Run on'), t('Automatic uses the graphics card when it can, otherwise the processor.'), segmented(COMPUTES, config.transcribe_compute, (compute) => changeTranscribe({ transcribe_compute: compute }), t('Run on'))),
+    row(t('Shortcut'), t('Press once to start dictating, again to stop and type the words.'), segmented(SHORTCUTS.map((shortcut) => [shortcut, shortcutLabel(shortcut)]), config.transcribe_shortcut, (shortcut) => changeTranscribe({ transcribe_shortcut: shortcut }), t('Shortcut'))),
+    row(t('Microphone'), t('Which microphone to record. Refreshes after the engine is installed.'), segmented(micOptions, config.transcribe_mic || '', (mic) => changeTranscribe({ transcribe_mic: mic || null }), t('Microphone'))),
+    row(
+      t('Language'),
+      [t('A two-letter code like'), ' ', mono('en'), ', ', mono('pt'), '. ', t('Empty detects the language on its own.')],
+      field(config.transcribe_language || '', t('Detect'), (value) => changeTranscribe({ transcribe_language: value.trim() }), 'narrow'),
+    ),
+    h(
+      'div',
+      { class: 'settings-heading with-text notes-heading' },
+      h('h2', null, t('History')),
+      h('p', null, t('Every transcription you have made, newest first. Stays on this computer.')),
+    ),
+    transcribeHistory(),
+    txHistory.length ? h('button', { class: 'button', type: 'button', onclick: clearTranscribeHistory }, t('Clear history')) : null,
+  );
+}
+
+const SECTIONS = { Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Transcription: transcribeSection, Routines: () => routinesSection(openAgent, render), Phone: phoneSection, Updates: updatesSection };
 
 export function pickSection(name) {
   shownSection = name;
@@ -704,6 +839,9 @@ async function load() {
 export function initSound() {
   renderSound();
   $('sound').addEventListener('click', flipSound);
+  window.__TAURI__?.event?.listen('transcribe', (event) => {
+    if (shownSection === 'Transcription' && (event.payload || {}).text !== undefined) loadTranscribe();
+  });
   initPopover();
   load().catch((err) => toast(t('Could not read the settings: {error}', { error: err }), 'error'));
 }

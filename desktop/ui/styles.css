@@ -464,6 +464,11 @@ button.statusbar-item:hover { color: var(--color-text); }
 #sort-by { flex-shrink: 0; gap: 6px; }
 .filter-sort-icon { display: none; }
 .filter-sort-icon svg { width: 12px; height: 12px; }
+.tx-history { display: flex; flex-direction: column; gap: 10px; max-height: 320px; overflow-y: auto; }
+.tx-entry { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface); }
+.tx-entry-time { color: var(--color-text-faint); font-size: var(--text-xs); }
+.tx-entry-text { color: var(--color-text); font-size: var(--text-sm); white-space: pre-wrap; word-break: break-word; }
+.tx-progress { font-size: var(--text-sm); }
 .filterbar .link-button { display: inline-flex; align-items: center; gap: 6px; align-self: center; flex-shrink: 0; }
 .filterbar .link-button svg { width: 12px; height: 12px; }
 #focus-toggle { flex-shrink: 0; gap: 6px; }

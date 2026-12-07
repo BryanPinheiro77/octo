@@ -2623,7 +2623,7 @@ test('installing asks first, sends only the kind and is out of reach of the phon
 
 test('settings show one section at a time, so every entry of the nav always does something', () => {
   const settings = readFileSync(join(REPO, 'desktop/ui/js/settings.js'), 'utf8');
-  assert.match(settings, /const SECTIONS = \{ Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Routines: \(\) => routinesSection\(openAgent, render\), Phone: phoneSection, Updates: updatesSection \};/);
+  assert.match(settings, /const SECTIONS = \{ Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Transcription: transcribeSection, Routines: \(\) => routinesSection\(openAgent, render\), Phone: phoneSection, Updates: updatesSection \};/);
   assert.match(settings, /h\('div', \{ class: 'settings-content' \}, SECTIONS\[shownSection\]\(\)\)/, 'only the chosen section is on the page');
   assert.match(settings, /'aria-current': String\(name === shownSection\), onclick: \(\) => showSection\(name\)/);
   assert.doesNotMatch(settings, /scrollIntoView|addEventListener\('scroll'/, 'the nav depends on nothing that a short page cannot do');
@@ -5340,4 +5340,21 @@ test('removing an agent or a session sends it to the trash, with an undo, and th
   assert.equal(translateHub('pt-BR', 'could not delete the worktree of api: busy'), 'não foi possível apagar o worktree de api: busy');
   assert.equal(translateHub('pt-BR', 'could not restore api: busy'), 'não foi possível restaurar api: busy');
   assert.equal(translateHub('en', 'api restored'), 'api restored');
+});
+
+test('the transcription choices match the Rust library and carry Portuguese', async () => {
+  const { ENGINES, MODELS, COMPUTES, SHORTCUTS, shortcutLabel } = await import('../js/transcribe.js');
+  const lib = rust('src/transcribe.rs');
+  const models = /pub const MODELS: \[&str; \d+\] = \[([^\]]+)\]/.exec(lib)[1].replaceAll('"', '').split(',').map((piece) => piece.trim());
+  assert.deepEqual(MODELS, models, 'the model list matches the core');
+  const shortcuts = /pub const SHORTCUTS: \[&str; \d+\] =\s*\[([^\]]+)\]/.exec(lib)[1].replaceAll('"', '').split(',').map((piece) => piece.trim());
+  assert.deepEqual(SHORTCUTS, shortcuts, 'the shortcut list matches the core');
+  assert.deepEqual(ENGINES.map((entry) => entry[0]), ['faster-whisper', 'whisper-cpp']);
+  for (const engine of ENGINES) assert.ok(lib.includes(`"${engine[0]}"`), engine[0]);
+  assert.deepEqual(COMPUTES.map((entry) => entry[0]), ['auto', 'gpu', 'cpu']);
+  for (const compute of COMPUTES) assert.ok(lib.includes(`"${compute[0]}"`), compute[0]);
+  assert.equal(shortcutLabel('<ctrl>+<shift>+space'), 'Ctrl + Shift + Space');
+  assert.equal(shortcutLabel('<ctrl>+<alt>+d'), 'Ctrl + Alt + D');
+  const { PT } = await import('../js/i18n.js');
+  assert.ok(Object.hasOwn(PT, 'Transcription') && Object.hasOwn(PT, 'Default microphone'));
 });
