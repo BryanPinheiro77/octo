@@ -7,6 +7,20 @@ const SEEN_KEY = 'octo.notesSeen';
 
 export const NOTES = [
   {
+    version: '0.2.59',
+    date: '2026-12-07',
+    en: [
+      'Dictate with your microphone: a free, local transcription you turn on in Settings. Faster Whisper or whisper.cpp, on the graphics card or the processor, a shortcut to start and stop, your choice of model and microphone, and a history. It runs in a separate process and types where your cursor is.',
+      'The sort on the overview is now a menu that matches the Filters and Focus buttons next to it.',
+      'On Windows, Octo can add the folders it uses to the Windows Defender exclusions, from a prompt the first time and from Settings, so scans do not slow its agents down.',
+    ],
+    'pt-BR': [
+      'Dite com o microfone: uma transcrição local e de graça que você liga em Configurações. Faster Whisper ou whisper.cpp, na placa de vídeo ou no processador, um atalho para começar e parar, o modelo e o microfone à sua escolha, e um histórico. Roda num processo separado e digita onde o cursor está.',
+      'O ordenar da visão geral agora é um menu no padrão dos botões Filtros e Foco ao lado dele.',
+      'No Windows, o Octo pode adicionar as pastas que usa às exclusões do Windows Defender, por um aviso na primeira vez e em Configurações, para as verificações não deixarem os agentes lentos.',
+    ],
+  },
+  {
     version: '0.2.58',
     date: '2026-12-07',
     en: [

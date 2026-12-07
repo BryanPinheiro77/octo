@@ -899,6 +899,16 @@ export function createHub({ now = Date.now, later = setTimeout, version = FALLBA
     island_notch: nothing,
     island_open: nothing,
     island_shape: nothing,
+    transcribe_status: () => ({ available: true, installed: false, running: false }),
+    transcribe_install: nothing,
+    transcribe_mics: () => [],
+    transcribe_set_enabled: nothing,
+    transcribe_command: nothing,
+    transcribe_history: () => [],
+    transcribe_clear_history: nothing,
+    defender_status: () => ({ available: false, offered: false }),
+    defender_exclude: nothing,
+    defender_skip: nothing,
   };
 
   return {

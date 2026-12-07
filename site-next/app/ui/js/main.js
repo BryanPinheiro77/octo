@@ -716,6 +716,21 @@ function tick() {
   }
 }
 
+async function offerDefender() {
+  const yes = await confirm({
+    title: t('Add Octo to Windows Defender?'),
+    text: t('Octo can add the folders it uses to the Windows Defender exclusions, so scans do not slow its agents down or flag it. Windows asks for administrator permission. You can change this later in Settings, under Alerts.'),
+    action: t('Add exclusions'),
+  });
+  if (yes) {
+    invoke('defender_exclude')
+      .then(() => toast(t('Octo’s folders were added to the Windows Defender exclusions.'), 'success'))
+      .catch((err) => toast(String(err), 'error'));
+  } else {
+    invoke('defender_skip').catch(() => {});
+  }
+}
+
 function start() {
   applyStatic();
   pageAfterReload = pageToReopen();
@@ -772,6 +787,7 @@ function start() {
   agentAfterReload = agentToReopen();
   watchDevices(onDevices);
   invoke('update_ready').then((version) => version && announceUpdate(version)).catch(() => {});
+  if (!REMOTE) invoke('defender_status').then((status) => status.available && !status.offered && offerDefender()).catch(() => {});
   window.__TAURI__.event.listen('update-ready', (event) => announceUpdate(event.payload));
   window.__TAURI__.event.listen('island-open', (event) => {
     if (REMOTE) switchDevice(null, event.payload);

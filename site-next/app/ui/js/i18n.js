@@ -383,6 +383,61 @@ export const PT = {
   'Always on in the Old theme.': 'Sempre ligado no tema Antigo.',
   'The animated Kai replaces the Octo mark in the sidebar, in any theme.': 'O Kai animado substitui a marca do Octo na barra lateral, em qualquer tema.',
   'Island on the screen': 'Ilha na tela',
+  'Windows Defender': 'Windows Defender',
+  'Add the folders Octo uses to the Windows Defender exclusions, so scans do not slow its agents down or flag it. Windows asks for administrator permission.':
+    'Adiciona as pastas que o Octo usa às exclusões do Windows Defender, para que as verificações não deixem os agentes lentos nem o sinalizem. O Windows pede permissão de administrador.',
+  'Add Octo’s folders': 'Adicionar as pastas do Octo',
+  'Octo’s folders were added to the Windows Defender exclusions.': 'As pastas do Octo foram adicionadas às exclusões do Windows Defender.',
+  'Add Octo to Windows Defender?': 'Adicionar o Octo ao Windows Defender?',
+  'Octo can add the folders it uses to the Windows Defender exclusions, so scans do not slow its agents down or flag it. Windows asks for administrator permission. You can change this later in Settings, under Alerts.':
+    'O Octo pode adicionar as pastas que usa às exclusões do Windows Defender, para que as verificações não deixem os agentes lentos nem o sinalizem. O Windows pede permissão de administrador. Você pode mudar isso depois em Configurações, em Alertas.',
+  'Add exclusions': 'Adicionar exclusões',
+  Transcription: 'Transcrição',
+  'Dictate with your microphone. The model runs on your machine, in a separate process, and types where your cursor is. Free.':
+    'Dite com o seu microfone. O modelo roda na sua máquina, num processo separado, e digita onde o cursor está. De graça.',
+  'Transcription engine': 'Motor de transcrição',
+  'Faster Whisper is the default and uses the graphics card on NVIDIA. whisper.cpp runs on the processor on any machine.':
+    'O Faster Whisper é o padrão e usa a placa de vídeo nas NVIDIA. O whisper.cpp roda no processador em qualquer máquina.',
+  Installed: 'Instalado',
+  'Install the engine': 'Instalar o motor',
+  'Downloads a private Python and the chosen engine the first time. Switching engines may download again.':
+    'Baixa um Python próprio e o motor escolhido na primeira vez. Trocar de motor pode baixar de novo.',
+  Reinstall: 'Reinstalar',
+  'Turn on transcription': 'Ligar a transcrição',
+  'Keeps the model loaded so dictation starts the instant you press the shortcut.':
+    'Mantém o modelo carregado para a ditado começar assim que você aperta o atalho.',
+  'Install the engine first.': 'Instale o motor primeiro.',
+  'Bigger models are more accurate and slower. Downloaded the first time you use them.':
+    'Modelos maiores são mais precisos e mais lentos. Baixados na primeira vez que você os usa.',
+  'Run on': 'Rodar em',
+  'Automatic uses the graphics card when it can, otherwise the processor.':
+    'Automático usa a placa de vídeo quando dá, senão o processador.',
+  Shortcut: 'Atalho',
+  'Press once to start dictating, again to stop and type the words.':
+    'Aperte uma vez para começar a ditar, de novo para parar e digitar as palavras.',
+  Microphone: 'Microfone',
+  'Which microphone to record. Refreshes after the engine is installed.':
+    'Qual microfone gravar. Atualiza depois que o motor é instalado.',
+  'Default microphone': 'Microfone padrão',
+  'A two-letter code like': 'Um código de duas letras como',
+  'Empty detects the language on its own.': 'Vazio detecta o idioma sozinho.',
+  Detect: 'Detectar',
+  Automatic: 'Automático',
+  'Graphics card': 'Placa de vídeo',
+  Processor: 'Processador',
+  'Starting…': 'Começando…',
+  'The transcription engine is installed.': 'O motor de transcrição está instalado.',
+  'Nothing dictated yet.': 'Nada ditado ainda.',
+  History: 'Histórico',
+  'Every transcription you have made, newest first. Stays on this computer.':
+    'Todas as transcrições que você fez, as mais novas primeiro. Ficam neste computador.',
+  'Clear history': 'Limpar histórico',
+  'Pill on the screen': 'Pílula na tela',
+  'A small bar that shows dictation and stays on top. Drag it anywhere; double-click it to start or stop.':
+    'Uma barrinha que mostra o ditado e fica por cima de tudo. Arraste para onde quiser; dê um duplo-clique para começar ou parar.',
+  Ready: 'Pronto',
+  'Listening…': 'Ouvindo…',
+  'Transcribing…': 'Transcrevendo…',
   'Hover over the island to see your agents. Drag the pill or the panel header to any edge of your screen.': 'Passe o mouse sobre a ilha para ver seus agentes. Arraste a pílula ou o cabeçalho do painel para qualquer borda da tela.',
   'Open Octo': 'Abrir o Octo',
   '{count} idle': '{count} ociosos',

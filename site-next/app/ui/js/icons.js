@@ -23,6 +23,7 @@ export const ICON_SHIELD = `<svg width="12" height="12" viewBox="0 0 12 12" fill
 export const ICON_REMOTE = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><circle cx="6" cy="6" r="1.2" fill="currentColor"/><path d="M3.9 3.9a3 3 0 0 0 0 4.2M8.1 3.9a3 3 0 0 1 0 4.2M2.2 2.2a5.4 5.4 0 0 0 0 7.6M9.8 2.2a5.4 5.4 0 0 1 0 7.6" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>`;
 
 export const ICON_OPTIONS = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 3h8M2 6h8M2 9h8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>`;
+export const ICON_SORT = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 3h8M2 6h5M2 9h2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>`;
 
 export const ICON_ATTACH = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M7.4 3.4L4.1 6.7a1 1 0 0 0 1.4 1.4l3.4-3.4a2 2 0 0 0-2.8-2.8L2.6 5.4a3 3 0 0 0 4.2 4.2l3-3" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 

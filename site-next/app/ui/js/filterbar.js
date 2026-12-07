@@ -5,7 +5,7 @@ import { canFocus, currentScope, toggleFocus } from './focusmenu.js';
 import { COLUMNS, SORTS, kindColor, label } from './format.js';
 import { STATE_WORDS, USAGE_DEFAULT, emptyFilter, facetCounts, facetOptions, formatFilter, isFiltered, moreCount, parseFilter, toggleFacet, usageValue } from './filter.js';
 import { t } from './i18n.js';
-import { ICON_BOOKMARK, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_EYE, ICON_OPTIONS, ICON_REFRESH, ICON_SEARCH } from './icons.js';
+import { ICON_BOOKMARK, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_EYE, ICON_OPTIONS, ICON_REFRESH, ICON_SEARCH, ICON_SORT } from './icons.js';
 import { dismissSearch, queueSearch, watchTextSearches } from './searchview.js';
 import { agents, applyViewSetup, currentFilter, currentSort, currentView, currentViews, inSession, now, setFilter, setSort, state } from './state.js';
 import { canEditViews, saveView, updateView } from './viewmenu.js';
@@ -136,6 +136,33 @@ function openFilters() {
   openMenu($('filter-more'), items, false);
 }
 
+function sortItem(value) {
+  const active = value === currentSort();
+  return h(
+    'button',
+    {
+      class: `menu-item${active ? ' active' : ''}`,
+      type: 'button',
+      role: 'menuitemradio',
+      'aria-checked': String(active),
+      onclick: (event) => {
+        event.stopPropagation();
+        closeMenu();
+        if (!active) {
+          setSort(value);
+          change();
+        }
+      },
+    },
+    h('span', null, sortTitles[value]),
+    h('span', { class: 'check' }, active ? '✓' : ''),
+  );
+}
+
+function openSort() {
+  openMenu($('sort-by'), SORTS.map(sortItem), false);
+}
+
 export function renderFilterBar() {
   const list = inSession();
   const bar = $('filterbar');
@@ -152,7 +179,6 @@ export function renderFilterBar() {
   renderViewButtons(filter);
   renderFocus(filter);
   watchTextSearches(filter);
-  $('sort-by').value = currentSort();
   const applied = moreCount(filter);
   const more = $('filter-more');
   more.classList.toggle('active', applied > 0);
@@ -254,9 +280,12 @@ export function initFilterBar(onChange) {
   $('filter-chips').addEventListener('scroll', markOverflow, { passive: true });
   new ResizeObserver(markOverflow).observe($('filter-chips'));
   const sort = $('sort-by');
-  sort.replaceChildren(...SORTS.map((value) => h('option', { value }, sortTitles[value])));
-  sort.addEventListener('change', () => {
-    setSort(sort.value);
-    change();
+  sort.title = t('Sort');
+  sort.setAttribute('aria-label', t('Sort'));
+  sort.replaceChildren(h('span', { class: 'filter-sort-icon' }, svg(ICON_SORT)), h('span', { class: 'filter-sort-text' }, t('Sort')), svg(ICON_CHEVRON_DOWN));
+  sort.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (menuShown()) closeMenu();
+    else openSort();
   });
 }
