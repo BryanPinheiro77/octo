@@ -63,12 +63,21 @@ pub const MODELS: [&str; 6] = ["tiny", "base", "small", "medium", "large-v3", "l
 /// The model picked when none was chosen: a good balance of speed and accuracy.
 pub const DEFAULT_MODEL: &str = "base";
 
-/// The keyboard shortcut that starts and stops dictation when none was set.
-pub const DEFAULT_SHORTCUT: &str = "CommandOrControl+Shift+Space";
+/// The dictation shortcuts offered, written the way the sidecar's hotkey
+/// listener (pynput) spells them, so the value passes straight through.
+pub const SHORTCUTS: [&str; 4] = ["<ctrl>+<shift>+space", "<ctrl>+<shift>+d", "<ctrl>+<alt>+space", "<ctrl>+<alt>+d"];
+
+/// The shortcut that starts and stops dictation when none was set.
+pub const DEFAULT_SHORTCUT: &str = SHORTCUTS[0];
 
 /// True when `model` is one Octo offers. Guards values read from the config.
 pub fn is_known_model(model: &str) -> bool {
     MODELS.contains(&model)
+}
+
+/// True when `shortcut` is one Octo offers. Guards values read from the config.
+pub fn is_known_shortcut(shortcut: &str) -> bool {
+    SHORTCUTS.contains(&shortcut)
 }
 
 #[cfg(test)]
@@ -101,5 +110,12 @@ mod tests {
         assert!(is_known_model(DEFAULT_MODEL));
         assert!(is_known_model("large-v3-turbo"));
         assert!(!is_known_model("enormous"));
+    }
+
+    #[test]
+    fn the_default_shortcut_is_one_that_is_offered() {
+        assert!(is_known_shortcut(DEFAULT_SHORTCUT));
+        assert!(is_known_shortcut("<ctrl>+<alt>+d"));
+        assert!(!is_known_shortcut("<meta>+q"));
     }
 }

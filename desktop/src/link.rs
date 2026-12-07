@@ -19,8 +19,9 @@ use tauri::{Manager, RunEvent, State, WindowEvent};
 use crate::devices::{self, Devices};
 use crate::island::Island;
 use crate::term::{self, Console};
+use crate::transcribe::Transcribe;
 use crate::updates::{self, Updates};
-use crate::{agent_updates, alerts, defender, island, pair, paste, recover, settings, system_usage};
+use crate::{agent_updates, alerts, defender, island, pair, paste, recover, settings, system_usage, transcribe};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri_plugin_dialog::DialogExt;
 
@@ -221,6 +222,7 @@ pub fn run() -> io::Result<()> {
         .manage(Updates::default())
         .manage(Console::default())
         .manage(Island::default())
+        .manage(Transcribe::default())
         .on_page_load(|webview, payload| {
             if webview.label() == MAIN_WINDOW && payload.event() == PageLoadEvent::Started {
                 webview.state::<Console>().close_all();
@@ -236,6 +238,7 @@ pub fn run() -> io::Result<()> {
             crate::window::open(app)?;
             updates::on_launch(app.handle());
             island::on_launch(app.handle());
+            transcribe::on_launch(app.handle());
             system_usage::on_launch(app.handle());
             Ok(())
         })
@@ -255,6 +258,13 @@ pub fn run() -> io::Result<()> {
             defender::defender_status,
             defender::defender_exclude,
             defender::defender_skip,
+            transcribe::transcribe_status,
+            transcribe::transcribe_install,
+            transcribe::transcribe_mics,
+            transcribe::transcribe_set_enabled,
+            transcribe::transcribe_command,
+            transcribe::transcribe_history,
+            transcribe::transcribe_clear_history,
             agent_updates::agent_updates,
             agent_updates::agent_version,
             agent_updates::update_agent,

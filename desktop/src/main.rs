@@ -22,6 +22,7 @@ mod system_usage;
 mod term;
 #[cfg(windows)]
 mod toast_app;
+mod transcribe;
 mod updates;
 #[cfg(target_os = "macos")]
 mod window;

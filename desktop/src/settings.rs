@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::link::Link;
-use crate::{defender, install, island, login_path, updates};
+use crate::{defender, install, island, login_path, transcribe, updates};
 
 pub const MIN_PORT: u16 = 1024;
 
@@ -29,6 +29,7 @@ pub struct Settings {
     pub store_updates: bool,
     pub island_available: bool,
     pub defender_available: bool,
+    pub transcribe_available: bool,
 }
 
 pub const SHELL_RULE: &str = if cfg!(windows) { "pwsh, then powershell" } else { "your $SHELL, then bash" };
@@ -71,6 +72,7 @@ pub fn read(hub: &Hub) -> Settings {
         store_updates: updates::from_store(),
         island_available: island::SUPPORTED,
         defender_available: defender::AVAILABLE,
+        transcribe_available: transcribe::AVAILABLE,
     }
 }
 
@@ -148,6 +150,7 @@ pub fn settings(link: State<'_, Link>) -> Settings {
 pub fn save_settings(app: tauri::AppHandle, link: State<'_, Link>, config: Config) -> Result<Settings, String> {
     let settings = save(link.hub(), config)?;
     island::apply(&app, settings.config.island);
+    transcribe::apply(&app);
     Ok(settings)
 }
 
