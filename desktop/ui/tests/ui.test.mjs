@@ -1438,7 +1438,7 @@ test('when the session on screen is gone the app moves to one that exists, even 
   assert.doesNotMatch(rust('src/store.rs'), /default session cannot be deleted/);
 });
 
-test('plan usage lists the providers of the running agents first and folds to two until opened', async () => {
+test('plan usage lists the providers of the running agents first, and the island folds to two', async () => {
   const { USAGE_FOLDED, usageOrder, usageShown } = await import('../js/format.js');
   const entry = (kind, overrides) => ({ kind, windows: [{ label: '5h', used: 10, resetsAt: null }], credits: null, problem: null, ...overrides });
   const entries = [entry('claude'), entry('codex', { windows: [], problem: 'login expired' }), entry('kilo', { windows: [], credits: 3 }), entry('opencode'), entry('grok')];
@@ -1453,7 +1453,7 @@ test('plan usage lists the providers of the running agents first and folds to tw
   assert.deepEqual(usageShown([], false), []);
 });
 
-test('plan usage stays opened or folded as it was left, and only offers the arrow when something is folded away', async () => {
+test('plan usage stays opened or folded as it was left, folded to only the rings of every provider', async () => {
   const { state, toggleUsage } = await import('../js/state.js');
   const before = state.usageOpen;
   toggleUsage();
@@ -1464,14 +1464,23 @@ test('plan usage stays opened or folded as it was left, and only offers the arro
   assert.match(source, /usageOpen: storage\.get\(USAGE_KEY\) === 'open'/);
   assert.match(source, /storage\.set\(USAGE_KEY, state\.usageOpen \? 'open' : null\)/, 'folded is the default and is not stored');
   const sidebar = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
-  assert.match(sidebar, /const toggle = total > USAGE_FOLDED/);
-  assert.match(sidebar, /keep\(usageFrame, 'head', JSON\.stringify\(\[state\.usageOpen, entries\.length, hidden\]\)/, 'the arrow survives the tick that redraws the sidebar every second');
+  assert.doesNotMatch(sidebar, /USAGE_FOLDED|usageShown/, 'the sidebar never shows only the first two cards');
+  assert.match(sidebar, /const toggle = h\(\n\s*'button',/, 'the arrow is always there, so the rings open into the cards');
+  assert.match(sidebar, /keep\(usageFrame, 'head', String\(state\.usageOpen\), usageHead\)/, 'the arrow survives the tick that redraws the sidebar every second');
+  assert.match(sidebar, /: keep\(usageFrame, 'folded', '', \(\) => h\('div', \{ class: 'usage-folded' \}\)\);/);
+  assert.match(sidebar, /\? entries\.map\(\(entry\) => keep\(usageCards, entry\.kind, JSON\.stringify\(entry\), \(\) => usageCard\(entry\)\)\)\n\s*: entries\.map\(\(entry\) => planRing\(usageChips, entry\)\)\);/, 'opened shows every card, folded one ring per provider');
+  assert.match(sidebar, /function planRing\(rings, entry\) \{\n\s*const ring = keep\(rings, entry\.kind, JSON\.stringify\(entry\), \(\) => hoverFlyout\(usageRing\(entry\), \(\) => usageFlyout\(entry\.kind\)\)\);/, 'hovering a folded ring opens the same card as the collapsed sidebar');
+  assert.match(sidebar, /const usageChips = new Map\(\);/, 'its own rings, since a node lives in one place only');
   assert.match(sidebar, /keep\(usageCards, entry\.kind, JSON\.stringify\(entry\)/, 'a card is rebuilt only when its numbers change');
   assert.match(sidebar, /node\.textContent = t\('resets in \{time\}'/, 'the reset countdown moves without rebuilding the card');
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   assert.match(css, /\.usage \{[^}]*flex-shrink: 0/, 'folded usage never gets squeezed by a long session list');
   assert.match(css, /\.usage\.open \{ flex-shrink: 1; min-height: 0; \}/, 'opened usage grows upward and stops at the sessions');
   assert.match(css, /\.usage-list \{[^}]*overflow-y: auto/);
+  assert.match(css, /\.usage-folded \{ display: flex; flex-wrap: wrap; gap: 6px; \}/, 'many providers wrap to a new line');
+  assert.match(css, /\.usage-folded \.usage-ring \{ width: 32px; height: 32px; \}/, 'the size of the footer icons below');
+  assert.match(css, /\.usage-folded \.ring \{ width: 100%; height: 100%; \}/);
+  assert.match(css, /\.usage\.unfolding \.usage-card \{ animation/, 'every card slides in on opening');
 });
 
 test('every provider with plan usage has its icon in the real colors of its brand', async () => {
@@ -2458,7 +2467,7 @@ test('a collapsed sidebar keeps the plan usage as one ring per window around the
   assert.doesNotMatch(usage, /100 - usedPercent\(window\)/, 'never the part that is left, which drew a fresh plan as a full ring');
   assert.match(usage, /const dash = used < 100 \? ` pathLength="100" stroke-dasharray="\$\{used\} 100"` : '';/, 'a used-up ring is drawn whole, without a seam at the top');
   assert.match(usage, /style="stroke:\$\{usageColor\(window\.used\)\}"/, 'in the same green, yellow and red as the bars');
-  assert.match(sidebar, /const shown = usageShown\(entries, state\.usageOpen\);\n\s*renderRings\(shown\);/, 'the same providers the open sidebar shows');
+  assert.match(sidebar, /host\.hidden = false;\n\s*renderRings\(entries\);/, 'every provider, the same as the folded plan usage');
   assert.match(sidebar, /host\.hidden = true;\n\s*renderRings\(\[\]\);/, 'no rings when there is no usage');
   assert.match(sidebar, /ring\.setAttribute\('aria-label', ringTip\(entry, now\(\)\)\);/, 'a screen reader still hears the numbers and the resets');
   assert.doesNotMatch(sidebar, /ring\.dataset\.tip/, 'the plain tooltip opened under the ring, over the next one');
@@ -2560,10 +2569,11 @@ test('Settings lists every agent at once, and the plan usage keeps its own foldi
   assert.doesNotMatch(settings, /FIRST_AGENTS|showAll|agents-more|agents-hidden|Show fewer|Show \{count\} more/);
   assert.match(settings, /\.\.\.current\.agents\.map\(agentRow\),/, 'every row the core sends');
   assert.doesNotMatch(readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8'), /agents-more|agents-hidden/);
-  assert.match(readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8'), /open \? t\('Show fewer'\) : t\('Show \{count\} more', \{ count: hidden \}\)/);
+  assert.match(readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8'), /open \? t\('Show fewer'\) : t\('Show details'\)/);
   const i18n = readFileSync(join(REPO, 'desktop/ui/js/i18n.js'), 'utf8');
   assert.match(i18n, /'Show fewer':/);
-  assert.match(i18n, /'Show \{count\} more':/);
+  assert.match(i18n, /'Show details': 'Mostrar detalhes',/);
+  assert.doesNotMatch(i18n, /'Show \{count\} more':/);
 });
 
 test('an install terminal is told apart by its name, the same way the core names it', async () => {

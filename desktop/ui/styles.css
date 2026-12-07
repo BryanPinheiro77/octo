@@ -402,7 +402,7 @@ button.statusbar-item:hover { color: var(--color-text); }
 .usage.open .usage-toggle svg { transform: none; }
 .usage-list { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; }
 .usage-card { display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; padding: 9px 10px 10px; border-radius: var(--radius-md); background: var(--color-surface); }
-.usage.unfolding .usage-card.extra { animation: usage-unfold var(--motion-slow) var(--ease-out) both; }
+.usage.unfolding .usage-card { animation: usage-unfold var(--motion-slow) var(--ease-out) both; }
 @keyframes usage-unfold { from { opacity: 0; transform: translateY(10px); } }
 .usage-provider { display: flex; align-items: center; gap: 8px; height: 22px; }
 .usage-icon { display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex-shrink: 0; overflow: hidden; border-radius: 6px; color: var(--color-text); background: var(--color-surface-raised); }
@@ -417,6 +417,9 @@ button.statusbar-item:hover { color: var(--color-text); }
 .usage-bar { height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--color-text) 8%, transparent); overflow: hidden; }
 .usage-fill { height: 100%; border-radius: 1px; background: var(--fill); }
 .usage-note { font-family: var(--font-mono); font-size: 11px; color: var(--color-text-faint); }
+.usage-folded { display: flex; flex-wrap: wrap; gap: 6px; }
+.usage-folded .usage-ring { width: 32px; height: 32px; }
+.usage-folded .ring { width: 100%; height: 100%; }
 .usage-rings { display: none; }
 :root[data-sidebar="collapsed"] .usage-rings:not([hidden]) { display: flex; flex-direction: column; align-items: center; gap: 10px; flex-shrink: 0; margin-bottom: -8px; }
 .usage-ring { position: relative; display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; }
