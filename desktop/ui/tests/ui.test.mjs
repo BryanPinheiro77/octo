@@ -460,7 +460,8 @@ test('the sort of a session is remembered, defaults to manual and orders what ev
   setSort('manual');
   assert.equal(state.sorts.default, undefined);
   const filterbar = readFileSync(join(REPO, 'desktop/ui/js/filterbar.js'), 'utf8');
-  assert.match(filterbar, /setSort\(sort\.value\);\n\s*change\(\);/, 'a new sort redraws the views');
+  assert.match(filterbar, /setSort\(value\);\n\s*change\(\);/, 'picking a sort redraws the views');
+  assert.match(filterbar, /openMenu\(\$\('sort-by'\), SORTS\.map\(sortItem\), false\)/, 'the sort opens a menu like the other controls');
   const grid = readFileSync(join(REPO, 'desktop/ui/js/grid.js'), 'utf8');
   assert.match(grid, /currentSort\(\) === DEFAULT_SORT \?/, 'the grid keeps its own order only in manual');
   const drag = readFileSync(join(REPO, 'desktop/ui/js/drag.js'), 'utf8');
@@ -616,7 +617,7 @@ test('the filter bar keeps every control on screen at narrow widths and the menu
   const dialogs = readFileSync(join(REPO, 'desktop/ui/js/dialogs.js'), 'utf8');
   assert.equal((filterbar.match(/= entries\(list, filter, counts, options\)/g) || []).length, 1, 'the bar computes the entries once');
   assert.match(css, /\.filterbar \{[^}]*container: filterbar \/ inline-size/, 'the bar answers to its own width');
-  assert.match(css, /@container filterbar \(max-width: 900px\) \{[\s\S]*?\.filter-sort \.caps, \.filter-clear-text, \.focus-toggle-text \{ display: none; \}/, 'the sort label, the clear text and the focus text give way');
+  assert.match(css, /@container filterbar \(max-width: 900px\) \{[\s\S]*?\.filter-sort-text, \.filter-clear-text, \.focus-toggle-text \{ display: none; \}/, 'the sort label, the clear text and the focus text give way');
   assert.match(css, /@container filterbar \(max-width: 560px\) \{[\s\S]*?\.filter-more-text \{ display: none; \}[\s\S]*?\.filter-chips \{ min-width: \d+px; \}/, 'the chips keep a floor');
   assert.match(css, /\.filter-chips\.fade-end \{[^}]*mask-image/, 'a fade hints that the chips scroll');
   assert.match(filterbar, /classList\.toggle\('fade-end', room > 1 && chips\.scrollLeft < room - 1\)/);
