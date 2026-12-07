@@ -10,6 +10,7 @@ use crate::settings;
 
 pub const AVAILABLE: bool = cfg!(windows);
 
+#[cfg(any(windows, test))]
 const PROCESS: &str = "octo.exe";
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -29,10 +30,12 @@ fn exclusions(home: &Path, exe: &Path) -> Vec<PathBuf> {
     paths
 }
 
+#[cfg(any(windows, test))]
 fn quote(value: &str) -> String {
     value.replace('\'', "''")
 }
 
+#[cfg(any(windows, test))]
 fn script(paths: &[PathBuf], process: &str) -> String {
     let mut lines = String::from("$ErrorActionPreference = 'Stop'\n");
     for path in paths {
