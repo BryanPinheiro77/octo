@@ -432,13 +432,13 @@ mod tests {
             ..Config::default()
         };
         let args = args_of(&config);
-        let paired: Vec<(&String, &String)> = args.chunks_exact(2).map(|pair| (&pair[0], &pair[1])).collect();
-        assert!(paired.contains(&(&"--engine".to_string(), &"whisper-cpp".to_string())));
-        assert!(paired.contains(&(&"--model".to_string(), &"small".to_string())));
-        assert!(paired.contains(&(&"--compute".to_string(), &"cpu".to_string())));
-        assert!(paired.contains(&(&"--language".to_string(), &"pt".to_string())));
-        assert!(paired.contains(&(&"--device".to_string(), &"USB Mic".to_string())));
-        assert!(paired.contains(&(&"--shortcut".to_string(), &DEFAULT_SHORTCUT.to_string())));
+        let value_of = |flag: &str| args.windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone());
+        assert_eq!(value_of("--engine").as_deref(), Some("whisper-cpp"));
+        assert_eq!(value_of("--model").as_deref(), Some("small"));
+        assert_eq!(value_of("--compute").as_deref(), Some("cpu"));
+        assert_eq!(value_of("--language").as_deref(), Some("pt"));
+        assert_eq!(value_of("--device").as_deref(), Some("USB Mic"));
+        assert_eq!(value_of("--shortcut").as_deref(), Some(DEFAULT_SHORTCUT));
     }
 
     #[test]
