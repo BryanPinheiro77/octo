@@ -469,6 +469,13 @@ button.statusbar-item:hover { color: var(--color-text); }
 .tx-entry-time { color: var(--color-text-faint); font-size: var(--text-xs); }
 .tx-entry-text { color: var(--color-text); font-size: var(--text-sm); white-space: pre-wrap; word-break: break-word; }
 .tx-progress { font-size: var(--text-sm); }
+html[data-dictate], html[data-dictate] body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+.pill { display: flex; align-items: center; gap: 10px; width: 100%; height: 100%; padding: 0 16px; box-sizing: border-box; background: var(--color-surface-raised); border: 1px solid var(--color-border); border-radius: 14px; color: var(--color-text); font-family: var(--font-sans); font-size: var(--text-sm); user-select: none; cursor: default; }
+.pill-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--color-text-faint); flex-shrink: 0; }
+.pill-dot[data-state="ready"] { background: var(--color-done); }
+.pill-dot[data-state="listening"] { background: var(--color-waiting); box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-waiting) 25%, transparent); }
+.pill-dot[data-state="transcribing"] { background: var(--color-link); }
+.pill-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .filterbar .link-button { display: inline-flex; align-items: center; gap: 6px; align-self: center; flex-shrink: 0; }
 .filterbar .link-button svg { width: 12px; height: 12px; }
 #focus-toggle { flex-shrink: 0; gap: 6px; }

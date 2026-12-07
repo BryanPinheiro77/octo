@@ -432,6 +432,12 @@ export const PT = {
   'Every transcription you have made, newest first. Stays on this computer.':
     'Todas as transcrições que você fez, as mais novas primeiro. Ficam neste computador.',
   'Clear history': 'Limpar histórico',
+  'Pill on the screen': 'Pílula na tela',
+  'A small bar that shows dictation and stays on top. Drag it anywhere; double-click it to start or stop.':
+    'Uma barrinha que mostra o ditado e fica por cima de tudo. Arraste para onde quiser; dê um duplo-clique para começar ou parar.',
+  Ready: 'Pronto',
+  'Listening…': 'Ouvindo…',
+  'Transcribing…': 'Transcrevendo…',
   'Hover over the island to see your agents. Drag the pill or the panel header to any edge of your screen.': 'Passe o mouse sobre a ilha para ver seus agentes. Arraste a pílula ou o cabeçalho do painel para qualquer borda da tela.',
   'Open Octo': 'Abrir o Octo',
   '{count} idle': '{count} ociosos',

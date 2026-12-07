@@ -770,6 +770,11 @@ function transcribeSection() {
       [t('A two-letter code like'), ' ', mono('en'), ', ', mono('pt'), '. ', t('Empty detects the language on its own.')],
       field(config.transcribe_language || '', t('Detect'), (value) => changeTranscribe({ transcribe_language: value.trim() }), 'narrow'),
     ),
+    row(
+      t('Pill on the screen'),
+      t('A small bar that shows dictation and stays on top. Drag it anywhere; double-click it to start or stop.'),
+      toggle(config.transcribe_pill, (on) => changeTranscribe({ transcribe_pill: on }), t('Pill on the screen')),
+    ),
     h(
       'div',
       { class: 'settings-heading with-text notes-heading' },

@@ -298,9 +298,10 @@ pub fn apply(app: &AppHandle) {
     let hub = link.hub();
     let config = hub.launcher().config().clone();
     let home = hub.store().home().clone();
+    let wanted = config.transcribe_enabled && installed(&home, config.transcribe_engine);
+    set_pill(app, wanted && config.transcribe_pill);
     let state = app.state::<Transcribe>();
     let mut running = lock(&state.running);
-    let wanted = config.transcribe_enabled && installed(&home, config.transcribe_engine);
     if !wanted {
         *running = None;
         return;
@@ -314,6 +315,59 @@ pub fn apply(app: &AppHandle) {
         Err(err) => {
             let _ = app.emit(EVENT, serde_json::json!({ "error": err }));
         }
+    }
+}
+
+const PILL_LABEL: &str = "dictate";
+const PILL_WIDTH: f64 = 208.0;
+const PILL_HEIGHT: f64 = 56.0;
+const PILL_MARGIN: f64 = 48.0;
+
+fn set_pill(app: &AppHandle, show: bool) {
+    let exists = app.get_webview_window(PILL_LABEL).is_some();
+    if show && !exists {
+        if let Err(err) = open_pill(app) {
+            let _ = app.emit(EVENT, serde_json::json!({ "error": err.to_string() }));
+        }
+    } else if !show
+        && exists
+        && let Some(window) = app.get_webview_window(PILL_LABEL)
+    {
+        let _ = window.destroy();
+    }
+}
+
+fn open_pill(app: &AppHandle) -> tauri::Result<()> {
+    let window = tauri::WebviewWindowBuilder::new(app, PILL_LABEL, tauri::WebviewUrl::App("dictate.html".into()))
+        .title("Octo")
+        .inner_size(PILL_WIDTH, PILL_HEIGHT)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .closable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible_on_all_workspaces(true)
+        .build()?;
+    place_pill(&window);
+    Ok(())
+}
+
+fn place_pill(window: &tauri::WebviewWindow) {
+    let monitor = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
+        let area = monitor.size();
+        let origin = monitor.position();
+        let scale = monitor.scale_factor();
+        let width = (PILL_WIDTH * scale).round() as i32;
+        let height = (PILL_HEIGHT * scale).round() as i32;
+        let margin = (PILL_MARGIN * scale).round() as i32;
+        let x = origin.x + (area.width as i32 - width) / 2;
+        let y = origin.y + area.height as i32 - height - margin;
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
     }
 }
 
