@@ -7,6 +7,16 @@ const SEEN_KEY = 'octo.notesSeen';
 
 export const NOTES = [
   {
+    version: '0.2.58',
+    date: '2026-12-07',
+    en: [
+      'Folded, the plan usage in the sidebar shows only the icon of each provider with its usage rings. Hover one to see its numbers, or open it to see every card.',
+    ],
+    'pt-BR': [
+      'Recolhido, o uso do plano na barra lateral mostra só o ícone de cada provedor com os anéis de consumo. Passe o mouse num deles para ver os números ou abra para ver todos os cards.',
+    ],
+  },
+  {
     version: '0.2.57',
     date: '2026-12-06',
     en: [

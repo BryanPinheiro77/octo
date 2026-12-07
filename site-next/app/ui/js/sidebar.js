@@ -7,7 +7,7 @@ import { chooseView } from './filterbar.js';
 import { handoffItems } from './handoffmenu.js';
 import { prItems } from './prmenu.js';
 import { agentMuteItems } from './mutemenu.js';
-import { DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN, OCTO_RAIL_DEFAULT, OCTO_RAIL_MAX, OCTO_RAIL_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, SPINNER, USAGE_FOLDED, USAGE_WARN, WEEKLY_USAGE, agentTip, alive, detailsWidth, duration, flyoutPlace, glyph, kindColor, kindMark, label, octoRailWidth, plural, resetMoment, sessionMark, shortModel, sidebarWidth, subagentLine, usageColor, usageOrder, usageShown } from './format.js';
+import { DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN, OCTO_RAIL_DEFAULT, OCTO_RAIL_MAX, OCTO_RAIL_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, SPINNER, USAGE_WARN, WEEKLY_USAGE, agentTip, alive, detailsWidth, duration, flyoutPlace, glyph, kindColor, kindMark, label, octoRailWidth, plural, resetMoment, sessionMark, shortModel, sidebarWidth, subagentLine, usageColor, usageOrder } from './format.js';
 import { language, t } from './i18n.js';
 import { ICON_BOOKMARK, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_DETAILS_COLLAPSE, ICON_DETAILS_EXPAND, ICON_PLUS, ICON_SIDEBAR_COLLAPSE, ICON_SIDEBAR_EXPAND, ICON_TRASH, providerIcon } from './icons.js';
 import { hideTip, motionMs } from './motion.js';
@@ -264,6 +264,7 @@ const UNFOLD_MS = 320;
 const usageCards = new Map();
 const usageFrame = new Map();
 const usageRings = new Map();
+const usageChips = new Map();
 const railChips = new Map();
 let ringEntries = [];
 
@@ -303,16 +304,17 @@ function usageFlyout(kind) {
   return entry ? { signature: JSON.stringify(entry), build: () => [usageCard(entry)] } : null;
 }
 
+function planRing(rings, entry) {
+  const ring = keep(rings, entry.kind, JSON.stringify(entry), () => hoverFlyout(usageRing(entry), () => usageFlyout(entry.kind)));
+  ring.setAttribute('aria-label', ringTip(entry, now()));
+  return ring;
+}
+
 function renderRings(entries) {
   const host = $('usage-rings');
   host.hidden = !entries.length;
   ringEntries = entries;
-  const rings = entries.map((entry) => {
-    const ring = keep(usageRings, entry.kind, JSON.stringify(entry), () => hoverFlyout(usageRing(entry), () => usageFlyout(entry.kind)));
-    ring.setAttribute('aria-label', ringTip(entry, now()));
-    return ring;
-  });
-  place(host, rings);
+  place(host, entries.map((entry) => planRing(usageRings, entry)));
 }
 
 function unfold() {
@@ -321,26 +323,23 @@ function unfold() {
   setTimeout(() => host.classList.remove('unfolding'), UNFOLD_MS);
 }
 
-function usageHead(total, hidden) {
+function usageHead() {
   const open = state.usageOpen;
-  const toggle = total > USAGE_FOLDED
-    ? h(
-        'button',
-        {
-          class: 'usage-toggle',
-          type: 'button',
-          'aria-expanded': String(open),
-          title: open ? t('Show fewer') : t('Show {count} more', { count: hidden }),
-          onclick: () => {
-            toggleUsage();
-            if (state.usageOpen) unfold();
-            renderUsage();
-          },
-        },
-        open ? null : h('span', null, `+${hidden}`),
-        svg(ICON_CHEVRON_DOWN),
-      )
-    : null;
+  const toggle = h(
+    'button',
+    {
+      class: 'usage-toggle',
+      type: 'button',
+      'aria-expanded': String(open),
+      title: open ? t('Show fewer') : t('Show details'),
+      onclick: () => {
+        toggleUsage();
+        if (state.usageOpen) unfold();
+        renderUsage();
+      },
+    },
+    svg(ICON_CHEVRON_DOWN),
+  );
   const breakdown = h('button', { class: 'usage-toggle', type: 'button', title: t('Token usage by agent and project'), onclick: () => send(consumptionMessage()) }, t('Tokens'));
   return h('div', { class: 'usage-head' }, h('span', { class: 'caps' }, t('Plan usage')), h('span', { class: 'usage-note usage-ago' }), breakdown, toggle);
 }
@@ -354,19 +353,16 @@ function renderUsage() {
     return;
   }
   host.hidden = false;
-  const shown = usageShown(entries, state.usageOpen);
-  renderRings(shown);
-  const hidden = entries.length - shown.length;
-  const head = keep(usageFrame, 'head', JSON.stringify([state.usageOpen, entries.length, hidden]), () => usageHead(entries.length, hidden));
+  renderRings(entries);
+  const head = keep(usageFrame, 'head', String(state.usageOpen), usageHead);
   head.querySelector('.usage-ago').textContent = state.usageAt ? t('{time} ago', { time: duration(Date.now() - state.usageAt) }) : '';
-  const cards = shown.map((entry, index) => {
-    const card = keep(usageCards, entry.kind, JSON.stringify(entry), () => usageCard(entry));
-    card.classList.toggle('extra', index >= USAGE_FOLDED);
-    return card;
-  });
-  const list = keep(usageFrame, 'list', '', () => h('div', { class: 'usage-list' }));
-  place(list, cards);
-  place(host, [head, list]);
+  const body = state.usageOpen
+    ? keep(usageFrame, 'list', '', () => h('div', { class: 'usage-list' }))
+    : keep(usageFrame, 'folded', '', () => h('div', { class: 'usage-folded' }));
+  place(body, state.usageOpen
+    ? entries.map((entry) => keep(usageCards, entry.kind, JSON.stringify(entry), () => usageCard(entry)))
+    : entries.map((entry) => planRing(usageChips, entry)));
+  place(host, [head, body]);
   host.classList.toggle('open', state.usageOpen);
   tickResets(host);
 }

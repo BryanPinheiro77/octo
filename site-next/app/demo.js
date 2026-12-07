@@ -1,5 +1,5 @@
 export const HOST = 'lucas@studio';
-export const FALLBACK_VERSION = '0.2.57';
+export const FALLBACK_VERSION = '0.2.58';
 export const MAIN_SESSION = 'launch-week';
 export const SIDE_SESSION = 'api-v2';
 export const THEME = 'gray';

@@ -427,7 +427,7 @@ export const PT = {
   'Not found': 'Não encontrado',
   'No extra arguments': 'Sem argumentos extras',
   'Show fewer': 'Mostrar menos',
-  'Show {count} more': 'Mostrar mais {count}',
+  'Show details': 'Mostrar detalhes',
   'The program Octo runs for each agent and the extra arguments it passes. Only installed agents can be picked in the task box.': 'O programa que o Octo roda para cada agente e os argumentos extras que ele passa. Só os agentes instalados podem ser escolhidos na caixa de tarefa.',
   Command: 'Comando',
   Arguments: 'Argumentos',
