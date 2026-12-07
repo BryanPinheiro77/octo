@@ -7,6 +7,7 @@ use crate::model::AgentKind;
 use crate::paths::Home;
 use crate::pwa::bridge;
 use crate::pwa::tunnel::TunnelKind;
+use crate::transcribe;
 
 pub const FULL_VOLUME: u8 = 100;
 pub const DEFAULT_PLAN_WARN_PERCENT: u8 = 80;
@@ -46,6 +47,14 @@ pub struct Config {
     pub pwa_port: u16,
     pub island: bool,
     pub defender_offered: bool,
+    pub transcribe_enabled: bool,
+    pub transcribe_engine: transcribe::Engine,
+    pub transcribe_model: String,
+    pub transcribe_compute: transcribe::Compute,
+    pub transcribe_language: String,
+    pub transcribe_mic: Option<String>,
+    pub transcribe_shortcut: String,
+    pub transcribe_pill: bool,
     #[serde(deserialize_with = "percent_within_range")]
     pub plan_warn_percent: u8,
     pub plan_auto_continue: bool,
@@ -85,6 +94,14 @@ impl Default for Config {
             pwa_port: bridge::DEFAULT_PORT,
             island: false,
             defender_offered: false,
+            transcribe_enabled: false,
+            transcribe_engine: transcribe::Engine::default(),
+            transcribe_model: transcribe::DEFAULT_MODEL.to_string(),
+            transcribe_compute: transcribe::Compute::default(),
+            transcribe_language: String::new(),
+            transcribe_mic: None,
+            transcribe_shortcut: transcribe::DEFAULT_SHORTCUT.to_string(),
+            transcribe_pill: false,
             plan_warn_percent: DEFAULT_PLAN_WARN_PERCENT,
             plan_auto_continue: false,
         }

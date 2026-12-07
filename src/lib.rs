@@ -36,6 +36,7 @@ pub mod termfmt;
 pub mod terminal_profile;
 pub mod termlink;
 pub mod tokens;
+pub mod transcribe;
 pub mod trash;
 pub mod tui;
 pub mod update;
