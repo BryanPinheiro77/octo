@@ -7,6 +7,18 @@ const SEEN_KEY = 'octo.notesSeen';
 
 export const NOTES = [
   {
+    version: '0.2.61',
+    date: '2026-12-08',
+    en: [
+      'A cleaner agent screen: the message box under the terminal and the hint bar at the bottom are gone, so the terminal takes the whole height.',
+      'The button that collapses the agent panel now sits on the panel itself, and stays in a thin rail on the right when the panel is closed.',
+    ],
+    'pt-BR': [
+      'Uma tela de agente mais limpa: a caixa de mensagem embaixo do terminal e a barra de dicas no rodapé saíram, e o terminal ocupa a altura toda.',
+      'O botão que recolhe o painel do agente agora fica no próprio painel, e continua numa faixa fina à direita quando o painel está fechado.',
+    ],
+  },
+  {
     version: '0.2.60',
     date: '2026-12-07',
     en: [

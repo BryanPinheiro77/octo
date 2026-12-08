@@ -1,6 +1,6 @@
 [package]
 name = "orkai-desktop"
-version = "0.2.60"
+version = "0.2.61"
 edition = "2024"
 rust-version = "1.88"
 description = "Octo, by OctoAI: every agent of every project in one window"
