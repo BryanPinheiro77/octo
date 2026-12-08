@@ -130,8 +130,15 @@ pub fn set(config: &Config, key: &str, text: &str) -> Result<Config, String> {
         _ if optional && text.is_empty() => Value::Null,
         Value::Null | Value::String(_) | Value::Object(_) => Value::String(text.to_string()),
     };
-    entries.insert(key.to_string(), value);
-    serde_json::from_value(Value::Object(entries)).map_err(|err| format!("{key} does not accept {text:?}: {err}"))
+    entries.insert(key.to_string(), value.clone());
+    let changed: Config = serde_json::from_value(Value::Object(entries))
+        .map_err(|err| format!("{key} does not accept {text:?}: {err}"))?;
+    match fields(&changed).get(key) {
+        Some(kept) if value.is_number() && kept.as_f64() != value.as_f64() => {
+            Err(format!("{key} does not accept {text}: it is out of range (the closest value allowed is {kept})"))
+        }
+        _ => Ok(changed),
+    }
 }
 
 #[cfg(test)]
@@ -273,6 +280,10 @@ mod tests {
         assert!(!set(&config, "notify", "false").unwrap().notify);
         assert_eq!(set(&config, "pwa_port", "4100").unwrap().pwa_port, 4100);
         assert_eq!(set(&config, "notify_volume", "30").unwrap().notify_volume, 30);
+        let too_loud = set(&config, "notify_volume", "300").unwrap_err();
+        assert!(too_loud.contains("out of range") && too_loud.contains("100"), "{too_loud}");
+        assert!(set(&config, "plan_warn_percent", "0").unwrap_err().contains("out of range"));
+        assert_eq!(set(&config, "plan_warn_percent", "100").unwrap().plan_warn_percent, 100);
         assert_eq!(set(&config, "claude_command", "my-claude").unwrap().claude_command, "my-claude");
         assert_eq!(set(&config, "shell", "pwsh").unwrap().shell.as_deref(), Some("pwsh"));
         assert_eq!(set(&Config { shell: Some("pwsh".into()), ..config.clone() }, "shell", "").unwrap().shell, None);

@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use crate::fsutil;
 use crate::model::AgentState;
+use crate::orchestrator::relay::{self, Presence};
 use crate::paths::Home;
 use crate::pwa::crypto::{self, Secret};
 use crate::pwa::protocol::AgentView;
@@ -17,6 +19,8 @@ use crate::ssh::{Server, Tunnel};
 
 pub const MAX_DEVICES: usize = 16;
 const FILE: &str = "devices.json";
+const LOCK_FILE: &str = "devices.lock";
+const LOCK_WAIT: Duration = Duration::from_secs(1);
 const MAX_NAME: usize = 60;
 const ID_BYTES: usize = 16;
 const NOT_LISTED: &str = "this device is not on the list anymore";
@@ -86,8 +90,12 @@ pub fn here(agents: &[AgentView]) -> Here {
     }
 }
 
+type Stamp = Option<(SystemTime, u64)>;
+
 #[derive(Default)]
 struct Inner {
+    stamp: Stamp,
+    live: bool,
     saved: Vec<Saved>,
     links: BTreeMap<String, Remote>,
     tunnels: BTreeMap<String, Tunnel>,
@@ -96,6 +104,11 @@ struct Inner {
 pub struct Devices {
     path: PathBuf,
     inner: Mutex<Inner>,
+}
+
+fn stamp_of(path: &std::path::Path) -> Stamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -154,14 +167,16 @@ impl Inner {
 impl Devices {
     pub fn stored(home: &Home) -> Self {
         let path = home.root().join(FILE);
+        let stamp = stamp_of(&path);
         let saved: Vec<Saved> = fsutil::read_json_opt(&path).ok().flatten().unwrap_or_default();
-        Self { path, inner: Mutex::new(Inner { saved, ..Inner::default() }) }
+        Self { path, inner: Mutex::new(Inner { stamp, saved, ..Inner::default() }) }
     }
 
     pub fn open(home: &Home) -> Self {
         let devices = Self::stored(home);
         {
             let mut inner = lock(&devices.inner);
+            inner.live = true;
             for saved in inner.saved.clone() {
                 let _ = inner.link(&saved, None);
             }
@@ -171,17 +186,46 @@ impl Devices {
 
     pub fn connect(&self, id: &str) -> Result<(), String> {
         let mut inner = lock(&self.inner);
+        self.sync(&mut inner);
         let saved = inner.saved.iter().find(|saved| saved.id == id).cloned().ok_or(NOT_LISTED)?;
         inner.tunnels.remove(id);
         inner.link(&saved, None)
     }
 
-    fn keep(&self, inner: &Inner) -> Result<(), String> {
-        fsutil::write_json_atomic(&self.path, &inner.saved).map_err(|err| err.to_string())
+    fn shared(&self) -> Result<Presence, String> {
+        relay::lock_for(&self.path.with_file_name(LOCK_FILE), LOCK_WAIT).map_err(|err| err.to_string())
+    }
+
+    fn sync(&self, inner: &mut Inner) {
+        let stamp = stamp_of(&self.path);
+        if stamp == inner.stamp {
+            return;
+        }
+        inner.stamp = stamp;
+        let Ok(saved) = fsutil::read_json_opt::<Vec<Saved>>(&self.path) else { return };
+        let saved = saved.unwrap_or_default();
+        inner.links.retain(|id, _| saved.iter().any(|kept| &kept.id == id));
+        inner.tunnels.retain(|id, _| saved.iter().any(|kept| &kept.id == id));
+        inner.saved = saved;
+        if inner.live {
+            for added in inner.saved.clone() {
+                if !inner.links.contains_key(&added.id) {
+                    let _ = inner.link(&added, None);
+                }
+            }
+        }
+    }
+
+    fn keep(&self, inner: &mut Inner) -> Result<(), String> {
+        fsutil::write_json_atomic(&self.path, &inner.saved).map_err(|err| err.to_string())?;
+        inner.stamp = stamp_of(&self.path);
+        Ok(())
     }
 
     pub fn list(&self) -> Vec<DeviceInfo> {
         let mut inner = lock(&self.inner);
+        let _shared = self.shared();
+        self.sync(&mut inner);
         let listed: Vec<DeviceInfo> = inner.saved.iter().map(|saved| inner.info(saved)).collect();
         let mut learned = false;
         for (saved, info) in inner.saved.iter_mut().zip(&listed) {
@@ -191,7 +235,7 @@ impl Devices {
             }
         }
         if learned {
-            let _ = self.keep(&inner);
+            let _ = self.keep(&mut inner);
         }
         listed
     }
@@ -202,6 +246,8 @@ impl Devices {
         })?;
         let (url, key) = (address.url(), crypto::encode(&secret));
         let mut inner = lock(&self.inner);
+        let shared = self.shared()?;
+        self.sync(&mut inner);
         let link = |saved: &Saved, same: bool| saved.ssh.is_none() && same;
         let known = inner
             .saved
@@ -223,13 +269,16 @@ impl Devices {
                 saved
             }
         };
-        self.keep(&inner)?;
+        self.keep(&mut inner)?;
+        drop(shared);
         inner.link(&saved, None)?;
         Ok(inner.info(&saved))
     }
 
     pub fn add_server(&self, server: Server, password: Option<String>) -> Result<DeviceInfo, String> {
         let mut inner = lock(&self.inner);
+        let shared = self.shared()?;
+        self.sync(&mut inner);
         let saved = match inner.saved.iter().find(|saved| saved.ssh.as_ref() == Some(&server)) {
             Some(known) => known.clone(),
             None => {
@@ -249,7 +298,8 @@ impl Devices {
                 saved
             }
         };
-        self.keep(&inner)?;
+        self.keep(&mut inner)?;
+        drop(shared);
         inner.tunnels.remove(&saved.id);
         inner.link(&saved, password.filter(|password| !password.is_empty()))?;
         Ok(inner.info(&saved))
@@ -264,17 +314,21 @@ impl Devices {
 
     pub fn rename(&self, id: &str, name: &str) -> Result<(), String> {
         let mut inner = lock(&self.inner);
+        let _shared = self.shared()?;
+        self.sync(&mut inner);
         let saved = inner.saved.iter_mut().find(|saved| saved.id == id).ok_or_else(|| NOT_LISTED.to_string())?;
         saved.name = clean_name(name);
-        self.keep(&inner)
+        self.keep(&mut inner)
     }
 
     pub fn forget(&self, id: &str) -> Result<(), String> {
         let mut inner = lock(&self.inner);
+        let _shared = self.shared()?;
+        self.sync(&mut inner);
         inner.saved.retain(|saved| saved.id != id);
         inner.tunnels.remove(id);
         inner.links.remove(id);
-        self.keep(&inner)
+        self.keep(&mut inner)
     }
 
     pub fn retry(&self, id: &str) -> Result<(), String> {
@@ -398,6 +452,27 @@ mod tests {
         assert!(devices.list().is_empty());
         assert!(Devices::open(&desk.home).list().is_empty());
         assert!(devices.send(&added.id, &PhoneMsg::Sync).unwrap_err().contains("not on the list"));
+    }
+
+    #[test]
+    fn two_processes_on_one_home_keep_each_others_changes() {
+        let desk = desk("shared");
+        let first = Devices::stored(&desk.home);
+        let a = first.add(&fake_link("a.example")).unwrap();
+        let b = first.add(&fake_link("b.example")).unwrap();
+        let second = Devices::stored(&desk.home);
+        assert_eq!(second.list().len(), 2);
+
+        first.forget(&a.id).unwrap();
+        second.rename(&b.id, "Studio").unwrap();
+
+        let from_second = second.list();
+        assert_eq!(from_second.len(), 1, "the forgotten device stays forgotten");
+        assert_eq!(from_second[0].name, "Studio");
+        let from_first = first.list();
+        assert_eq!(from_first.len(), 1);
+        assert_eq!(from_first[0].name, "Studio", "the rename is visible to the other process");
+        assert_eq!(Devices::stored(&desk.home).list().len(), 1);
     }
 
     #[test]

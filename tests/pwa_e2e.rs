@@ -241,6 +241,40 @@ fn the_public_serve_command_keeps_running_without_input_and_never_prints_the_key
     assert!(printed.is_empty(), "nothing is printed, so a service log never holds the key: {printed}");
 }
 
+#[test]
+fn the_public_serve_command_says_on_stderr_which_port_it_listens_on_and_prints_no_key() {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+
+    let dir = std::env::temp_dir().join(format!(
+        "orkai-listen-e2e-{}-{}-{}",
+        std::process::id(),
+        orkai::util::now_ms(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut server = Command::new(env!("CARGO_BIN_EXE_orkai"))
+        .args(["serve", "--port", "0"])
+        .env(orkai::paths::HOME_ENV, dir.join("home"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(server.stderr.take().unwrap()).read_line(&mut line).unwrap();
+    let port: u16 = line.trim().rsplit(' ').next().unwrap().parse().expect("the line ends with the port");
+    let reachable = TcpStream::connect(("127.0.0.1", port)).is_ok();
+    let secret = orkai::pwa::bridge::load_secret(&Home::at(dir.join("home"))).unwrap();
+    let _ = server.kill();
+    let mut printed = String::new();
+    let _ = server.stdout.take().unwrap().read_to_string(&mut printed);
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(reachable, "the port in the line is the one the server listens on");
+    assert!(!line.contains(&orkai::pwa::crypto::encode(&secret)), "the key is never printed: {line}");
+    assert!(printed.is_empty(), "stdout stays empty: {printed}");
+}
+
 fn socket(port: u16) -> WebSocket<TcpStream> {
     let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(TIMEOUT)).unwrap();

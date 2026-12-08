@@ -9,7 +9,7 @@ use orkai::commands::Remote;
 use orkai::config::Config;
 use orkai::launch::Launcher;
 use orkai::model::{AgentId, AgentKind, DEFAULT_SESSION};
-use orkai::on_device::Device;
+use orkai::on_device::{Device, OFFLINE_WAIT};
 use orkai::paths::Home;
 use orkai::pwa::tunnel::TunnelKind;
 use orkai::store::Store;
@@ -31,6 +31,14 @@ struct Cli {
         help = "Run the command on another Octo: a device of `octo device list`"
     )]
     device: Option<String>,
+    #[arg(
+        long,
+        requires = "device",
+        value_name = "SECONDS",
+        default_value_t = OFFLINE_WAIT,
+        help = "With --device, given before the command: seconds to wait for an offline device before giving up"
+    )]
+    wait: u64,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -138,13 +146,13 @@ fn cannot_run_on_a_device(name: &str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{name} cannot run on a device yet"))
 }
 
-fn run_on_device(command: Option<Command>, home: &Home, device: &str, json: bool) -> std::io::Result<()> {
+fn run_on_device(command: Option<Command>, home: &Home, device: &str, wait: u64, json: bool) -> std::io::Result<()> {
     match command {
-        Some(Command::Remote(remote)) => remote.run_on(home, device, json),
+        Some(Command::Remote(remote)) => remote.run_on(home, device, wait, json),
         Some(Command::Attach { .. }) if json => Err(cli::json_unsupported("attach")),
-        Some(Command::Attach { id }) => Device::open(home, device)?.attach(id),
+        Some(Command::Attach { id }) => Device::open(home, device, wait)?.attach(id),
         Some(Command::Send { id, no_enter, text }) => {
-            Device::open(home, device)?.send(id, &text.join(" "), !no_enter, json)
+            Device::open(home, device, wait)?.send(id, &text.join(" "), !no_enter, json)
         }
         Some(Command::Ls { .. }) => Err(cannot_run_on_a_device("ls (use state)")),
         Some(Command::Sessions) => Err(cannot_run_on_a_device("sessions (use state)")),
@@ -165,14 +173,14 @@ fn run_on_device(command: Option<Command>, home: &Home, device: &str, json: bool
     }
 }
 
-fn run(command: Option<Command>, json: bool, device: Option<String>) -> std::io::Result<()> {
+fn run(command: Option<Command>, json: bool, device: Option<String>, wait: u64) -> std::io::Result<()> {
     let command = match command {
         Some(Command::Internal(internal)) => return internal.run(),
         other => other,
     };
     let store = Store::open(Home::resolve()?)?;
     if let Some(device) = device {
-        return run_on_device(command, store.home(), &device, json);
+        return run_on_device(command, store.home(), &device, wait, json);
     }
     match command {
         None if json => Err(cli::json_unsupported("the interactive terminal")),
@@ -253,7 +261,7 @@ fn main() -> ExitCode {
             return code;
         }
     }
-    match run(cli.command, cli.json, cli.device) {
+    match run(cli.command, cli.json, cli.device, cli.wait) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) if call::is_reported(&err) => ExitCode::FAILURE,
         Err(err) if cli.json => {
@@ -261,7 +269,8 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(err) => {
-            eprintln!("orkai: {err}");
+            let exe = std::env::current_exe().unwrap_or_default();
+            eprintln!("{}: {err}", cli::program_name(&exe));
             ExitCode::FAILURE
         }
     }

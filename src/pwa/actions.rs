@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,6 +50,9 @@ pub const MAX_SEARCH_AGENTS: usize = 60;
 const SEARCH_DEADLINE: Duration = Duration::from_secs(2);
 const SEARCH_SCREENS_AT_ONCE: usize = 8;
 const ATTACHMENTS_HEADING: &str = "Attached files:";
+pub const MAX_CALLS: usize = 4;
+pub const TOO_MANY_CALLS: &str = "too many calls at once on this connection; wait for one to finish";
+const NESTED_CALL: &str = "a call cannot hold another call";
 const MAX_ALERTED_CHARS: usize = 1_000;
 const DISCARD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const DISCARD_POLL: std::time::Duration = std::time::Duration::from_millis(100);
@@ -69,7 +73,7 @@ fn reported(done: Result<(), String>, reply: &Sender<Event>) {
 
 pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
     match message {
-        PhoneMsg::Call { id, message } => call(hub, id, *message, reply),
+        PhoneMsg::Call { .. } => notice(reply, Tone::Warn, NESTED_CALL),
         PhoneMsg::Stop { agent } => stop(hub, agent, reply),
         PhoneMsg::Remove { agent } => remove(hub, agent, reply),
         PhoneMsg::Erase { agent } => erase(hub, agent, reply),
@@ -202,18 +206,42 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
     }
 }
 
-fn call(hub: &Arc<Hub>, id: u64, message: PhoneMsg, reply: &Sender<Event>) {
-    let (hub, reply) = (Arc::clone(hub), reply.clone());
+struct Running(Arc<AtomicUsize>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn answer(reply: &Sender<Event>, id: u64, event: Event) -> bool {
+    let event = match event {
+        Event::Reply(message) => Event::Reply(BridgeMsg::Reply { id, message: Box::new(message) }),
+        other => other,
+    };
+    reply.send(event).is_ok()
+}
+
+pub fn call(hub: &Arc<Hub>, id: u64, message: PhoneMsg, reply: &Sender<Event>, running: &Arc<AtomicUsize>) {
+    if running.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
+        running.fetch_sub(1, Ordering::SeqCst);
+        let busy = Event::Reply(BridgeMsg::Notice { text: TOO_MANY_CALLS.into(), tone: Tone::Warn });
+        answer(reply, id, busy);
+        let _ = reply.send(Event::Reply(BridgeMsg::Done { id, tagged: true }));
+        return;
+    }
+    let (hub, reply, running) = (Arc::clone(hub), reply.clone(), Running(Arc::clone(running)));
     spawn("orkai-pwa-call", move || {
+        let _running = running;
         let (answers, answered) = mpsc::channel();
         handle(&hub, message, &answers);
         drop(answers);
         for event in answered {
-            if reply.send(event).is_err() {
+            if !answer(&reply, id, event) {
                 return;
             }
         }
-        let _ = reply.send(Event::Reply(BridgeMsg::Done { id }));
+        let _ = reply.send(Event::Reply(BridgeMsg::Done { id, tagged: true }));
     });
 }
 
@@ -329,7 +357,7 @@ pub(crate) fn remove_stopped(hub: &Hub, record: AgentRecord, reply: &Sender<Even
 }
 
 fn remove(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {
-    let Some(record) = hub.record(agent) else { return };
+    let Some(record) = hub.record(agent) else { return notice(reply, Tone::Warn, format!("agent {agent} not found")) };
     if !is_stopped(hub, agent) {
         return notice(reply, Tone::Warn, format!("stop {} before removing it", record.name));
     }
@@ -340,7 +368,7 @@ fn remove(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {
 }
 
 fn erase(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {
-    let Some(record) = hub.record(agent) else { return };
+    let Some(record) = hub.record(agent) else { return notice(reply, Tone::Warn, format!("agent {agent} not found")) };
     if !is_stopped(hub, agent) {
         return notice(reply, Tone::Warn, format!("stop {} before removing it", record.name));
     }

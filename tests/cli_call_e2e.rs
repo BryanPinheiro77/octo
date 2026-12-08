@@ -40,6 +40,12 @@ fn fixture() -> Fixture {
     std::fs::create_dir_all(dir.join("work")).unwrap();
     std::fs::create_dir_all(dir.join("claude")).unwrap();
     std::fs::create_dir_all(dir.join("codex")).unwrap();
+    let installed = env!("CARGO_BIN_EXE_orkai");
+    fsutil::write_json_atomic(
+        &store.home().config_file(),
+        &json!({ "claude_command": installed, "codex_command": installed }),
+    )
+    .unwrap();
     Fixture { dir, store }
 }
 
@@ -395,8 +401,65 @@ fn start_launches_an_agent_that_agent_stop_then_stops() {
     assert!(notice_text(&started).contains("started"), "{started:?}");
     let record = fx.store.list_agents().unwrap().pop().expect("the agent was recorded");
     assert_eq!((record.kind, record.session.as_str()), (AgentKind::Terminal, "default"));
+    let named = started.iter().find(|reply| reply["type"] == "started").expect("--json names the new agent");
+    assert_eq!(named["agent"], record.id);
     let stopped = succeeds(&fx, &["agent", "stop", &record.id.to_string()]);
     assert!(stopped.iter().all(|reply| reply["tone"] != "error"), "{stopped:?}");
+}
+
+#[test]
+fn removing_or_erasing_an_agent_that_does_not_exist_fails_like_stop_does() {
+    let fx = fixture();
+    for command in ["remove", "erase"] {
+        let replies = fails(&fx, &["agent", command, "999"]);
+        assert!(refused(&replies), "{command}: {replies:?}");
+        assert!(notice_text(&replies).contains("not found"), "{command}: {replies:?}");
+        let plain = run(&fx, &["agent", command, "999"]);
+        assert!(!plain.status.success());
+        assert!(text(&plain.stderr).contains("agent 999 not found"), "{}", text(&plain.stderr));
+    }
+}
+
+#[test]
+fn the_text_mode_of_usage_consumption_trash_peek_and_chat_is_readable_and_json_is_unchanged() {
+    let fx = fixture();
+    let id = fx.agent(AgentKind::Terminal, "lead").to_string();
+    for args in [
+        vec!["consumption"],
+        vec!["trash", "list"],
+        vec!["agent", "peek", id.as_str(), "--rows", "3"],
+        vec!["agent", "chat", id.as_str()],
+    ] {
+        let output = run(&fx, &args);
+        assert!(output.status.success(), "{args:?}: {}", text(&output.stderr));
+        let shown = text(&output.stdout);
+        assert!(!shown.trim().is_empty(), "{args:?} printed nothing");
+        assert!(serde_json::from_str::<Value>(&shown).is_err(), "{args:?} printed raw JSON: {shown}");
+    }
+    assert!(text(&run(&fx, &["trash", "list"]).stdout).contains("the trash is empty"));
+    assert!(text(&run(&fx, &["consumption"]).stdout).contains("tokens today"));
+    assert_eq!(succeeds(&fx, &["trash", "list"])[0]["type"], "trash");
+    assert_eq!(succeeds(&fx, &["consumption"])[0]["type"], "consumption");
+}
+
+#[test]
+fn errors_start_with_the_name_the_program_was_run_as() {
+    let fx = fixture();
+    for (name, prefix) in [("octo", "octo: "), ("orkai", "orkai: ")] {
+        let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+        let folder = fx.dir.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let exe = folder.join(file);
+        std::fs::copy(env!("CARGO_BIN_EXE_orkai"), &exe).unwrap();
+        let output = Command::new(&exe)
+            .args(["--device", "nobody", "state"])
+            .env(HOME_ENV, fx.store.home().root())
+            .current_dir(&fx.dir)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(text(&output.stderr).starts_with(prefix), "{name}: {}", text(&output.stderr));
+    }
 }
 
 #[test]
@@ -750,6 +813,10 @@ fn a_setting_is_changed_from_the_cli_and_read_back_from_the_file_and_from_show()
     json_output(&fx, &["settings", "set", "shell", ""]);
     assert_eq!(written_config(&fx)["shell"], Value::Null);
 
+    let quiet = run(&fx, &["settings", "set", "notify_volume", "40"]);
+    assert!(quiet.status.success());
+    assert_eq!(text(&quiet.stdout).trim(), "notify_volume = 40", "only the changed setting is printed");
+
     let plain = run(&fx, &["settings", "show"]);
     assert!(plain.status.success());
     assert!(text(&plain.stdout).contains("notify_sound = false"), "{}", text(&plain.stdout));
@@ -766,6 +833,8 @@ fn a_setting_that_does_not_exist_or_a_value_that_does_not_fit_changes_nothing() 
         (["settings", "set", "pwa_port", "many"], "a number"),
         (["settings", "set", "pwa_port", "80"], "1024"),
         (["settings", "set", "pwa_tunnel", "pigeon"], "pwa_tunnel"),
+        (["settings", "set", "notify_volume", "300"], "out of range"),
+        (["settings", "set", "plan_warn_percent", "0"], "out of range"),
     ] {
         let output = run(&fx, &args);
         assert!(!output.status.success(), "{args:?} should fail");

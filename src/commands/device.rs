@@ -24,9 +24,14 @@ pub enum DeviceCommand {
         #[arg(long, default_value_t = LIST_WAIT, help = "Seconds to wait for the devices to answer")]
         wait: u64,
     },
-    #[command(about = "Add another Octo by its pairing link (copy it from Pair your phone on that computer)")]
+    #[command(
+        about = "Add another Octo by its pairing link (copy it from Pair your phone on that computer); prefer --link-stdin, the link holds the key"
+    )]
     Add {
-        link: String,
+        #[arg(required_unless_present = "link_stdin", conflicts_with = "link_stdin")]
+        link: Option<String>,
+        #[arg(long, help = "Read the link from the first line of stdin, so the key stays out of the command line")]
+        link_stdin: bool,
         #[arg(long, default_value_t = LIST_WAIT, help = "Seconds to wait for the device to answer")]
         wait: u64,
     },
@@ -107,14 +112,18 @@ fn one(listed: Vec<DeviceInfo>) -> io::Result<DeviceInfo> {
     listed.into_iter().next().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "this device is not on the list"))
 }
 
-fn read_password() -> io::Result<String> {
+fn read_line(what: &str) -> io::Result<String> {
     let mut line = String::new();
     io::stdin().lock().read_line(&mut line)?;
-    let password = line.trim_end_matches(['\r', '\n']).to_string();
-    if password.is_empty() {
-        return Err(refused("give the password as the first line of stdin".into()));
+    let line = line.trim_end_matches(['\r', '\n']).to_string();
+    if line.is_empty() {
+        return Err(refused(format!("give {what} as the first line of stdin")));
     }
-    Ok(password)
+    Ok(line)
+}
+
+fn read_password() -> io::Result<String> {
+    read_line("the password")
 }
 
 fn print_listing(listing: &Listing, json: bool) -> io::Result<()> {
@@ -144,7 +153,12 @@ impl DeviceCommand {
                 hub.snapshot();
                 print_listing(&Listing { here: here(&hub.agent_views()), devices: listed }, json)
             }
-            DeviceCommand::Add { link, wait } => {
+            DeviceCommand::Add { link, link_stdin, wait } => {
+                let link = match link {
+                    Some(link) => link,
+                    None if link_stdin => read_line("the pairing link")?,
+                    None => return Err(refused("give the pairing link".into())),
+                };
                 let devices = Devices::stored(home);
                 let added = devices.add(&link).map_err(refused)?;
                 show(&one(settle(&devices, Some(&added.id), wait))?, json)

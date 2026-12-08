@@ -146,11 +146,22 @@ impl ScheduleArgs {
 #[derive(Args, Debug, PartialEq, Eq)]
 pub struct RoutineAdd {
     name: String,
-    #[arg(short = 'C', long, help = "Folder the agent runs in (defaults to the current one)")]
+    #[arg(
+        short = 'C',
+        long = "cwd",
+        alias = "folder",
+        help = "Folder the agent runs in (defaults to the current one)"
+    )]
     folder: Option<PathBuf>,
     #[arg(short, long, default_value = "claude", value_parser = agent_kind)]
     agent: AgentKind,
-    #[arg(short, long, default_value = "", help = "What the agent is told on every run")]
+    #[arg(
+        short,
+        long = "instructions",
+        alias = "instruction",
+        default_value = "",
+        help = "What the agent is told on every run"
+    )]
     instruction: String,
     #[command(flatten)]
     schedule: ScheduleArgs,
@@ -163,11 +174,11 @@ pub struct RoutineEdit {
     id: u64,
     #[arg(long)]
     name: Option<String>,
-    #[arg(short = 'C', long)]
+    #[arg(short = 'C', long = "cwd", alias = "folder")]
     folder: Option<PathBuf>,
     #[arg(short, long, value_parser = agent_kind)]
     agent: Option<AgentKind>,
-    #[arg(short, long)]
+    #[arg(short, long = "instructions", alias = "instruction")]
     instruction: Option<String>,
     #[command(flatten)]
     schedule: ScheduleArgs,

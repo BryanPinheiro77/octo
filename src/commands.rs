@@ -1,5 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 
@@ -9,7 +11,7 @@ use crate::model::{AgentId, AgentKind, DEFAULT_SESSION};
 use crate::on_device::Device;
 use crate::paths::{Home, expand_tilde};
 use crate::pwa::hub::Hub;
-use crate::pwa::protocol::{BridgeMsg, Overview, PhoneMsg, StartRequest};
+use crate::pwa::protocol::{BridgeMsg, Overview, PhoneMsg, StartRequest, Tone};
 use crate::search::Want;
 
 mod device;
@@ -27,6 +29,8 @@ use orchestrate::OrchestratorCommand;
 const DEFAULT_PEEK_ROWS: u16 = 8;
 const NO_REPLY_ID: u64 = 0;
 const NO_SEQUENCE: u64 = 0;
+const STARTED_WAIT: Duration = Duration::from_secs(5);
+const STARTED_POLL: Duration = Duration::from_millis(100);
 
 fn agent_kind(text: &str) -> Result<AgentKind, String> {
     AgentKind::parse(text).ok_or_else(|| format!("kind must be one of {}", AgentKind::names()))
@@ -163,7 +167,7 @@ pub struct RaceArgs {
 pub enum AgentCommand {
     #[command(about = "Stop a running agent")]
     Stop { id: AgentId },
-    #[command(about = "Remove an agent without moving it to the trash")]
+    #[command(about = "Move an agent to the trash (erase deletes it for good)")]
     Remove { id: AgentId },
     #[command(about = "Relaunch an agent in its folder, resuming its conversation")]
     Restart { id: AgentId },
@@ -488,7 +492,9 @@ pub enum Remote {
         #[command(subcommand)]
         command: FocusCommand,
     },
-    #[command(about = "Work with Octo, the orchestrator (needs Octo open on the computer)")]
+    #[command(
+        about = "Work with Octo, the orchestrator (held by the desktop app or, with no app open, by `octo serve`)"
+    )]
     Orchestrator {
         #[command(subcommand)]
         command: OrchestratorCommand,
@@ -597,6 +603,7 @@ impl Remote {
     }
 
     pub fn run(self, home: &Home, json: bool) -> io::Result<()> {
+        let report = if matches!(self, Remote::Call { .. }) { call::report_raw } else { call::report };
         let request = self.request()?;
         let hub = Hub::open(home)?;
         match request {
@@ -608,19 +615,27 @@ impl Remote {
             Request::Usage => call::report(&[BridgeMsg::Usage { entries: hub.fetch_usage() }], json),
             Request::List(listing) => listing.show(&hub.snapshot(), json),
             Request::Local(local) => local.run(&hub, json),
-            Request::Patch(patch) => call::report(&call::call(&hub, patch.resolve(&hub), CALL_TIMEOUT)?, json),
-            Request::Message(message) => call::report(&call::call(&hub, message, CALL_TIMEOUT)?, json),
+            Request::Patch(patch) => report(&call::call(&hub, patch.resolve(&hub), CALL_TIMEOUT)?, json),
+            Request::Message(message) => {
+                let before = newest_agent(&message, || Ok(hub.snapshot()));
+                let mut replies = call::call(&hub, message, CALL_TIMEOUT)?;
+                if let Some(before) = before {
+                    note_started(&mut replies, before, || Ok(hub.snapshot()));
+                }
+                report(&replies, json)
+            }
         }
     }
 }
 
 impl Remote {
-    pub fn run_on(self, home: &Home, device: &str, json: bool) -> io::Result<()> {
+    pub fn run_on(self, home: &Home, device: &str, wait: u64, json: bool) -> io::Result<()> {
+        let report = if matches!(self, Remote::Call { .. }) { call::report_raw } else { call::report };
         let request = self.request_at(Place::Device)?;
         if let Request::Local(local) = request {
             return Err(local.unavailable_on_device());
         }
-        let device = Device::open(home, device)?;
+        let device = Device::open(home, device, wait)?;
         match request {
             Request::State if json => print_json(&device.overview()?),
             Request::State => {
@@ -632,11 +647,44 @@ impl Remote {
             Request::Patch(patch) => {
                 let message =
                     patch.resolve_with(|id| device.routine(id), |id| device.profile(id), |id| device.view(id));
-                call::report(&device.call(message, CALL_TIMEOUT)?, json)
+                report(&device.call(message, CALL_TIMEOUT)?, json)
             }
-            Request::Message(message) => call::report(&device.call(message, CALL_TIMEOUT)?, json),
+            Request::Message(message) => {
+                let before = newest_agent(&message, || device.overview());
+                let mut replies = device.call(message, CALL_TIMEOUT)?;
+                if let Some(before) = before {
+                    note_started(&mut replies, before, || device.overview());
+                }
+                report(&replies, json)
+            }
             Request::Local(local) => Err(local.unavailable_on_device()),
         }
+    }
+}
+
+fn newest_agent(message: &PhoneMsg, overview: impl Fn() -> io::Result<Overview>) -> Option<AgentId> {
+    if !matches!(message, PhoneMsg::Start(_)) {
+        return None;
+    }
+    Some(overview().ok()?.agents.iter().map(|agent| agent.id).max().unwrap_or(0))
+}
+
+fn note_started(replies: &mut Vec<BridgeMsg>, before: AgentId, overview: impl Fn() -> io::Result<Overview>) {
+    let failed = replies.iter().any(|reply| matches!(reply, BridgeMsg::Notice { tone: Tone::Error | Tone::Warn, .. }));
+    if failed {
+        return;
+    }
+    let until = Instant::now() + STARTED_WAIT;
+    loop {
+        let found = overview().ok().and_then(|o| o.agents.iter().map(|agent| agent.id).filter(|id| *id > before).min());
+        if let Some(agent) = found {
+            replies.push(BridgeMsg::Started { agent });
+            return;
+        }
+        if Instant::now() >= until {
+            return;
+        }
+        thread::sleep(STARTED_POLL);
     }
 }
 
@@ -868,6 +916,42 @@ mod tests {
         assert!(err.to_string().starts_with("invalid request: "));
         let unknown = Probe::try_parse_from(["octo", "call", r#"{"type":"nothing"}"#]).unwrap().remote.request();
         assert!(unknown.is_err());
+    }
+
+    #[test]
+    fn a_folder_is_always_cwd_and_instructions_are_plural_with_the_old_spellings_still_accepted() {
+        let routine = |args: &[&str]| {
+            let PhoneMsg::SaveRoutine { routine } = message(args) else { panic!("not a save") };
+            (routine.folder, routine.instruction)
+        };
+        let new = routine(&["routine", "add", "n", "--cwd", "/work", "--instructions", "keep", "--every", "2"]);
+        let old = routine(&["routine", "add", "n", "--folder", "/work", "--instruction", "keep", "--every", "2"]);
+        assert_eq!(new, old);
+        assert!(Path::new(&new.0).is_absolute() && new.0.ends_with("work") && new.1 == "keep", "{new:?}");
+        let shown = |args: &[&str]| message(&["orchestrator", "instructions", "show", args[0], "/work"]);
+        assert_eq!(shown(&["--cwd"]), shown(&["--project"]));
+        assert_eq!(shown(&["-C"]), PhoneMsg::OrchestratorInstructions { project: Some("/work".into()) });
+        let help = Probe::try_parse_from(["octo", "routine", "add", "--help"]).err().unwrap().to_string();
+        assert!(help.contains("--cwd") && help.contains("--instructions"), "{help}");
+        assert!(!help.contains("--folder") && !help.contains("--instruction "), "{help}");
+    }
+
+    #[test]
+    fn a_device_is_added_by_a_link_given_or_read_from_stdin_never_both() {
+        let local = |args: &[&str]| match parsed(args).unwrap() {
+            Request::Local(local) => local,
+            other => panic!("{other:?} is not a local request"),
+        };
+        assert_eq!(
+            local(&["device", "add", "octo://x"]),
+            Local::Device(DeviceCommand::Add { link: Some("octo://x".into()), link_stdin: false, wait: 8 })
+        );
+        assert_eq!(
+            local(&["device", "add", "--link-stdin"]),
+            Local::Device(DeviceCommand::Add { link: None, link_stdin: true, wait: 8 })
+        );
+        assert!(parsed(&["device", "add"]).is_err(), "a link is needed");
+        assert!(parsed(&["device", "add", "octo://x", "--link-stdin"]).is_err(), "not both");
     }
 
     #[test]

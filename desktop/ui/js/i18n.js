@@ -1054,6 +1054,7 @@ export const HUB = [
   [/^(.+) moved to (.+)$/, (m) => `${m[1]} movido para ${m[2]}`],
   [/^could not move the agent: (.*)$/, (m) => `não foi possível mover o agente: ${m[1]}`],
   [/^this agent is not running$/, () => 'este agente não está rodando'],
+  [/^agent (.+) not found$/, (m) => `agente ${m[1]} não encontrado`],
   [/^this Octo does not know that action; update it$/, () => 'este Octo não conhece essa ação; atualize-o'],
   [/^exited with code (.+)$/, (m) => `encerrado com código ${m[1]}`],
   [/^exited$/, () => 'encerrado'],

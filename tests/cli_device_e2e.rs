@@ -182,3 +182,38 @@ fn a_server_reached_by_ssh_is_kept_without_its_password_and_a_failed_install_is_
     assert!(text(&empty.stderr).contains("password"), "{}", text(&empty.stderr));
     assert_eq!(devices(&fx).len(), 1);
 }
+
+#[test]
+fn a_link_can_be_read_from_stdin_so_its_key_never_shows_on_the_command_line() {
+    let fx = fixture("stdin");
+    let (link, key) = unreachable_link();
+    let added = run(&fx, &["--json", "device", "add", "--link-stdin", "--wait", QUICK], Some(&format!("{link}\n")));
+    assert!(added.status.success(), "{}{}", text(&added.stdout), text(&added.stderr));
+    assert!(!text(&added.stdout).contains(&key));
+    assert_eq!(devices(&fx).len(), 1);
+
+    let empty = run(&fx, &["device", "add", "--link-stdin"], Some("\n"));
+    assert!(!empty.status.success());
+    assert!(text(&empty.stderr).contains("first line of stdin"), "{}", text(&empty.stderr));
+    let both = run(&fx, &["device", "add", &link, "--link-stdin"], None);
+    assert!(!both.status.success());
+    assert_eq!(devices(&fx).len(), 1);
+}
+
+#[test]
+fn a_command_on_an_offline_device_fails_in_seconds_and_says_how_to_wait_longer() {
+    let fx = fixture("offline");
+    let (link, _) = unreachable_link();
+    let added = json(&fx, &["device", "add", &link, "--wait", QUICK]);
+    let id = added["id"].as_str().unwrap().to_string();
+
+    let started = Instant::now();
+    let output = run(&fx, &["--device", &id, "--wait", "1", "state"], None);
+    assert!(!output.status.success());
+    assert!(started.elapsed() < Duration::from_secs(15), "took {:?}", started.elapsed());
+    let said = text(&output.stderr);
+    assert!(said.contains("offline") && said.contains("--wait"), "{said}");
+
+    let alone = run(&fx, &["--wait", "1", "state"], None);
+    assert!(!alone.status.success(), "--wait only makes sense with --device");
+}

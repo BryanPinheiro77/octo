@@ -25,6 +25,7 @@ use crate::util::lock;
 use crate::views::SavedView;
 
 const LINK_WAIT: Duration = Duration::from_secs(30);
+pub const OFFLINE_WAIT: u64 = 5;
 const HEARD_WAIT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(20);
 const WATCH: Duration = Duration::from_millis(250);
@@ -103,13 +104,25 @@ fn unreachable_phase(info: &DeviceInfo, phase: Phase, note: Option<&str>) -> io:
     io::Error::other(reason)
 }
 
-fn wait_live(devices: &Devices, info: &DeviceInfo) -> io::Result<()> {
+fn wait_live(devices: &Devices, info: &DeviceInfo, offline_wait: Duration) -> io::Result<()> {
     let until = Instant::now() + LINK_WAIT;
+    let mut offline_since: Option<Instant> = None;
     loop {
         let status = devices.status(&info.id).unwrap_or_default();
+        offline_since = (status.phase == Phase::Offline).then(|| offline_since.unwrap_or_else(Instant::now));
         match status.phase {
             Phase::Live => return Ok(()),
             phase if phase.stopped() => return Err(unreachable_phase(info, phase, status.note.as_deref())),
+            _ if offline_since.is_some_and(|since| since.elapsed() >= offline_wait) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "{} is offline: it did not answer within {} s (raise it with --wait SECONDS)",
+                        info.name,
+                        offline_wait.as_secs()
+                    ),
+                ));
+            }
             _ if Instant::now() >= until => {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -122,11 +135,11 @@ fn wait_live(devices: &Devices, info: &DeviceInfo) -> io::Result<()> {
 }
 
 impl Device {
-    pub fn open(home: &Home, wanted: &str) -> io::Result<Self> {
+    pub fn open(home: &Home, wanted: &str, offline_wait: u64) -> io::Result<Self> {
         let devices = Devices::stored(home);
         let info = pick(&devices.list(), wanted)?;
         devices.connect(&info.id).map_err(io::Error::other)?;
-        wait_live(&devices, &info)?;
+        wait_live(&devices, &info, Duration::from_secs(offline_wait))?;
         let (replies, inbox) = mpsc::channel();
         let heard = Arc::new(Mutex::new(Heard::default()));
         devices
@@ -200,22 +213,33 @@ impl Device {
     }
 
     pub fn call(&self, message: PhoneMsg, timeout: Duration) -> io::Result<Vec<BridgeMsg>> {
+        self.exchange(message, timeout).map(|(replies, _)| replies)
+    }
+
+    fn exchange(&self, message: PhoneMsg, timeout: Duration) -> io::Result<(Vec<BridgeMsg>, Vec<BridgeMsg>)> {
         let id = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         self.post(&PhoneMsg::Call { id, message: Box::new(message) })?;
         let deadline = Instant::now() + timeout;
-        let mut received = Vec::new();
+        let mut tagged = Vec::new();
+        let mut loose = Vec::new();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.replies.recv_timeout(left.min(WATCH)) {
-                Ok(BridgeMsg::Done { id: done }) if done == id => return Ok(received),
+                Ok(BridgeMsg::Done { id: done, tagged: true }) if done == id => return Ok((tagged, loose)),
+                Ok(BridgeMsg::Done { id: done, tagged: false }) if done == id => return Ok((loose, Vec::new())),
                 Ok(BridgeMsg::Done { .. }) => {}
+                Ok(BridgeMsg::Reply { id: of, message }) => {
+                    if of == id {
+                        tagged.push(*message);
+                    }
+                }
                 Ok(BridgeMsg::Notice { text, tone: Tone::Warn }) if text == UNKNOWN_ACTION => {
                     return Err(io::Error::other(format!(
                         "{} runs an older Octo that cannot be driven from here; update it",
                         self.name
                     )));
                 }
-                Ok(reply) => received.push(reply),
+                Ok(reply) => loose.push(reply),
                 Err(RecvTimeoutError::Timeout) => {
                     if let Some(lost) = self.lost() {
                         return Err(lost);
@@ -243,7 +267,8 @@ impl Device {
         let typed =
             if submit { PhoneMsg::Send { text: text.to_string() } } else { PhoneMsg::Paste { text: text.to_string() } };
         self.post(&typed)?;
-        let replies = self.call(PhoneMsg::Sync, CALL_TIMEOUT)?;
+        let (mut replies, loose) = self.exchange(PhoneMsg::Sync, CALL_TIMEOUT)?;
+        replies.extend(loose.into_iter().filter(|reply| matches!(reply, BridgeMsg::Notice { .. })));
         if submit && !replies.iter().any(is_problem) {
             thread::sleep(SUBMIT_DELAY + SEND_SLACK);
         }

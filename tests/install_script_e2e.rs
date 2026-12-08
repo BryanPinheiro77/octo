@@ -257,6 +257,8 @@ fn uninstall_removes_the_service_and_the_program_but_keeps_the_data() {
     assert!(!machine.unit().exists());
     assert!(data.exists());
     assert!(machine.calls().contains("systemctl --user disable --now octo.service"));
+    assert!(stdout(&output).contains(".local/share/Octo"), "{}", stdout(&output));
+    assert!(!stdout(&output).contains("~/.octo"), "{}", stdout(&output));
 }
 
 #[test]
@@ -278,6 +280,20 @@ fn a_release_address_that_is_not_https_is_refused() {
     assert!(!output.status.success());
     assert!(stderr(&output).contains("must be https"), "{}", stderr(&output));
     assert!(!machine.bin().exists());
+}
+
+#[test]
+fn a_version_without_the_server_is_refused_before_anything_is_downloaded() {
+    let machine = Machine::new();
+    for version in ["0.2.62", "v0.2.9", "0.1.99", "0.2.62-rc1"] {
+        let output = machine.command(&[]).env_remove("OCTO_RELEASE_URL").env("OCTO_VERSION", version).output().unwrap();
+        assert!(!output.status.success(), "{version}");
+        assert!(stderr(&output).contains("0.2.63 or newer"), "{version}: {}", stderr(&output));
+        assert!(!machine.bin().exists());
+    }
+    let garbled = machine.command(&[]).env_remove("OCTO_RELEASE_URL").env("OCTO_VERSION", "latest").output().unwrap();
+    assert!(!garbled.status.success());
+    assert!(stderr(&garbled).contains("must look like"), "{}", stderr(&garbled));
 }
 
 #[test]

@@ -374,6 +374,27 @@ pub struct Push {
     pub device: String,
 }
 
+fn parse_kind(name: &str) -> Option<AgentKind> {
+    serde_json::from_value(serde_json::Value::String(name.to_string())).ok()
+}
+
+fn known_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<AgentKind, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    Ok(parse_kind(&name).unwrap_or(AgentKind::Terminal))
+}
+
+fn known_kinds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<AgentKind>, D::Error> {
+    let names = Vec::<String>::deserialize(deserializer)?;
+    Ok(names.iter().filter_map(|name| parse_kind(name)).collect())
+}
+
+fn known_handoff<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<AgentKind, Vec<HandoffView>>, D::Error> {
+    let named = BTreeMap::<String, Vec<HandoffView>>::deserialize(deserializer)?;
+    Ok(named.into_iter().filter_map(|(name, views)| Some((parse_kind(&name)?, views))).collect())
+}
+
 pub fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
     T::deserialize(deserializer).map(Some)
 }
@@ -467,6 +488,15 @@ pub enum BridgeMsg {
     },
     Done {
         id: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tagged: bool,
+    },
+    Reply {
+        id: u64,
+        message: Box<BridgeMsg>,
+    },
+    Started {
+        agent: AgentId,
     },
     Skills {
         kind: AgentKind,
@@ -576,6 +606,7 @@ pub struct Overview {
     pub where_dir: String,
     pub dirs: BTreeMap<String, String>,
     pub worktree: bool,
+    #[serde(deserialize_with = "known_kinds")]
     pub kinds: Vec<AgentKind>,
     #[serde(default)]
     pub mutes: Vec<Rule>,
@@ -593,7 +624,7 @@ pub struct Overview {
     pub routine_alerts: Vec<RoutineAlertView>,
     #[serde(default = "default_plan_warn")]
     pub plan_warn: u8,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_handoff")]
     pub handoff: BTreeMap<AgentKind, Vec<HandoffView>>,
 }
 
@@ -603,6 +634,7 @@ pub struct RoutineAlertView {
     pub seq: u64,
     pub id: AgentId,
     pub name: String,
+    #[serde(deserialize_with = "known_kind")]
     pub kind: AgentKind,
     pub session: String,
     pub project: String,
@@ -630,6 +662,7 @@ impl RoutineAlertView {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HandoffView {
+    #[serde(deserialize_with = "known_kind")]
     pub kind: AgentKind,
     pub used: Option<u8>,
 }
@@ -651,6 +684,7 @@ pub struct AgentView {
     pub id: AgentId,
     pub session: String,
     pub name: String,
+    #[serde(deserialize_with = "known_kind")]
     pub kind: AgentKind,
     pub state: AgentState,
     pub starting: bool,
@@ -730,6 +764,7 @@ pub struct ChangeCount {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageEntry {
+    #[serde(deserialize_with = "known_kind")]
     pub kind: AgentKind,
     pub windows: Vec<UsageWindow>,
     pub credits: Option<f64>,
@@ -871,8 +906,20 @@ mod tests {
 
     #[test]
     fn the_end_of_a_call_is_told_by_its_id() {
-        assert_eq!(serde_json::to_string(&BridgeMsg::Done { id: 7 }).unwrap(), r#"{"type":"done","id":7}"#);
-        assert_eq!(serde_json::from_str::<BridgeMsg>(r#"{"type":"done","id":7}"#).unwrap(), BridgeMsg::Done { id: 7 });
+        assert_eq!(
+            serde_json::to_string(&BridgeMsg::Done { id: 7, tagged: false }).unwrap(),
+            r#"{"type":"done","id":7}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<BridgeMsg>(r#"{"type":"done","id":7}"#).unwrap(),
+            BridgeMsg::Done { id: 7, tagged: false }
+        );
+        assert_eq!(
+            serde_json::from_str::<BridgeMsg>(r#"{"type":"done","id":7,"tagged":true}"#).unwrap(),
+            BridgeMsg::Done { id: 7, tagged: true }
+        );
+        let wrapped = BridgeMsg::Reply { id: 7, message: Box::new(BridgeMsg::Done { id: 1, tagged: false }) };
+        assert_eq!(serde_json::from_str::<BridgeMsg>(&serde_json::to_string(&wrapped).unwrap()).unwrap(), wrapped);
     }
 
     #[test]
@@ -1508,6 +1555,24 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&models).unwrap(),
             r#"{"type":"models","kind":"codex","models":[{"id":"gpt-6-luna","name":"GPT-6-Luna","description":"Newest","efforts":[{"id":"high","name":"High","description":"Deeper"}],"defaultEffort":"high"}]}"#
+        );
+    }
+
+    #[test]
+    fn an_overview_from_a_newer_octo_with_an_agent_kind_this_one_does_not_know_still_reads() {
+        let agent = r#"{"id":1,"session":"s","name":"n","kind":"hologram","state":"idle","starting":false,"activity":"","task":"","cwd":"/","project":"p","color":"red","startedAt":null,"stateSince":null,"turnStarted":null,"lastTurn":null,"branch":null,"exit":null}"#;
+        let text = format!(
+            r#"{{"type":"state","host":"pc","now":1,"session":"s","sessions":[],"agents":[{agent}],"whereDir":"/","dirs":{{}},"worktree":false,"kinds":["claude","hologram","kiro"],"handoff":{{"hologram":[{{"kind":"hologram","used":3}}],"codex":[{{"kind":"hologram","used":4}}]}}}}"#
+        );
+        let BridgeMsg::State(overview) = serde_json::from_str(&text).unwrap() else { panic!("not a state") };
+        assert_eq!(overview.agents[0].kind, AgentKind::Terminal, "an unknown agent is shown as a terminal");
+        assert_eq!(overview.kinds, [AgentKind::Claude, AgentKind::Kiro], "an unknown kind cannot be started here");
+        assert_eq!(overview.handoff.keys().copied().collect::<Vec<_>>(), [AgentKind::Codex]);
+        assert!(
+            serde_json::from_str::<BridgeMsg>(
+                r#"{"type":"usage","entries":[{"kind":"hologram","windows":[],"credits":null}]}"#
+            )
+            .is_ok()
         );
     }
 

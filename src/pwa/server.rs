@@ -250,6 +250,7 @@ pub struct Peer {
     view: Option<View>,
     generation: u64,
     uploads: Uploads,
+    calls: Arc<AtomicUsize>,
 }
 
 impl Peer {
@@ -257,7 +258,7 @@ impl Peer {
         let (tx, rx) = mpsc::channel();
         let id = hub.join(tx.clone());
         let uploads = Uploads::new(hub.store().home());
-        Self { id, hub: Arc::clone(hub), tx, rx, view: None, generation: 0, uploads }
+        Self { id, hub: Arc::clone(hub), tx, rx, view: None, generation: 0, uploads, calls: Arc::default() }
     }
 
     pub fn inbox(&self) -> Sender<Event> {
@@ -326,6 +327,7 @@ impl Peer {
                 }
             }
             PhoneMsg::Search { id, query, want } => actions::search(&self.hub, self.id, id, query, want, &self.tx),
+            PhoneMsg::Call { id, message } => actions::call(&self.hub, id, *message, &self.tx, &self.calls),
             other => actions::handle(&self.hub, other, &self.tx),
         }
         Ok(())

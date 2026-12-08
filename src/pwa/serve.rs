@@ -40,6 +40,10 @@ fn start(home: &Home, port: u16) -> io::Result<(Server, Secret)> {
     }
 }
 
+fn listening_line(port: u16) -> String {
+    format!("octo serve is listening on port {port}")
+}
+
 pub fn run(home: &Home, port: u16) -> io::Result<()> {
     let (server, secret) = start(home, port)?;
     println!("{}", ready_line(server.port(), &secret));
@@ -52,13 +56,22 @@ pub fn run(home: &Home, port: u16) -> io::Result<()> {
 }
 
 pub fn keep(home: &Home, port: u16) -> io::Result<()> {
-    start(home, port)?.0.serve();
+    let (server, _) = start(home, port)?;
+    eprintln!("{}", listening_line(server.port()));
+    server.serve();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_listening_line_names_the_port_and_carries_no_key() {
+        let line = listening_line(50123);
+        assert!(line.contains("50123"));
+        assert!(!line.contains("octo-ready"));
+    }
 
     #[test]
     fn the_line_that_says_the_server_is_up_carries_its_port_and_key() {

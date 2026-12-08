@@ -49,7 +49,13 @@ pub struct SetArgs {
     enabled: Option<bool>,
     #[arg(long, value_parser = mode, help = "observe, moderate or bypass")]
     mode: Option<Mode>,
-    #[arg(long, value_name = "PATH", help = "A project whose mode to set (with --project-mode) or reset")]
+    #[arg(
+        short = 'C',
+        long = "cwd",
+        alias = "project",
+        value_name = "PATH",
+        help = "A project whose mode to set (with --project-mode) or reset"
+    )]
     project: Option<String>,
     #[arg(long, value_parser = mode, requires = "project", help = "Mode for --project (leave out to reset it)")]
     project_mode: Option<Mode>,
@@ -81,12 +87,24 @@ impl SetArgs {
 pub enum InstructionsCommand {
     #[command(about = "Show Octo's instructions")]
     Show {
-        #[arg(long, value_name = "PATH", help = "A project's instructions instead of the general ones")]
+        #[arg(
+            short = 'C',
+            long = "cwd",
+            alias = "project",
+            value_name = "PATH",
+            help = "A project's instructions instead of the general ones"
+        )]
         project: Option<String>,
     },
     #[command(about = "Replace Octo's instructions")]
     Save {
-        #[arg(long, value_name = "PATH", help = "A project's instructions instead of the general ones")]
+        #[arg(
+            short = 'C',
+            long = "cwd",
+            alias = "project",
+            value_name = "PATH",
+            help = "A project's instructions instead of the general ones"
+        )]
         project: Option<String>,
         #[arg(long, value_name = "PATH", conflicts_with = "text", help = "Read the instructions from a file")]
         file: Option<PathBuf>,

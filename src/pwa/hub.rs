@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -260,6 +261,7 @@ impl Tracked {
 }
 
 const DRAIN_BACKOFF: Duration = Duration::from_secs(5);
+const TAKEOVER_EVERY: Duration = Duration::from_secs(3);
 
 struct Remembered {
     mutes: Mutes,
@@ -447,8 +449,8 @@ pub struct Hub {
     host: String,
     inner: Mutex<Inner>,
     wake: Condvar,
-    orchestrator: Option<Arc<Orchestrator>>,
-    serving: bool,
+    orchestrator: OnceLock<Arc<Orchestrator>>,
+    serving: AtomicBool,
     serving_lock: Mutex<Option<relay::Presence>>,
     follower: Mutex<Follower>,
     mutes: Mutex<Remembered>,
@@ -527,8 +529,8 @@ impl Hub {
             host,
             inner: Mutex::new(Inner { config_stamp, ..Inner::default() }),
             wake: Condvar::new(),
-            orchestrator,
-            serving,
+            orchestrator: orchestrator.map(OnceLock::from).unwrap_or_default(),
+            serving: AtomicBool::new(serving),
             serving_lock: Mutex::new(None),
             follower: Mutex::new(Follower::default()),
             jobs: Jobs::default(),
@@ -557,15 +559,47 @@ impl Hub {
 
     pub fn open_serving(home: &Home) -> io::Result<Arc<Self>> {
         let (launcher, host) = Self::launcher_at(home)?;
-        let Ok(held) = relay::hold_serving(home) else { return Ok(Self::new(launcher, host)) };
-        let engine = (!relay::desktop_present(home)).then(|| Arc::new(CliEngine::new(home)) as Arc<dyn Engine>);
-        let hub = Self::serving(launcher, host, engine);
+        let Ok(held) = relay::hold_serving(home) else {
+            let hub = Self::new(launcher, host);
+            Self::await_serving(&hub);
+            return Ok(hub);
+        };
+        let hub = Self::serving(launcher, host, Self::serving_engine(home));
         *lock(&hub.serving_lock) = Some(held);
         Ok(hub)
     }
 
+    fn serving_engine(home: &Home) -> Option<Arc<dyn Engine>> {
+        (!relay::desktop_present(home)).then(|| Arc::new(CliEngine::new(home)) as Arc<dyn Engine>)
+    }
+
+    fn await_serving(hub: &Arc<Self>) {
+        let weak = Arc::downgrade(hub);
+        let _ = thread::Builder::new().name("orkai-serving-takeover".into()).spawn(move || {
+            loop {
+                thread::sleep(TAKEOVER_EVERY);
+                let Some(hub) = weak.upgrade() else { return };
+                if hub.take_over_serving() {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn take_over_serving(self: &Arc<Self>) -> bool {
+        let home = self.store.home();
+        let Ok(held) = relay::hold_serving(home) else { return false };
+        *lock(&self.serving_lock) = Some(held);
+        if let Some(engine) = Self::serving_engine(home) {
+            let _ = self.orchestrator.set(Orchestrator::open(home, engine));
+        }
+        self.serving.store(true, Ordering::SeqCst);
+        self.keep_watching();
+        true
+    }
+
     pub fn orchestrator(&self) -> Option<&Arc<Orchestrator>> {
-        self.orchestrator.as_ref()
+        self.orchestrator.get()
     }
 
     pub fn mutes(&self) -> Mutes {
@@ -1104,7 +1138,7 @@ impl Hub {
     }
 
     pub fn drains_queues(&self) -> bool {
-        self.orchestrator.is_some() || !relay::desktop_present(self.store.home())
+        self.orchestrator.get().is_some() || !relay::desktop_present(self.store.home())
     }
 
     pub fn draining(&self) -> Draining<'_> {
@@ -1334,7 +1368,10 @@ impl Hub {
             let watched = {
                 let mut inner = self.inner();
                 let waiting = inner.agents.values().any(|tracked| !tracked.queue.is_empty() && tracked.drainable());
-                let kept = self.serving || inner.holding || inner.draining > 0 || (waiting && self.drains_queues());
+                let kept = self.serving.load(Ordering::SeqCst)
+                    || inner.holding
+                    || inner.draining > 0
+                    || (waiting && self.drains_queues());
                 if inner.phones.is_empty() && !kept {
                     inner.watching = false;
                     inner.agents.clear();
@@ -1369,7 +1406,7 @@ impl Hub {
     }
 
     fn orchestrate(self: &Arc<Self>, rescanned: bool) {
-        let Some(orchestrator) = self.orchestrator.as_ref() else { return self.follow(rescanned) };
+        let Some(orchestrator) = self.orchestrator.get() else { return self.follow(rescanned) };
         if !orchestrator.is_awake() {
             return;
         }
@@ -1469,8 +1506,8 @@ impl Hub {
         let Ok(records) = self.store.list_agents() else { return };
         let sessions = self.store.peek_sessions_with(&records).map(|(sessions, _)| sessions).unwrap_or_default();
         let ui = self.store.load_ui();
-        if let Some(orchestrator) = self.orchestrator.as_ref() {
-            orchestrator.set_relaying(ui.pwa || self.serving);
+        if let Some(orchestrator) = self.orchestrator.get() {
+            orchestrator.set_relaying(ui.pwa || self.serving.load(Ordering::SeqCst));
         }
         let unsettled: Vec<AgentId> = {
             let inner = self.inner();
@@ -5343,7 +5380,7 @@ mod tests {
 
     fn replies(heard: &std::sync::mpsc::Receiver<Event>) -> Vec<BridgeMsg> {
         let mut out = Vec::new();
-        while let Ok(Event::Reply(message)) = heard.recv_timeout(Duration::from_millis(300)) {
+        while let Ok(Event::Reply(message)) = heard.recv_timeout(Duration::from_secs(2)) {
             out.push(message);
         }
         out
@@ -6347,6 +6384,50 @@ mod tests {
         let (tx, _window) = std::sync::mpsc::channel();
         second.join(tx);
         assert_eq!(second.phones(), 1, "the second hub still serves its link");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_serving_hub_without_the_lock_takes_over_the_watch_loop_and_the_role_when_the_holder_is_gone() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-takeover-{}-{}", std::process::id(), now_ms()));
+        let (store, _record) = record_of(&dir, 1, 1);
+        let home = store.home();
+        let holder = relay::hold_serving(home).unwrap();
+        let waiting = Hub::open_serving(home).unwrap();
+        lock(&waiting.tools).kinds = vec![AgentKind::Claude];
+        assert!(!waiting.inner().watching && waiting.orchestrator().is_none());
+
+        drop(holder);
+        assert!(
+            wait_until(40, || waiting.inner().watching && waiting.orchestrator().is_some()),
+            "the waiting hub starts watching and takes the role"
+        );
+        assert!(lock(&waiting.serving_lock).is_some());
+
+        waiting.save_routine(&nightly(&dir, AgentKind::Claude)).unwrap();
+        let id = waiting.routines().routines()[0].id;
+        make_due(home, id);
+        waiting.inner().routines_at = None;
+        waiting.nudge();
+        assert!(
+            wait_until(30, || waiting.routines().find(id).is_some_and(|routine| !routine.history.is_empty())),
+            "the routine is fired by the hub that took over"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hub_that_takes_over_serving_holds_no_role_while_a_desktop_is_present() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-takeover-desk-{}-{}", std::process::id(), now_ms()));
+        let (store, _record) = record_of(&dir, 1, 1);
+        let home = store.home();
+        let holder = relay::hold_serving(home).unwrap();
+        let desktop = relay::hold(home).unwrap();
+        let waiting = Hub::open_serving(home).unwrap();
+        drop(holder);
+        assert!(wait_until(40, || waiting.inner().watching), "the watch loop is taken over");
+        assert!(waiting.orchestrator().is_none(), "but the desktop keeps the role");
+        drop(desktop);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -3,6 +3,9 @@ set -eu
 
 REPO_URL="https://github.com/lucasmarujo/octo/releases"
 SERVICE="octo"
+MIN_MAJOR=0
+MIN_MINOR=2
+MIN_PATCH=63
 
 usage() {
   cat <<'EOF'
@@ -13,11 +16,11 @@ Install the Octo server on this machine and keep it running as a service.
 
 Options:
   --no-service   only install the octo program
-  --uninstall    stop the service and remove the program (the data in ~/.octo stays)
+  --uninstall    stop the service and remove the program (the data in ~/.local/share/Octo stays)
   --help         show this text
 
 Environment:
-  OCTO_VERSION   install this version (for example 0.2.62) instead of the latest one
+  OCTO_VERSION   install this version instead of the latest one (0.2.63 or newer: older ones have no server)
 EOF
 }
 
@@ -64,7 +67,7 @@ if [ "$uninstall" = 1 ]; then
     say "Removed the $SERVICE service."
   fi
   rm -f "$bin"
-  say "Removed $bin. Your data in ~/.octo was kept."
+  say "Removed $bin. Your data in ${XDG_DATA_HOME:-$HOME/.local/share}/Octo was kept."
   exit 0
 fi
 
@@ -82,7 +85,31 @@ esac
 if [ -n "${OCTO_RELEASE_URL:-}" ]; then
   base=${OCTO_RELEASE_URL%/}
 elif [ -n "${OCTO_VERSION:-}" ]; then
-  base="$REPO_URL/download/v${OCTO_VERSION#v}"
+  wanted=${OCTO_VERSION#v}
+  case $wanted in
+    [0-9]*.[0-9]*.[0-9]*) ;;
+    *) fail "OCTO_VERSION must look like $MIN_MAJOR.$MIN_MINOR.$MIN_PATCH, not $OCTO_VERSION" ;;
+  esac
+  major=${wanted%%.*}
+  rest=${wanted#*.}
+  minor=${rest%%.*}
+  patch=${rest#*.}
+  patch=${patch%%[!0-9]*}
+  case "$major$minor$patch" in
+    *[!0-9]*|"") fail "OCTO_VERSION must look like $MIN_MAJOR.$MIN_MINOR.$MIN_PATCH, not $OCTO_VERSION" ;;
+  esac
+  older=0
+  if [ "$major" -lt "$MIN_MAJOR" ]; then
+    older=1
+  elif [ "$major" -eq "$MIN_MAJOR" ]; then
+    if [ "$minor" -lt "$MIN_MINOR" ]; then
+      older=1
+    elif [ "$minor" -eq "$MIN_MINOR" ] && [ "$patch" -lt "$MIN_PATCH" ]; then
+      older=1
+    fi
+  fi
+  [ "$older" = 0 ] || fail "Octo $wanted has no server; the server needs $MIN_MAJOR.$MIN_MINOR.$MIN_PATCH or newer. Nothing was installed."
+  base="$REPO_URL/download/v$wanted"
 else
   base="$REPO_URL/latest/download"
 fi

@@ -474,12 +474,16 @@ orkai pwa [--tunnel cloudflare|tailscale]   turns on the orkai PWA and prints th
 orkai pwa --stop · orkai pwa --new-code     turns it off · forgets the paired phones
 ```
 
+With `--json` a command prints one JSON document and exits 0, or exits non-zero with either `{"error": "..."}` (it could
+not run) or the array of replies that holds a warning or error notice (it ran and was refused).
+
 ### Running a command on another Octo (`--device`)
 
 Any command that works on agents, sessions, routines, profiles, views, the trash, search or folders takes
 `--device <name or id>` and runs on that device instead of this computer: another computer's Octo added by link or a
 Linux server added over ssh (see `octo device list`). It uses the same encrypted link as the Devices screen and prints
-the reply exactly like a local run, including `--json` and the exit code.
+the reply exactly like a local run, including `--json` and the exit code. An offline device fails after 5 seconds; give
+`--wait SECONDS` before the command to wait longer.
 
 ```text
 octo --device build-01 state --json
@@ -505,12 +509,14 @@ The script downloads the latest release, checks its SHA-256 against the publishe
 they differ), puts `octo` in `~/.local/bin` (`/usr/local/bin` as root) and, on systemd, sets up a service that runs
 `octo serve` and restarts it on failure (a user service kept alive after logout with `loginctl enable-linger`, or a
 system service as root). Without systemd it installs the program and prints how to run `octo serve` in the background.
-`--no-service` installs only the program and `OCTO_VERSION=0.2.62` pins a version. A Mac uses the Octo app instead.
+`--no-service` installs only the program and `OCTO_VERSION=<version>` pins one; the server needs Octo 0.2.63 or newer and
+the script refuses older versions. A Mac uses the Octo app instead.
 
 - **Pair the phone:** on the server, run `octo pwa` and scan the QR code.
 - **Pair a desktop:** in the Octo app (or any `octo`), run `octo device add-server <address> --user <user>`; Octo reaches
   the server over ssh and installs its own copy there. A server that already shows a pairing link can also be added
-  with `octo device add <link>`.
+  with `echo '<link>' | octo device add --link-stdin` (the link holds the pairing key, so keep it off the command line;
+  `octo device add <link>` also works).
 - **Several servers:** add each one and drive any of them from your computer with `--device`:
 
 ```sh
@@ -523,7 +529,7 @@ octo --device vps-2 state --json
 
 - **Upgrade:** run the same line again; it replaces the program and restarts the service.
 - **Uninstall:** `curl -fsSL https://octo.marujo.dev/install.sh | sh -s -- --uninstall` removes the service and the
-  program and keeps your data in `~/.octo`.
+  program and keeps your data in `~/.local/share/Octo` (`$XDG_DATA_HOME/Octo` when that is set).
 
 ## Agents that start agents (`orkai mcp`)
 

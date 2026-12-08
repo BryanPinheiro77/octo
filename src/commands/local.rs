@@ -201,8 +201,12 @@ impl Local {
             Local::ShowSettings => print_settings(hub, json),
             Local::SetSetting { key, value } => {
                 let changed = settings::set(hub.launcher().config(), &key, &value).map_err(refused)?;
-                settings::save(hub, changed).map_err(refused)?;
-                print_settings(hub, json)
+                let saved = settings::save(hub, changed).map_err(refused)?;
+                if json {
+                    return print_settings(hub, json);
+                }
+                println!("{key} = {}", settings::fields(&saved).get(&key).cloned().unwrap_or_default());
+                Ok(())
             }
             Local::ListAgents => print_agents(&settings::statuses(&hub.kinds()), json),
             Local::RecheckAgents => print_agents(&settings::recheck(hub), json),

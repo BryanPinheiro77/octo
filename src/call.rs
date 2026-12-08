@@ -6,10 +6,11 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::chat::ChatItem;
 use crate::cli::print_json;
 use crate::pwa::actions;
 use crate::pwa::hub::{Event, Hub};
-use crate::pwa::protocol::{BridgeMsg, PhoneMsg, Tone};
+use crate::pwa::protocol::{BridgeMsg, PhoneMsg, Tone, UsageEntry};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -55,11 +56,97 @@ fn is_problem(reply: &BridgeMsg) -> bool {
     matches!(reply, BridgeMsg::Notice { tone: Tone::Error | Tone::Warn, .. })
 }
 
-fn print_replies(replies: &[BridgeMsg]) -> io::Result<()> {
+fn describe_usage(entry: &UsageEntry) -> String {
+    let mut parts: Vec<String> =
+        entry.windows.iter().map(|window| format!("{} {:.0}% used", window.label, window.used)).collect();
+    if let Some(credits) = entry.credits {
+        parts.push(format!("{credits} credits"));
+    }
+    if let Some(problem) = &entry.problem {
+        parts.push(problem.clone());
+    }
+    if parts.is_empty() {
+        parts.push("no usage reported".to_string());
+    }
+    format!("{}: {}", entry.kind.label(), parts.join(", "))
+}
+
+fn describe_item(item: &ChatItem) -> String {
+    match item {
+        ChatItem::User { text } => format!("> {text}"),
+        ChatItem::Text { text } => text.clone(),
+        ChatItem::Step { tool, detail, .. } => format!("[{tool}] {detail}"),
+        ChatItem::Result { failed: true, summary, .. } => format!("  failed: {summary}"),
+        ChatItem::Result { summary, .. } => format!("  {summary}"),
+    }
+}
+
+fn print_readable(reply: &BridgeMsg) -> bool {
+    match reply {
+        BridgeMsg::Usage { entries } => {
+            if entries.is_empty() {
+                println!("no provider is signed in");
+            }
+            entries.iter().for_each(|entry| println!("{}", describe_usage(entry)));
+        }
+        BridgeMsg::Consumption(breakdown) => {
+            println!("tokens today {}, this week {}", breakdown.today, breakdown.week);
+            for agent in &breakdown.agents {
+                println!(
+                    "#{} {} {} ({}): today {}, week {}",
+                    agent.id,
+                    agent.kind.label(),
+                    agent.name,
+                    agent.project,
+                    agent.today,
+                    agent.week
+                );
+            }
+            for project in &breakdown.projects {
+                println!("{}: today {}, week {}", project.project, project.today, project.week);
+            }
+        }
+        BridgeMsg::Trash { items } => {
+            if items.is_empty() {
+                println!("the trash is empty");
+            }
+            for item in items {
+                println!("{} {:?} {} ({}, {} agents)", item.id, item.kind, item.name, item.project, item.agents);
+            }
+        }
+        BridgeMsg::Peek { previews } => {
+            if previews.is_empty() {
+                println!("no screen to show");
+            }
+            for preview in previews {
+                println!("#{}", preview.agent);
+                for runs in &preview.lines {
+                    let line: String = runs.iter().map(|run| run.0.as_str()).collect();
+                    println!("{}", line.trim_end());
+                }
+            }
+        }
+        BridgeMsg::Started { agent } => println!("agent #{agent}"),
+        BridgeMsg::Chat { agent, next, items, .. } => {
+            if items.is_empty() {
+                println!("agent {agent} has no conversation yet");
+            }
+            items.iter().for_each(|item| println!("{}", describe_item(item)));
+            if !items.is_empty() {
+                println!("(read up to item {next}; continue with --from {next})");
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn print_replies(replies: &[BridgeMsg], readable: bool) -> io::Result<()> {
     for reply in replies {
         match reply {
             BridgeMsg::Notice { text, tone: Tone::Error | Tone::Warn } => eprintln!("{text}"),
             BridgeMsg::Notice { text, .. } => println!("{text}"),
+            other if readable && print_readable(other) => {}
             other => print_json(other)?,
         }
     }
@@ -67,10 +154,18 @@ fn print_replies(replies: &[BridgeMsg]) -> io::Result<()> {
 }
 
 pub fn report(replies: &[BridgeMsg], json: bool) -> io::Result<()> {
+    show(replies, json, true)
+}
+
+pub fn report_raw(replies: &[BridgeMsg], json: bool) -> io::Result<()> {
+    show(replies, json, false)
+}
+
+fn show(replies: &[BridgeMsg], json: bool, readable: bool) -> io::Result<()> {
     if json {
         print_json(&replies)?;
     } else {
-        print_replies(replies)?;
+        print_replies(replies, readable)?;
     }
     if replies.iter().any(is_problem) { Err(io::Error::other(Reported)) } else { Ok(()) }
 }
@@ -138,12 +233,43 @@ mod tests {
     fn a_wrapped_request_answers_and_then_says_it_is_done() {
         let (hub, dir) = hub("wrapped");
         let (reply, replies) = mpsc::channel();
-        let wrapped = |id, message| PhoneMsg::Call { id, message: Box::new(message) };
-        actions::handle(&hub, wrapped(3, PhoneMsg::Session { name: "team".into() }), &reply);
+        let running = Arc::default();
+        actions::call(&hub, 3, PhoneMsg::Session { name: "team".into() }, &reply, &running);
         let seen = until_done(&replies);
-        assert!(matches!(seen.as_slice(), [BridgeMsg::Notice { tone: Tone::Success, .. }, BridgeMsg::Done { id: 3 }]));
-        actions::handle(&hub, wrapped(4, PhoneMsg::Seen { agent: 999 }), &reply);
-        assert_eq!(until_done(&replies), vec![BridgeMsg::Done { id: 4 }], "a request with no reply still ends");
+        let [BridgeMsg::Reply { id: 3, message }, BridgeMsg::Done { id: 3, tagged: true }] = seen.as_slice() else {
+            panic!("{seen:?}")
+        };
+        assert!(matches!(**message, BridgeMsg::Notice { tone: Tone::Success, .. }));
+        actions::call(&hub, 4, PhoneMsg::Seen { agent: 999 }, &reply, &running);
+        assert_eq!(
+            until_done(&replies),
+            vec![BridgeMsg::Done { id: 4, tagged: true }],
+            "a request with no reply still ends"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_call_cannot_hold_another_call_and_a_connection_runs_only_a_few_at_once() {
+        let (hub, dir) = hub("bounded");
+        let (reply, replies) = mpsc::channel();
+        let running = Arc::default();
+        let nested = PhoneMsg::Call { id: 9, message: Box::new(PhoneMsg::Sync) };
+        actions::call(&hub, 5, nested, &reply, &running);
+        let seen = until_done(&replies);
+        let [BridgeMsg::Reply { id: 5, message }, BridgeMsg::Done { id: 5, tagged: true }] = seen.as_slice() else {
+            panic!("{seen:?}")
+        };
+        assert!(matches!(**message, BridgeMsg::Notice { tone: Tone::Warn, .. }));
+
+        running.store(actions::MAX_CALLS, std::sync::atomic::Ordering::SeqCst);
+        actions::call(&hub, 6, PhoneMsg::Sync, &reply, &running);
+        let seen = until_done(&replies);
+        let [BridgeMsg::Reply { message, .. }, BridgeMsg::Done { id: 6, .. }] = seen.as_slice() else {
+            panic!("{seen:?}")
+        };
+        assert!(matches!(&**message, BridgeMsg::Notice { text, .. } if text == actions::TOO_MANY_CALLS));
+        assert_eq!(running.load(std::sync::atomic::Ordering::SeqCst), actions::MAX_CALLS, "a refusal holds no slot");
         let _ = std::fs::remove_dir_all(dir);
     }
 
