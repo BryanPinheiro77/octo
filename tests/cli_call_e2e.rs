@@ -706,3 +706,138 @@ fn the_orchestrator_instructions_are_saved_from_a_file_and_read_back_without_the
     assert!(!empty.status.success());
     assert!(text(&empty.stderr).contains("--file"));
 }
+
+fn json_output(fx: &Fixture, args: &[&str]) -> Value {
+    let mut all = vec!["--json"];
+    all.extend_from_slice(args);
+    let output = run(fx, &all);
+    assert!(output.status.success(), "{args:?} failed: {}{}", text(&output.stdout), text(&output.stderr));
+    serde_json::from_str(&text(&output.stdout)).unwrap_or_else(|err| panic!("{args:?} is not JSON ({err})"))
+}
+
+fn without_agents(fx: &Fixture) {
+    let commands = ["claude", "codex", "kilo", "opencode", "agy", "grok", "qwen", "kimi", "pi", "cursor", "kiro"];
+    let fields: Vec<String> =
+        commands.iter().map(|name| format!(r#""{name}_command":"orkai-no-such-program""#)).collect();
+    let config: Value = serde_json::from_str(&format!("{{{}}}", fields.join(","))).unwrap();
+    fsutil::write_json_atomic(&fx.store.home().config_file(), &config).unwrap();
+}
+
+fn written_config(fx: &Fixture) -> Value {
+    serde_json::from_slice(&std::fs::read(fx.store.home().config_file()).unwrap()).unwrap()
+}
+
+#[test]
+fn a_setting_is_changed_from_the_cli_and_read_back_from_the_file_and_from_show() {
+    let fx = fixture();
+    let shown = json_output(&fx, &["settings", "show"]);
+    assert_eq!(shown["config"]["notify_sound"], true);
+    assert!(shown["path"].as_str().unwrap().ends_with("config.json"));
+    assert!(shown["agents"].as_array().unwrap().iter().any(|agent| agent["kind"] == "kiro"));
+
+    let changed = json_output(&fx, &["settings", "set", "notify_sound", "false"]);
+    assert_eq!(changed["config"]["notify_sound"], false);
+    assert_eq!(written_config(&fx)["notify_sound"], false);
+    assert_eq!(json_output(&fx, &["settings", "show"])["config"]["notify_sound"], false);
+
+    json_output(&fx, &["settings", "set", "claude_args", r#"["--model","opus"]"#]);
+    json_output(&fx, &["settings", "set", "shell", "pwsh"]);
+    let file = written_config(&fx);
+    assert_eq!(file["claude_args"], json!(["--model", "opus"]));
+    assert_eq!(file["shell"], "pwsh");
+    assert_eq!(file["notify_sound"], false, "an earlier change stays");
+    json_output(&fx, &["settings", "set", "shell", ""]);
+    assert_eq!(written_config(&fx)["shell"], Value::Null);
+
+    let plain = run(&fx, &["settings", "show"]);
+    assert!(plain.status.success());
+    assert!(text(&plain.stdout).contains("notify_sound = false"), "{}", text(&plain.stdout));
+}
+
+#[test]
+fn a_setting_that_does_not_exist_or_a_value_that_does_not_fit_changes_nothing() {
+    let fx = fixture();
+    json_output(&fx, &["settings", "set", "notify", "true"]);
+    let before = std::fs::read(fx.store.home().config_file()).unwrap();
+    for (args, message) in [
+        (["settings", "set", "colour", "red"], "unknown setting colour"),
+        (["settings", "set", "notify", "maybe"], "true or false"),
+        (["settings", "set", "pwa_port", "many"], "a number"),
+        (["settings", "set", "pwa_port", "80"], "1024"),
+        (["settings", "set", "pwa_tunnel", "pigeon"], "pwa_tunnel"),
+    ] {
+        let output = run(&fx, &args);
+        assert!(!output.status.success(), "{args:?} should fail");
+        assert!(text(&output.stderr).contains(message), "{args:?}: {}", text(&output.stderr));
+    }
+    assert_eq!(std::fs::read(fx.store.home().config_file()).unwrap(), before);
+}
+
+#[test]
+fn the_agents_list_says_none_is_installed_and_an_install_never_starts_for_what_is_not_possible() {
+    let fx = fixture();
+    without_agents(&fx);
+    let listed = json_output(&fx, &["agents", "list"]);
+    let agents = listed.as_array().unwrap();
+    assert_eq!(agents.len(), AgentKind::ALL.into_iter().filter(|kind| kind.is_ai()).count());
+    assert!(agents.iter().all(|agent| agent["installed"] == false && agent["install"].is_string()), "{listed}");
+    assert_eq!(json_output(&fx, &["agents", "recheck"]), listed);
+    assert_eq!(json_output(&fx, &["agents", "version", "claude"]), Value::Null);
+    assert_eq!(json_output(&fx, &["agents", "updates"]), json!([]));
+
+    for (args, message) in [
+        (vec!["agents", "install", "emacs"], "kind must be one of"),
+        (vec!["agents", "install", "terminal"], "has no install command"),
+        (vec!["agents", "install", "claude", "--session", "nowhere"], "session nowhere does not exist"),
+        (vec!["agents", "update", "terminal"], "has no update command"),
+        (vec!["agents", "update", "claude"], "is not installed"),
+    ] {
+        let output = run(&fx, &args);
+        assert!(!output.status.success(), "{args:?} should fail");
+        assert!(text(&output.stderr).contains(message), "{args:?}: {}", text(&output.stderr));
+    }
+    assert!(fx.store.list_agents().unwrap().is_empty(), "no installer was started");
+}
+
+#[test]
+fn the_defender_status_answers_on_every_system_and_skipping_is_remembered() {
+    let fx = fixture();
+    let status = json_output(&fx, &["defender", "status"]);
+    assert_eq!(status["available"], cfg!(windows));
+    assert_eq!(status["offered"], false);
+    assert_eq!(json_output(&fx, &["defender", "skip"]), json!({ "done": true }));
+    assert_eq!(json_output(&fx, &["defender", "status"])["offered"], true);
+    assert_eq!(written_config(&fx)["defender_offered"], true);
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", text(&output.stderr));
+    text(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn a_commit_of_an_agent_lists_its_files_and_a_missing_agent_is_reported() {
+    let fx = fixture();
+    let repo = fx.dir.join("work");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "octo@example.com"]);
+    git(&repo, &["config", "user.name", "octo"]);
+    std::fs::write(repo.join("readme.md"), "hi\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    let hash = git(&repo, &["rev-parse", "--short", "HEAD"]);
+    let id = fx.agent(AgentKind::Terminal, "docs").to_string();
+
+    let info = json_output(&fx, &["commit", &id, &hash]);
+    assert_eq!(info["files"], json!([{ "status": "A", "path": "readme.md", "from": null }]));
+    assert_eq!(info["more"], 0);
+    let plain = run(&fx, &["commit", &id, &hash]);
+    assert!(text(&plain.stdout).contains("A readme.md"), "{}", text(&plain.stdout));
+
+    let gone = run(&fx, &["commit", "999", &hash]);
+    assert!(!gone.status.success());
+    assert!(text(&gone.stderr).contains("agent 999 is gone"), "{}", text(&gone.stderr));
+    let invalid = run(&fx, &["commit", &id, "--output=x"]);
+    assert!(!invalid.status.success());
+}

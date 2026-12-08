@@ -5,10 +5,8 @@ mod alerts;
 mod defender;
 mod devices;
 mod dictate;
-mod install;
 mod island;
 mod link;
-mod login_path;
 mod pair;
 #[cfg(test)]
 mod parity;
@@ -59,7 +57,7 @@ fn main() -> ExitCode {
             if relocate::leave_read_only_copy() {
                 return ExitCode::SUCCESS;
             }
-            login_path::adopt();
+            orkai::login_path::adopt();
             link::run()
         }
     };

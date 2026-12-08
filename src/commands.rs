@@ -11,11 +11,13 @@ use crate::pwa::hub::Hub;
 use crate::pwa::protocol::{BridgeMsg, Overview, PhoneMsg, StartRequest};
 use crate::search::Want;
 
+mod local;
 mod manage;
 mod orchestrate;
 #[cfg(test)]
 mod parity;
 
+use local::{AgentsCommand, DefenderCommand, Local, SettingsCommand};
 use manage::{FocusCommand, Listing, MuteCommand, Patch, ProfileCommand, RoutineCommand, ViewCommand};
 use orchestrate::OrchestratorCommand;
 
@@ -452,6 +454,23 @@ pub enum Remote {
         #[command(subcommand)]
         command: OrchestratorCommand,
     },
+    #[command(about = "Show or change the settings of Octo")]
+    Settings {
+        #[command(subcommand)]
+        command: SettingsCommand,
+    },
+    #[command(about = "List, install, check and update the agents Octo can run")]
+    Agents {
+        #[command(subcommand)]
+        command: AgentsCommand,
+    },
+    #[command(about = "Windows Defender exclusions for Octo")]
+    Defender {
+        #[command(subcommand)]
+        command: DefenderCommand,
+    },
+    #[command(about = "List the files a commit of an agent changed")]
+    Commit { id: AgentId, hash: String },
     #[command(about = "Show token consumption per agent, project and kind")]
     Consumption,
     #[command(about = "Show the plan usage of each signed-in provider")]
@@ -465,6 +484,7 @@ pub enum Request {
     Usage,
     List(Listing),
     Patch(Patch),
+    Local(Local),
 }
 
 impl Remote {
@@ -518,6 +538,10 @@ impl Remote {
             Remote::Mute { command } => return Ok(command.request()),
             Remote::Focus { command } => return Ok(command.request()),
             Remote::Orchestrator { command } => return command.request(),
+            Remote::Settings { command } => return Ok(Request::Local(command.local())),
+            Remote::Agents { command } => return Ok(Request::Local(command.local())),
+            Remote::Defender { command } => return Ok(Request::Local(command.local())),
+            Remote::Commit { id, hash } => return Ok(Request::Local(Local::CommitInfo { agent: id, hash })),
             Remote::Consumption => PhoneMsg::Consumption,
         };
         Ok(Request::Message(message))
@@ -534,6 +558,7 @@ impl Remote {
             }
             Request::Usage => call::report(&[BridgeMsg::Usage { entries: hub.fetch_usage() }], json),
             Request::List(listing) => listing.show(&hub.snapshot(), json),
+            Request::Local(local) => local.run(&hub, json),
             Request::Patch(patch) => call::report(&call::call(&hub, patch.resolve(&hub), CALL_TIMEOUT)?, json),
             Request::Message(message) => call::report(&call::call(&hub, message, CALL_TIMEOUT)?, json),
         }
@@ -627,6 +652,37 @@ mod tests {
             message(&["agent", "cross-review", "3"]),
             PhoneMsg::CrossReview { agent: 3, reviewer: String::new() }
         );
+    }
+
+    #[test]
+    fn settings_agents_defender_and_commit_commands_are_answered_by_the_core() {
+        let local = |args: &[&str]| match parsed(args).unwrap() {
+            Request::Local(local) => local,
+            other => panic!("{other:?} is not a local request"),
+        };
+        assert_eq!(local(&["settings", "show"]), Local::ShowSettings);
+        assert_eq!(
+            local(&["settings", "set", "notify_sound", "false"]),
+            Local::SetSetting { key: "notify_sound".into(), value: "false".into() }
+        );
+        assert_eq!(local(&["agents", "list"]), Local::ListAgents);
+        assert_eq!(
+            local(&["agents", "install", "kiro"]),
+            Local::InstallAgent { kind: AgentKind::Kiro, session: DEFAULT_SESSION.into() }
+        );
+        assert_eq!(
+            local(&["agents", "update", "codex", "--session", "team"]),
+            Local::UpdateAgent { kind: AgentKind::Codex, session: "team".into() }
+        );
+        assert_eq!(local(&["agents", "recheck"]), Local::RecheckAgents);
+        assert_eq!(local(&["agents", "version", "pi"]), Local::AgentVersion(AgentKind::Pi));
+        assert_eq!(local(&["agents", "updates"]), Local::AgentUpdates);
+        assert_eq!(local(&["defender", "status"]), Local::DefenderStatus);
+        assert_eq!(local(&["defender", "exclude"]), Local::DefenderExclude);
+        assert_eq!(local(&["defender", "skip"]), Local::DefenderSkip);
+        assert_eq!(local(&["commit", "3", "abc1234"]), Local::CommitInfo { agent: 3, hash: "abc1234".into() });
+        assert!(parsed(&["agents", "install", "emacs"]).is_err(), "only a known kind can be installed");
+        assert!(parsed(&["settings", "set", "notify"]).is_err(), "a value is needed");
     }
 
     #[test]

@@ -9,6 +9,7 @@ use crate::launch;
 use crate::model::{AgentId, AgentRecord, Worktree};
 use crate::paths::{Home, create_private_dir, normalize_for_compare};
 use crate::project;
+use serde::Serialize;
 
 pub const BRANCH_PREFIX: &str = "octo/";
 const LEGACY_BRANCH_PREFIX: &str = "orkai/";
@@ -420,6 +421,39 @@ pub fn commit_detail(dir: &Path, hash: &str) -> io::Result<CommitDetail> {
     Ok(detail)
 }
 
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitFileInfo {
+    pub status: String,
+    pub path: String,
+    pub from: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitInfo {
+    pub files: Vec<CommitFileInfo>,
+    pub more: usize,
+    pub url: Option<String>,
+}
+
+pub fn describe_commit(record: &AgentRecord, hash: &str) -> Result<CommitInfo, String> {
+    let dir = match &record.worktree {
+        Some(mine) => mine.path.clone(),
+        None => folder(&record.cwd).map_err(|err| err.to_string())?.repo,
+    };
+    let detail = commit_detail(&dir, hash).map_err(|err| err.to_string())?;
+    Ok(CommitInfo {
+        files: detail
+            .files
+            .into_iter()
+            .map(|file| CommitFileInfo { status: file.status.to_string(), path: file.path, from: file.renamed_from })
+            .collect(),
+        more: detail.more,
+        url: detail.url,
+    })
+}
+
 fn remote_holding(dir: &Path, hash: &str) -> io::Result<Option<String>> {
     let holding = run(dir, &["for-each-ref", &format!("--contains={hash}"), "--format=%(refname)", REMOTE_REFS])?;
     if holding.is_empty() {
@@ -644,6 +678,29 @@ mod tests {
         git_in(&repo, &["add", "."]);
         git_in(&repo, &["commit", "-q", "-m", "init"]);
         Repo { dir, home, repo }
+    }
+
+    #[test]
+    fn a_commit_of_an_agent_lists_its_files_from_the_folder_of_the_agent() {
+        let r = repo();
+        let store = crate::store::Store::open(r.home.clone()).unwrap();
+        let record = store
+            .create_agent(crate::model::NewAgent {
+                session: "default".into(),
+                name: "docs".into(),
+                kind: crate::model::AgentKind::Terminal,
+                cwd: r.repo.join("app"),
+                task: String::new(),
+            })
+            .unwrap();
+        let info = describe_commit(&record, &git_in(&r.repo, &["rev-parse", "--short", "HEAD"])).unwrap();
+        let listed: Vec<&str> = info.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(listed, [".gitignore", "app/lib.txt"]);
+        assert!(info.files.iter().all(|file| file.status == "A" && file.from.is_none()));
+        assert_eq!((info.more, info.url.as_deref()), (0, None));
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["files"][0]["status"], "A", "the window reads camelCase fields");
+        assert!(describe_commit(&record, "--output=/tmp/x").unwrap_err().contains("not a commit hash"));
     }
 
     #[test]

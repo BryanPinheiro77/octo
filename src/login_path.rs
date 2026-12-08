@@ -45,7 +45,7 @@ pub fn refresh() {
 
 #[cfg(windows)]
 fn with_new_entries(current: &OsStr, stored: &[OsString]) -> Option<OsString> {
-    use orkai::paths::normalize_for_compare;
+    use crate::paths::normalize_for_compare;
 
     let mut entries: Vec<PathBuf> = env::split_paths(current).collect();
     let mut known: Vec<String> = entries.iter().map(|entry| normalize_for_compare(entry)).collect();
