@@ -236,4 +236,12 @@
   .lai-check .e0 { transform-box: fill-box; transform-origin: center; }
   :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-check .e0,
   .lai-check:hover .e0 { animation: lai-check-0 .4s ease-in-out; }
+  @keyframes lai-chart-no-axes-column { 0%{transform:scaleY(1)}40%{transform:scaleY(.4)}100%{transform:scaleY(1)} }
+  .lai-chart-no-axes-column .e0, .lai-chart-no-axes-column .e1, .lai-chart-no-axes-column .e2 { transform-box: fill-box; transform-origin: 50% 100%; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-chart-no-axes-column .e0,
+  .lai-chart-no-axes-column:hover .e0 { animation: lai-chart-no-axes-column .5s ease-in-out; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-chart-no-axes-column .e1,
+  .lai-chart-no-axes-column:hover .e1 { animation: lai-chart-no-axes-column .5s ease-in-out .1s; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-chart-no-axes-column .e2,
+  .lai-chart-no-axes-column:hover .e2 { animation: lai-chart-no-axes-column .5s ease-in-out .2s; }
 }

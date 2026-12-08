@@ -91,3 +91,5 @@ export const ICON_CPU = lucide('cpu', 14, 2, '<rect x="4" y="4" width="16" heigh
 export const ICON_MEMORY = lucideStatic(14, 2, '<path d="M12 12v-2"/><path d="M12 18v-2"/><path d="M16 12v-2"/><path d="M16 18v-2"/><path d="M2 11h1.5"/><path d="M20 18v-2"/><path d="M20.5 11H22"/><path d="M4 18v-2"/><path d="M8 12v-2"/><path d="M8 18v-2"/><rect x="2" y="6" width="20" height="10" rx="2"/>');
 export const ICON_COPY = lucide('copy', 14, 2, '<rect class="e0" x="8" y="8" width="14" height="14" rx="2" ry="2"/><path class="e1" d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>');
 export const ICON_CHECK = lucide('check', 14, 2, '<path class="e0" d="M4 12 9 17L20 6" pathLength="1"/>');
+export const ICON_SPEND = lucide('chart-no-axes-column', 14, 2, '<line class="e0" x1="18" x2="18" y1="20" y2="10"/><line class="e1" x1="12" x2="12" y1="20" y2="4"/><line class="e2" x1="6" x2="6" y1="20" y2="14"/>');
+export const ICON_NOTICE = lucideStatic(14, 2, '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>');

@@ -23,7 +23,7 @@ import { OCTO_TAB, OVERVIEW_TAB, SPINNER, alive, tabAfterClosing } from './forma
 import { deactivateGrid, gridAgents, peekRequest, renderGrid, rowsOnScreen, tickGrid } from './grid.js';
 import { renderHelp } from './help.js';
 import { applyStatic, hubText, language, pageToReopen, t } from './i18n.js';
-import { ICON_HELP, ICON_OCTO, ICON_PAIR, ICON_SETTINGS } from './icons.js';
+import { ICON_HELP, ICON_OCTO, ICON_PAIR, ICON_SETTINGS, ICON_SPEND } from './icons.js';
 import { glyph as kai, moodOf } from './kai.js';
 import { initTooltips } from './motion.js';
 import { renderList, tickList } from './list.js';
@@ -33,6 +33,7 @@ import { needsCount, orchestratorView, viewRequest } from './orchestrator.js';
 import { openPairing, watchPhone } from './pair.js';
 import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, showProfiles, showRoutines, watchInstalls } from './settings.js';
 import { showConsumption } from './consumptionview.js';
+import { SPEND_REFRESH_MS, SPEND_TAB, initSpend, onSpend, refreshSpendLine, renderSpend, renderSpendLine, showSpend } from './spendview.js';
 import { initSearchView, onSearchResults } from './searchview.js';
 import { onModelsHeard, onProfile } from './profilesview.js';
 import { onRoutine } from './routinesview.js';
@@ -59,10 +60,11 @@ const DETAILS_MS = 3000;
 const RENDERERS = { board: [renderBoard, tickBoard], list: [renderList, tickList], grid: [renderGrid, tickGrid] };
 const PAGES = {
   octo: { label: t('Octo'), icon: ICON_OCTO, render: renderOcto, badge: () => needsCount(state.orchestrator) },
+  spend: { label: t('Spend'), icon: ICON_SPEND, render: showSpend },
   help: { label: t('How to use'), icon: ICON_HELP, render: renderHelp },
   settings: { label: t('Settings'), icon: ICON_SETTINGS, render: renderSettings },
 };
-const VIEWS = ['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view'];
+const VIEWS = ['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view'];
 
 const REMOTE = activeDevice();
 const remoteView = REMOTE ? new RemoteView(send, (id) => alive(findAgent(id))) : null;
@@ -186,6 +188,7 @@ function render() {
   renderMascot();
   renderSidebar(onSelect, openAgent);
   renderOctoNav();
+  renderSpendLine();
   renderStatusBar();
   if (state.active === null) {
     renderHead();
@@ -196,6 +199,8 @@ function render() {
     if (agent) renderAgent(agent);
   } else if (state.active === OCTO_TAB) {
     renderOcto();
+  } else if (state.active === SPEND_TAB) {
+    renderSpend();
   }
 }
 
@@ -376,6 +381,7 @@ function onMessage(message) {
       state.host = message.host;
       state.version = message.version;
       send(viewRequest());
+      refreshSpendLine();
       break;
     case 'link':
       onLink(message.phase, message.note);
@@ -480,6 +486,11 @@ function onMessage(message) {
       break;
     case 'consumption':
       showConsumption(message);
+      break;
+    case 'spend':
+      onSpend(message);
+      renderSpendLine();
+      if (state.active === SPEND_TAB) renderSpend();
       break;
     case 'trash':
       onTrash(message);
@@ -686,6 +697,7 @@ function initWindow() {
   initSound();
   $('open-help').addEventListener('click', () => openPage('help'));
   $('open-settings').addEventListener('click', () => openPage('settings'));
+  $('open-spend').addEventListener('click', () => openPage(SPEND_TAB));
   initNotes(openUpdates);
   initStatusBar({ attention: openNextAttention, phone: openPairing, updates: openUpdates });
 }
@@ -748,6 +760,7 @@ function start() {
   setCommandRunner((text) => runCommand(text, commands));
   setAgentOpener(openAgent);
   initOcto({ openAgent, openPage });
+  initSpend({ newSession: () => promptNewSession(onSelect) });
   $('recover').addEventListener('click', () => send({ type: 'recover', session: state.session }));
   $('session-title').addEventListener('dblclick', () => state.session && renameSession(state.session));
   $('agent-title').addEventListener('dblclick', () => watching() && findAgent(state.active) && rename(findAgent(state.active)));
@@ -772,6 +785,7 @@ function start() {
   setInterval(tick, TICK_MS);
   setInterval(peek, PEEK_MS);
   setInterval(askDetails, DETAILS_MS);
+  setInterval(() => state.overview && refreshSpendLine(), SPEND_REFRESH_MS);
   if (!REMOTE) {
     invoke('home_dir').then((home) => {
       state.home = home;

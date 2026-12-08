@@ -2526,7 +2526,7 @@ test('a collapsed sidebar keeps every session as a chip, and hovering one lists 
   assert.equal(sessionMark('🚀launch'), '🚀L', 'an emoji is one letter, never half of one');
   assert.equal(sessionMark(''), '');
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<\/section>\s*<nav id="session-rail" class="session-rail" aria-label="Sessions" data-i18n-label="Sessions"><\/nav>(?:\s*<section id="views-section"[^>]*>[\s\S]*?<\/section>)?\s*<section class="sessions">[\s\S]*?<\/section>\s*<nav id="device-rail"[^>]*><\/nav>(?:\s*<section id="trash-section"[^>]*>[\s\S]*?<\/section>)?\s*<\/div>\s*<section id="usage" class="usage" hidden><\/section>/, 'the list of sessions scrolls in its own area, and the plan usage stays out of it');
+  assert.match(html, /<\/section>\s*<nav id="session-rail" class="session-rail" aria-label="Sessions" data-i18n-label="Sessions"><\/nav>(?:\s*<section id="views-section"[^>]*>[\s\S]*?<\/section>)?\s*<section class="sessions">[\s\S]*?<\/section>\s*<nav id="device-rail"[^>]*><\/nav>(?:\s*<section id="trash-section"[^>]*>[\s\S]*?<\/section>)?\s*<\/div>\s*<button id="open-spend"[^>]*><\/button>\s*<section id="usage" class="usage" hidden><\/section>/, 'the list of sessions scrolls in its own area, and the plan usage stays out of it');
   assert.match(html, /<aside class="sidebar">\s*<div id="sidebar-scroll" class="sidebar-scroll">\s*<div class="brand">/, 'everything above the usage is the scrolling area');
   const sidebarJs = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
   assert.match(sidebarJs, /onToggle: \(\) => \{\n\s+\$\('sidebar-scroll'\)\.scrollTop = 0;\n\s+onToggle\(\);\n\s+\},/, 'collapsing or expanding shows the top of the sidebar, where the orchestrator is');
@@ -3429,8 +3429,8 @@ test('Octo is a pinned tab with its own block in the sidebar, a view of its own 
   assert.match(html, /<section class="orchestrator">\s*<button id="open-octo" class="orchestrator-head" type="button"[^>]*>\s*<span class="caps" data-i18n="Orchestrator">Orchestrator<\/span>\s*<span id="octo-mode" class="orchestrator-mode"><\/span>\s*<\/button>\s*<nav id="octo-nav" class="orchestrator-nav"[^>]*><\/nav>\s*<\/section>\s*<section class="sessions">/, 'above the sessions');
   assert.match(html, /<section id="octo-view" class="octo" hidden><\/section>/);
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
-  assert.match(main, /const VIEWS = \['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view'\];/);
-  assert.match(main, /state\.version = message\.version;\n\s*send\(viewRequest\(\)\);\n\s*break;/, 'asked once each time the app connects');
+  assert.match(main, /const VIEWS = \['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view'\];/);
+  assert.match(main, /state\.version = message\.version;\n\s*send\(viewRequest\(\)\);\n\s*refreshSpendLine\(\);\n\s*break;/, 'asked once each time the app connects');
   assert.equal(main.match(/viewRequest\(\)/g).length, 1, 'and never polled');
   assert.match(main, /case 'orchestrator':\n\s*state\.orchestrator = orchestratorView\(message\);\n\s*renderTabs\(\);\n\s*renderOctoNav\(\);\n\s*renderStatusBar\(\);\n\s*if \(state\.active === OCTO_TAB\) renderOcto\(\);\n\s*break;/, 'the page is only painted while it is the one on screen');
   assert.match(main, /case 'orchestratorInstructions':\n\s*showInstructions\(message\);/);
@@ -5493,4 +5493,324 @@ test('each animated icon plays on hover and on focus of its button, and reduced 
   assert.ok(media > 0, 'the animations only exist for people who accept motion');
   assert.equal(css.indexOf('@keyframes'), css.indexOf('@keyframes', media), 'no keyframes outside that block');
   assert.ok(css.indexOf('animation:', 0) > media && css.indexOf('transition:', 0) > media, 'nothing moves outside that block');
+});
+
+const SPEND_COUNTS = { input: 2_000_000, output: 500_000, cacheRead: 17_800_000, cacheWrite: 1_300_000 };
+const spendUse = (overrides) => ({ tokens: { input: 1_000_000, output: 100_000, cacheRead: 0, cacheWrite: 0 }, cost: 0, unpriced: false, runs: 1, ...overrides });
+
+function spendReport(overrides) {
+  return {
+    from: '2026-12-06',
+    to: '2026-12-08',
+    totals: { ...spendUse({ tokens: SPEND_COUNTS, cost: 11_200_000, runs: 4 }), lines: 9, skipped: 0, unpricedModels: ['qwen3-coder'] },
+    days: [
+      { day: '2026-12-06', ...spendUse({ cost: 2_000_000 }) },
+      { day: '2026-12-08', ...spendUse({ cost: 9_200_000, unpriced: true, runs: 3 }) },
+    ],
+    models: {
+      rows: [{ model: 'claude-opus-4', ...spendUse({ cost: 7_400_000 }) }, { model: 'qwen3-coder', ...spendUse({ unpriced: true }) }],
+      others: null,
+    },
+    projects: { rows: [{ project: 'acme/web', ...spendUse({ cost: 5_200_000 }) }], others: null },
+    agents: {
+      rows: [
+        { id: 1, name: 'checkout-redesign', kind: 'claude', deleted: false, ...spendUse({ cost: 5_200_000 }) },
+        { id: 2, name: 'old-refactor', kind: 'claude', deleted: true, ...spendUse({ cost: 845_000 }) },
+      ],
+      others: null,
+    },
+    bots: { rows: [], others: null },
+    devices: { rows: [{ device: 'lucas-desktop', ...spendUse({ cost: 11_200_000 }) }], others: null },
+    ...overrides,
+  };
+}
+
+test('spend money comes from micro-dollars with two decimals, more under a cent, and tokens are abbreviated', async () => {
+  const { money, sidebarMoney, tokenCount } = await import('../js/spendview.js');
+  assert.equal(money(185_900_000, 'en'), '$185.90');
+  assert.equal(money(0, 'en'), '$0.00');
+  assert.equal(money(1_234_560_000, 'en'), '$1,234.56');
+  assert.equal(money(4_200, 'en'), '$0.0042', 'a value under a cent keeps its digits');
+  assert.equal(money(40, 'en'), '<$0.0001');
+  assert.equal(money(10_000, 'en'), '$0.01');
+  assert.equal(money(185_900_000, 'pt-BR'), '$185,90');
+  assert.equal(sidebarMoney(185_900_000, 'en'), '$186');
+  assert.equal(sidebarMoney(4_500_000, 'en'), '$4.50');
+  assert.equal(tokenCount(412_800_000, 'en'), '412.8M');
+  assert.equal(tokenCount(1_200_000, 'en'), '1.2M');
+  assert.equal(tokenCount(5_800, 'en'), '5.8k');
+  assert.equal(tokenCount(999, 'en'), '999');
+  assert.equal(tokenCount(999_970, 'en'), '1.0M');
+  assert.equal(tokenCount(undefined, 'en'), '0');
+});
+
+test('spend days are filled with zeros between the first and the last day of the period', async () => {
+  const { spendDays, periodLength } = await import('../js/spendview.js');
+  const days = spendDays(spendReport());
+  assert.deepEqual(days.map((day) => [day.day, day.cost, day.unpriced]), [['2026-12-06', 2_000_000, false], ['2026-12-07', 0, false], ['2026-12-08', 9_200_000, true]]);
+  assert.equal(periodLength({ from: '2026-11-09', to: '2026-12-08' }), 30);
+  assert.equal(periodLength({ from: '2026-12-31', to: '2027-01-02' }), 3, 'across a year');
+  assert.equal(spendDays(spendReport({ from: '2026-12-08', to: '2026-12-08', days: [] })).length, 1);
+});
+
+test('the spend chart rounds its axis to a step of 1, 2 or 5, sizes bars to it and finds the peak', async () => {
+  const { spendChart, spendDays } = await import('../js/spendview.js');
+  const days = [2_000_000, 13_600_000, 0, 1_000].map((cost, index) => ({ day: `2026-12-0${index + 1}`, tokens: {}, cost, unpriced: false, runs: 1 }));
+  const chart = spendChart(days);
+  assert.equal(chart.axisMax, 15_000_000);
+  assert.deepEqual(chart.ticks.map((tick) => tick.text), ['$15', '$10', '$5', '$0']);
+  assert.deepEqual(chart.bars.map((bar) => bar.height), [17, 117, 0, 2], 'a day with use is never invisible, a day without it has no bar');
+  assert.equal(chart.peak.day, '2026-12-02');
+  assert.equal(chart.labels.length, 4);
+  const quiet = spendChart(spendDays(spendReport({ from: '2026-12-08', to: '2026-12-08', days: [] })));
+  assert.equal(quiet.peak, null);
+  assert.equal(quiet.axisMax, 3_000_000);
+  const month = spendChart(Array.from({ length: 30 }, (_, index) => ({ day: `2026-11-${String(index + 1).padStart(2, '0')}`, tokens: {}, cost: 1, unpriced: false, runs: 0 })));
+  assert.deepEqual(month.labels.map((label) => label.index), [0, 7, 15, 22, 29]);
+});
+
+test('a long period starts on its first day with use, shows the year when it crosses one and averages over those days', async () => {
+  const { activeDays, spendDays, spendView, spendChart, dayLabel } = await import('../js/spendview.js');
+  const long = spendReport({ from: '2025-11-04', to: '2026-12-08', days: [{ day: '2026-12-06', ...spendUse({ cost: 2_000_000 }) }, { day: '2026-12-08', ...spendUse({ cost: 9_200_000 }) }] });
+  const days = spendDays(long);
+  assert.equal(days.length, 400);
+  assert.deepEqual(activeDays(days).map((day) => day.day), ['2026-12-06', '2026-12-07', '2026-12-08']);
+  assert.equal(activeDays(days.slice(-1)).length, 1);
+  assert.equal(activeDays(days.slice(0, 5)).length, 5, 'no use at all keeps the days');
+  assert.equal(spendView(long, 'all').costNote, '$3.73 a day · 1 model has no price', 'a period older than the first use does not dilute the average');
+  assert.equal(spendView(long, 'all').subtitle, 'Nov 4, 2025 – Dec 8, 2026 · valued at API prices, not what your plan charges');
+  assert.equal(spendChart(days).labels[0].text, 'Nov 4, 2025');
+  assert.equal(spendChart(activeDays(days)).withYear, false);
+  assert.equal(dayLabel('2026-12-08', 'en'), 'Dec 8');
+});
+
+test('the tip of a day shows its cost, its tokens and "no price" when the day has unpriced use', async () => {
+  const { dayTip } = await import('../js/spendview.js');
+  const priced = dayTip({ day: '2026-12-01', tokens: SPEND_COUNTS, cost: 13_600_000, unpriced: true, runs: 4 });
+  assert.equal(priced.head, 'Tue · Dec 1');
+  assert.equal(priced.cost, '$13.60');
+  assert.equal(priced.unpriced, true, 'a priced day with unpriced use says its cost is a floor');
+  assert.deepEqual(priced.lines.map((line) => line[1]), ['2.0M', '500.0k', '17.8M', '1.3M']);
+  assert.equal(priced.foot, '4 agents · 21.6M tokens');
+  assert.equal(dayTip({ day: '2026-12-01', tokens: SPEND_COUNTS, cost: 0, unpriced: true, runs: 1 }).cost, 'no price', 'never $0 for a model without price');
+  const quiet = dayTip({ day: '2026-12-02', tokens: {}, cost: 0, unpriced: false, runs: 0 });
+  assert.deepEqual([quiet.cost, quiet.lines, quiet.foot], ['$0.00', [], 'no usage']);
+});
+
+test('the spend rows keep the biggest ones and fold the rest, with the core others row, into "N more"', async () => {
+  const { foldRows, barShare, unpricedRow } = await import('../js/spendview.js');
+  const row = (name, cost) => ({ name, tokens: { input: 10 }, cost, unpriced: false });
+  const cut = { rows: [row('a', 400), row('b', 300), row('c', 200), row('d', 100)], others: { keys: 5, tokens: { input: 7 }, cost: 50, unpriced: true, runs: 3 } };
+  const fold = foldRows(cut, 2);
+  assert.deepEqual(fold.rows.map((entry) => entry.name), ['a', 'b']);
+  assert.deepEqual(fold.more, { count: 7, cost: 350, tokens: 27, unpriced: true });
+  assert.equal(foldRows({ rows: [row('a', 1)], others: null }, 5).more, null);
+  assert.deepEqual(foldRows(undefined, 5), { rows: [], more: null });
+  assert.equal(barShare(400, fold.rows, fold.more), 100);
+  assert.equal(barShare(200, fold.rows, fold.more), 50);
+  assert.equal(barShare(0, fold.rows, fold.more), 0);
+  assert.equal(unpricedRow({ unpriced: true, cost: 0 }), true);
+  assert.equal(unpricedRow({ unpriced: true, cost: 5 }), false, 'partly priced use shows its floor, not the pill');
+});
+
+test('the spend totals read as cost at API prices, a floor notice for unpriced models, and deleted agents', async () => {
+  const { spendView } = await import('../js/spendview.js');
+  const view = spendView(spendReport(), 'week');
+  assert.equal(view.empty, false);
+  assert.equal(view.cost, '$11.20');
+  assert.equal(view.costNote, '$3.73 a day · 1 model has no price');
+  assert.equal(view.tokens, '21.6M');
+  assert.equal(view.tokensNote, 'in 2.0M · out 500.0k · cache r 17.8M · w 1.3M');
+  assert.equal(view.agents, '4');
+  assert.equal(view.agentsNote, 'distinct agents that ran, 1 since deleted');
+  assert.equal(view.subtitle, 'Dec 6 – Dec 8 · valued at API prices, not what your plan charges');
+  assert.deepEqual(view.notice, { title: 'No price for 1 model.', text: 'qwen3-coder counts in tokens but not in cost, so the total above is a floor.' });
+  const two = spendView(spendReport({ totals: { ...spendReport().totals, unpricedModels: ['a', 'b', 'c', 'd', 'e'] } }), 'week');
+  assert.equal(two.notice.title, 'No price for 5 models.');
+  assert.match(two.notice.text, /^a, b, c \+2 count in tokens/);
+  const today = spendView(spendReport({ from: '2026-12-08' }), 'today');
+  assert.equal(today.subtitle, 'Today, Dec 8 · valued at API prices, not what your plan charges');
+  assert.equal(today.agentsNote, 'distinct agents that ran today, 1 since deleted');
+  const cut = spendView(spendReport({ agents: { rows: spendReport().agents.rows, others: { keys: 3, ...spendUse() } } }), 'week');
+  assert.equal(cut.agentsNote, 'distinct agents that ran', 'with agents folded in "others" the deleted count would be partial, so it is left out');
+  const clean = spendView(spendReport({ totals: { ...spendReport().totals, unpricedModels: [] } }), 'week');
+  assert.equal(clean.notice, null);
+});
+
+test('an empty period says nothing was recorded instead of showing zeros', async () => {
+  const { spendView } = await import('../js/spendview.js');
+  const empty = spendReport({ totals: { ...spendUse(), tokens: {}, lines: 0, skipped: 0, unpricedModels: [] }, days: [], models: { rows: [], others: null } });
+  const view = spendView(empty, 'month');
+  assert.equal(view.empty, true);
+  assert.equal(view.subtitle, 'Nothing recorded yet · valued at API prices');
+});
+
+class FakeNode {}
+class FakeElement extends FakeNode {
+  constructor(tag) {
+    super();
+    this.tag = tag;
+    this.children = [];
+    this.attributes = new Map();
+    this.dataset = {};
+    this.style = { cssText: '' };
+    this.listeners = new Map();
+    this.className = '';
+    this.hidden = false;
+    this.classList = { toggle: () => {} };
+  }
+  setAttribute(name, value) {
+    this.attributes.set(name, value);
+  }
+  addEventListener(name, listener) {
+    this.listeners.set(name, listener);
+  }
+  append(...nodes) {
+    this.children.push(...nodes);
+  }
+  replaceChildren(...nodes) {
+    this.children = nodes;
+  }
+  set textContent(value) {
+    this.children = [new FakeText(value)];
+  }
+  get text() {
+    return this.children.map((child) => child.text).join('');
+  }
+  all(match, found = []) {
+    for (const child of this.children) {
+      if (child instanceof FakeElement) {
+        if (match(child)) found.push(child);
+        child.all(match, found);
+      }
+    }
+    return found;
+  }
+}
+class FakeText extends FakeNode {
+  constructor(text) {
+    super();
+    this.text = String(text);
+  }
+}
+
+async function paintSpend(context, report) {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const view = new FakeElement('section');
+  const line = new FakeElement('button');
+  const asked = [];
+  globalThis.Node = FakeNode;
+  globalThis.window = {
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    __TAURI__: { core: { invoke: (_, args) => (asked.push(args.message), Promise.resolve()) } },
+  };
+  globalThis.document = {
+    createElement: (tag) => {
+      const created = new FakeElement(tag);
+      if (tag === 'template') Object.defineProperty(created, 'innerHTML', { set: (markup) => (created.content = { firstElementChild: new FakeElement(markup.slice(1, markup.indexOf(' '))) }) });
+      return created;
+    },
+    createTextNode: (text) => new FakeText(text),
+    getElementById: (id) => ({ 'spend-view': view, 'open-spend': line })[id],
+  };
+  context.after(() => {
+    delete globalThis.Node;
+    delete globalThis.window;
+    delete globalThis.document;
+  });
+  const spend = await import('../js/spendview.js');
+  spend.forgetSpend();
+  spend.onSpend(report);
+  return { spend, view, line, asked, byClass: (name) => view.all((node) => node.className.split(' ').includes(name)) };
+}
+
+test('the Spend screen draws the totals, the notice, the unpriced pill, the deleted tag, the bars and the others row', async (context) => {
+  const report = spendReport({
+    from: '2026-12-06',
+    to: '2026-12-08',
+    models: { rows: spendReport().models.rows, others: { keys: 3, ...spendUse({ cost: 1_000_000 }) } },
+  });
+  const { spend, view, byClass } = await paintSpend(context, report);
+  spend.showSpend();
+  assert.equal(view.children.length, 1, 'the period of 30 days is not here yet, so nothing but a head is drawn');
+  const week = spendReport({ from: '2026-11-09', to: '2026-12-08', models: report.models });
+  spend.onSpend(week);
+  spend.renderSpend();
+  assert.equal(byClass('spend-title')[0].text, 'Spend');
+  assert.deepEqual(byClass('spend-figure').map((node) => node.text), ['$11.20', '21.6M', '4']);
+  assert.match(byClass('spend-notice')[0].text, /No price for 1 model\. qwen3-coder counts in tokens/);
+  assert.equal(byClass('spend-pill').length, 1, 'only the model with no price at all');
+  assert.equal(byClass('spend-pill')[0].text, 'no price');
+  assert.deepEqual(byClass('spend-tag').map((node) => node.text), ['deleted']);
+  assert.equal(byClass('spend-row').filter((node) => node.className.includes('deleted')).length, 1);
+  assert.deepEqual(byClass('more').map((node) => node.text), ['3 more']);
+  assert.equal(byClass('spend-col-bar').length, 30);
+  assert.equal(byClass('spend-bar').length, 2, 'only the two days with use have a bar');
+  assert.equal(byClass('spend-bars')[0].attributes.get('tabindex'), '0', 'the chart can be reached by keyboard');
+  assert.deepEqual(byClass('spend-cost').map((node) => node.text).slice(0, 2), ['$7.40', 'no price']);
+});
+
+test('the Spend screen draws the empty state with a way to start a session, and no chart', async (context) => {
+  const empty = spendReport({ totals: { ...spendUse(), tokens: {}, lines: 0, skipped: 0, unpricedModels: [] }, days: [] });
+  const { spend, view, byClass } = await paintSpend(context, empty);
+  const created = [];
+  spend.initSpend({ newSession: () => created.push(1) });
+  spend.onSpend({ ...empty, from: '2026-11-09', to: '2026-12-08' });
+  spend.renderSpend();
+  assert.equal(byClass('spend-empty-title')[0].text, 'No usage yet');
+  assert.equal(byClass('spend-chart').length, 0);
+  assert.equal(byClass('spend-figure').length, 0);
+  byClass('button')[0].listeners.get('click')();
+  assert.equal(created.length, 1);
+  assert.match(view.all((node) => node.className === 'spend-subtitle')[0].text, /Nothing recorded yet/);
+});
+
+test('the Spend screen asks for its period on opening, shows a notice when no answer comes, and keeps the sidebar line apart', async (context) => {
+  const { spend, view, line, asked, byClass } = await paintSpend(context, spendReport({ from: '2026-11-09', to: '2026-12-08' }));
+  spend.renderSpendLine();
+  assert.equal(line.children[2].text, '$11 · 30d');
+  assert.equal(line.attributes.get('aria-label'), 'Spend · $11.20 at API prices');
+  spend.forgetSpend();
+  spend.renderSpendLine();
+  assert.equal(line.children[2].text, '–', 'no figure yet');
+  spend.showSpend();
+  assert.deepEqual(asked, [{ type: 'spend', days: 30 }]);
+  assert.equal(byClass('spend-notice').length, 0, 'waiting is not an error');
+  const realNow = Date.now;
+  Date.now = () => realNow() + spend.SPEND_WAIT_MS + 100;
+  context.after(() => {
+    Date.now = realNow;
+  });
+  spend.renderSpend();
+  assert.equal(byClass('spend-notice')[0].className, 'spend-notice error');
+  assert.equal(byClass('spend-retry').length, 1);
+  spend.refreshSpendLine();
+  assert.deepEqual(asked.at(-1), { type: 'spend', days: 30 });
+  assert.ok(view.children.length > 0);
+});
+
+test('the Spend screen is a page of the app: a tab, a sidebar line above the plan usage, a core message and Portuguese', async () => {
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  assert.match(main, /spend: \{ label: t\('Spend'\), icon: ICON_SPEND, render: showSpend \}/);
+  assert.match(main, /const VIEWS = \[[^\]]*'spend-view'\]/);
+  assert.match(main, /case 'spend':\n\s*onSpend\(message\);/);
+  assert.match(main, /\$\('open-spend'\)\.addEventListener\('click', \(\) => openPage\(SPEND_TAB\)\);/);
+  assert.match(main, /send\(viewRequest\(\)\);\n\s*refreshSpendLine\(\);/, 'the sidebar figure is asked for as soon as the core says hello');
+  assert.match(main, /setInterval\(\(\) => state\.overview && refreshSpendLine\(\), SPEND_REFRESH_MS\)/);
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  assert.match(html, /<\/div>\s*<button id="open-spend" class="session-row spend-line"[^>]*><\/button>\s*<section id="usage"/, 'the line sits right above the plan usage');
+  assert.match(html, /<section id="spend-view" class="spend" hidden><\/section>/);
+  const { SPEND_REFRESH_MS, SIDEBAR_DAYS, SPEND_PERIODS } = await import('../js/spendview.js');
+  assert.ok(SPEND_REFRESH_MS >= 60_000, 'no polling faster than a minute');
+  assert.equal(SIDEBAR_DAYS, 30);
+  assert.deepEqual(SPEND_PERIODS, { today: 1, week: 7, month: 30, all: 400 });
+  assert.match(rust('src/spend.rs'), /MAX_PERIOD_DAYS: i64 = 400/, 'the longest period is the one of the core');
+  assert.match(rust('src/pwa/protocol.rs'), /Spend \{\n\s*#\[serde\(default\)\]\n\s*from: Option<String>/);
+  const { PT } = await import('../js/i18n.js');
+  const source = readFileSync(join(REPO, 'desktop/ui/js/spendview.js'), 'utf8');
+  for (const [, key] of source.matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)) assert.ok(Object.hasOwn(PT, key), `no Portuguese for: ${key}`);
+  assert.ok(Object.hasOwn(PT, 'no price'));
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.match(css, /\.spend-bar \{[^}]*background: var\(--color-accent\)/, 'the bars take the accent of the app');
+  assert.doesNotMatch(css.split('\n.spend {')[1].split('@media (prefers-reduced-motion: reduce) {\n  *')[0], /#de805c|#ff|pink/i, 'pink stays with Kai');
 });
