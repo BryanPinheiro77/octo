@@ -7,6 +7,26 @@ const SEEN_KEY = 'octo.notesSeen';
 
 export const NOTES = [
   {
+    version: '0.2.60',
+    date: '2026-12-07',
+    en: [
+      'Dictation no longer freezes Octo: the model and the shortcut live only in their own process, and turning transcription on or off happens in the background.',
+      'Hold the shortcut to dictate while it is held, or tap it twice to keep dictating hands-free until the next tap. Set any shortcut in a window that shows the keys you press as real keycaps.',
+      'The pill on the screen is a small Octo circle while idle and grows with live bars that follow your voice. Drag it and it snaps to a corner or the middle of an edge.',
+      'Settings for dictation: the models follow the engine, the microphone is a list of your devices with a live level next to it, you can pick more than one language, and every transcription in the history can be copied.',
+      'Automatic now falls back to the processor when the graphics card is missing a CUDA library, silence is skipped instead of hanging, and the Defender exclusion no longer reports an error after you choose Yes.',
+      'The orchestrator buttons in the sidebar sit in a two-by-two grid.',
+    ],
+    'pt-BR': [
+      'Ditar não trava mais o Octo: o modelo e o atalho ficam só no processo deles, e ligar ou desligar a transcrição acontece em segundo plano.',
+      'Segure o atalho para ditar enquanto segura, ou toque duas vezes para continuar ditando sem as mãos até o próximo toque. Defina qualquer atalho numa janela que mostra as teclas apertadas como keycaps de verdade.',
+      'A pílula na tela é um pequeno círculo do Octo em repouso e cresce com barras ao vivo que seguem a sua voz. Arraste e ela gruda num canto ou no meio de uma borda.',
+      'Configurações do ditado: os modelos seguem o motor, o microfone é uma lista dos seus aparelhos com o nível ao vivo ao lado, dá para escolher mais de um idioma, e cada transcrição do histórico pode ser copiada.',
+      'O Automático agora usa o processador quando falta uma biblioteca CUDA na placa de vídeo, o silêncio é pulado em vez de travar, e a exclusão do Defender não mostra mais erro depois de você escolher Sim.',
+      'Os botões do orquestrador na barra lateral ficam numa grade de dois por dois.',
+    ],
+  },
+  {
     version: '0.2.59',
     date: '2026-12-07',
     en: [
