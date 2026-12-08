@@ -464,7 +464,14 @@ pub fn on_launch(args: &[OsString]) -> Option<ExitCode> {
     }
 }
 
-pub fn update_now() -> io::Result<()> {
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateReport {
+    updated: bool,
+    version: String,
+}
+
+pub fn update_now(json: bool) -> io::Result<()> {
     let exe = std::env::current_exe()?;
     cleanup(&exe);
     let target = current_target()
@@ -472,6 +479,12 @@ pub fn update_now() -> io::Result<()> {
     let source = Source::from_env();
     let manifest = source.manifest()?;
     match apply(&source, &manifest, &exe, BUILD_COMMIT, env!("CARGO_PKG_VERSION"), target)? {
+        Outcome::UpToDate if json => {
+            crate::cli::print_json(&UpdateReport { updated: false, version: env!("CARGO_PKG_VERSION").to_string() })?
+        }
+        Outcome::Updated { .. } if json => {
+            crate::cli::print_json(&UpdateReport { updated: true, version: manifest.version.clone() })?
+        }
         Outcome::UpToDate => println!("orkai {} is up to date", VERSION.as_str()),
         Outcome::Updated { to } => println!("orkai updated to {} ({})", manifest.version, short_commit(&to)),
         Outcome::NoAsset => {

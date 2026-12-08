@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use orkai::cli::{Internal, PwaAction, tunnel_kind};
 use orkai::config::Config;
@@ -16,9 +16,11 @@ use orkai::{cli, mcp, tui, update};
 #[command(
     name = "orkai",
     version = update::VERSION.as_str(),
-    about = "Orchestrate many AI coding agents across many projects from one terminal"
+    about = "Octo CLI: run and manage many AI coding agents across many projects, with or without a window"
 )]
 struct Cli {
+    #[arg(long, global = true, help = "Print the result as one JSON document")]
+    json: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -29,8 +31,6 @@ enum Command {
     Ls {
         #[arg(short, long, help = "Only agents of this session")]
         session: Option<String>,
-        #[arg(long, help = "Print the agents as JSON")]
-        json: bool,
     },
     #[command(about = "List sessions")]
     Sessions,
@@ -115,16 +115,20 @@ fn launcher(store: Store) -> std::io::Result<Launcher> {
     Launcher::new(store, config, &exe)
 }
 
-fn run(command: Option<Command>) -> std::io::Result<()> {
+fn run(command: Option<Command>, json: bool) -> std::io::Result<()> {
     let command = match command {
         Some(Command::Internal(internal)) => return internal.run(),
         other => other,
     };
     let store = Store::open(Home::resolve()?)?;
     match command {
+        None if json => Err(cli::json_unsupported("the interactive terminal")),
+        Some(Command::Attach { .. }) if json => Err(cli::json_unsupported("attach")),
+        Some(Command::Mcp) if json => Err(cli::json_unsupported("mcp")),
         None => tui::run(launcher(store)?),
-        Some(Command::Ls { session, json: false }) => cli::list(&store, session.as_deref()),
-        Some(Command::Ls { session, json: true }) => cli::list_json(&store, session.as_deref()),
+        Some(Command::Ls { session }) if json => cli::list_json(&store, session.as_deref()),
+        Some(Command::Ls { session }) => cli::list(&store, session.as_deref()),
+        Some(Command::Sessions) if json => cli::sessions_json(&store),
         Some(Command::Sessions) => cli::sessions(&store),
         Some(Command::New { kind, session, cwd, name, worktree, task }) => {
             let kind = AgentKind::parse(&kind).ok_or_else(|| {
@@ -133,21 +137,35 @@ fn run(command: Option<Command>) -> std::io::Result<()> {
                     format!("kind must be one of {}", AgentKind::names()),
                 )
             })?;
-            cli::new_agent(&launcher(store)?, kind, session, cwd, name, task.join(" "), worktree)
+            let launcher = launcher(store)?;
+            let task = task.join(" ");
+            if json {
+                cli::new_agent_json(&launcher, kind, session, cwd, name, task, worktree)
+            } else {
+                cli::new_agent(&launcher, kind, session, cwd, name, task, worktree)
+            }
         }
         Some(Command::Attach { id }) => cli::attach(&store, id),
+        Some(Command::Send { id, no_enter, text }) if json => cli::send_json(&store, id, &text.join(" "), !no_enter),
         Some(Command::Send { id, no_enter, text }) => cli::send(&store, id, &text.join(" "), !no_enter),
+        Some(Command::Wait { id, timeout }) if json => cli::wait_json(&store, id, timeout),
         Some(Command::Wait { id, timeout }) => cli::wait(&store, id, timeout),
+        Some(Command::Kill { id }) if json => cli::kill_json(&store, id),
         Some(Command::Kill { id }) => cli::kill(&store, id),
+        Some(Command::Rm { id }) if json => cli::remove_json(&store, id),
         Some(Command::Rm { id }) => cli::remove(&store, id),
+        Some(Command::Recover { session }) if json => cli::recover_json(&launcher(store)?, session.as_deref()),
         Some(Command::Recover { session }) => cli::recover(&launcher(store)?, session.as_deref()),
+        Some(Command::Logs { id, lines }) if json => cli::logs_json(&store, id, lines),
         Some(Command::Logs { id, lines }) => cli::logs(&store, id, lines),
+        Some(Command::Home) if json => cli::home_json(&store),
         Some(Command::Home) => {
             println!("{}", store.home().root().display());
             Ok(())
         }
+        Some(Command::Trust { cwd }) if json => cli::trust_json(&store, cwd),
         Some(Command::Trust { cwd }) => cli::trust(&store, cwd),
-        Some(Command::Update) => update::update_now(),
+        Some(Command::Update) => update::update_now(json),
         Some(Command::Mcp) => mcp::run(launcher(store)?),
         Some(Command::Pwa { tunnel, stop, new_code }) => {
             let action = match (stop, new_code) {
@@ -155,22 +173,33 @@ fn run(command: Option<Command>) -> std::io::Result<()> {
                 (false, true) => PwaAction::NewCode,
                 (false, false) => PwaAction::Show,
             };
-            cli::pwa(&launcher(store)?, tunnel, action)
+            cli::pwa(&launcher(store)?, tunnel, action, json)
         }
         Some(Command::Internal(_)) => Ok(()),
     }
 }
 
+fn parse_cli() -> Cli {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let name = cli::program_name(&exe);
+    let mut matches = Cli::command().name(name).bin_name(name).get_matches();
+    Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|err| err.exit())
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    if cli.command.is_none() {
+    let cli = parse_cli();
+    if cli.command.is_none() && !cli.json {
         let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
         if let Some(code) = update::on_launch(&args) {
             return code;
         }
     }
-    match run(cli.command) {
+    match run(cli.command, cli.json) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(err) if cli.json => {
+            cli::print_json_error(&err.to_string());
+            ExitCode::FAILURE
+        }
         Err(err) => {
             eprintln!("orkai: {err}");
             ExitCode::FAILURE

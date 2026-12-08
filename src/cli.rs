@@ -1,5 +1,5 @@
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -37,6 +37,9 @@ pub const SUBMIT_DELAY: Duration = Duration::from_millis(600);
 const PWA_READY_WAIT: Duration = Duration::from_secs(360);
 const PWA_STOP_WAIT: Duration = Duration::from_secs(10);
 const RECONNECT_DELAY: Duration = Duration::from_millis(200);
+
+const PROGRAM_NAME: &str = "octo";
+const LEGACY_PROGRAM_NAME: &str = "orkai";
 
 pub enum Probe {
     Live(StatusReport),
@@ -130,10 +133,33 @@ pub fn listing(store: &Store, session: Option<&str>) -> io::Result<Vec<AgentList
         .collect())
 }
 
-pub fn list_json(store: &Store, session: Option<&str>) -> io::Result<()> {
-    let agents = listing(store, session)?;
-    println!("{}", serde_json::to_string_pretty(&agents).map_err(io::Error::other)?);
+pub fn program_name(exe: &Path) -> &'static str {
+    match exe.file_stem() {
+        Some(stem) if stem.eq_ignore_ascii_case(PROGRAM_NAME) => PROGRAM_NAME,
+        _ => LEGACY_PROGRAM_NAME,
+    }
+}
+
+pub fn print_json<T: Serialize>(value: &T) -> io::Result<()> {
+    println!("{}", serde_json::to_string_pretty(value).map_err(io::Error::other)?);
     Ok(())
+}
+
+#[derive(Serialize)]
+struct JsonError<'a> {
+    error: &'a str,
+}
+
+pub fn print_json_error(message: &str) {
+    let _ = print_json(&JsonError { error: message });
+}
+
+pub fn json_unsupported(command: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, format!("--json is not supported by {command}"))
+}
+
+pub fn list_json(store: &Store, session: Option<&str>) -> io::Result<()> {
+    print_json(&listing(store, session)?)
 }
 
 pub fn list(store: &Store, session: Option<&str>) -> io::Result<()> {
@@ -181,16 +207,37 @@ pub fn list(store: &Store, session: Option<&str>) -> io::Result<()> {
     Ok(())
 }
 
-pub fn sessions(store: &Store) -> io::Result<()> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionListing {
+    name: String,
+    agents: usize,
+}
+
+fn session_listing(store: &Store) -> io::Result<Vec<SessionListing>> {
     let records = store.list_agents()?;
-    for session in store.load_sessions_with(&records)? {
-        let count = records.iter().filter(|r| r.session == session.name).count();
-        println!("{}  {count}", pad(&session.name, 24));
+    Ok(store
+        .load_sessions_with(&records)?
+        .into_iter()
+        .map(|session| SessionListing {
+            agents: records.iter().filter(|r| r.session == session.name).count(),
+            name: session.name,
+        })
+        .collect())
+}
+
+pub fn sessions(store: &Store) -> io::Result<()> {
+    for session in session_listing(store)? {
+        println!("{}  {}", pad(&session.name, 24), session.agents);
     }
     Ok(())
 }
 
-pub fn new_agent(
+pub fn sessions_json(store: &Store) -> io::Result<()> {
+    print_json(&session_listing(store)?)
+}
+
+fn create_agent(
     launcher: &Launcher,
     kind: AgentKind,
     session: String,
@@ -198,7 +245,7 @@ pub fn new_agent(
     name: Option<String>,
     task: String,
     isolate: bool,
-) -> io::Result<()> {
+) -> io::Result<AgentRecord> {
     let cwd = match cwd {
         Some(dir) => dir.canonicalize()?,
         None => std::env::current_dir()?,
@@ -215,19 +262,62 @@ pub fn new_agent(
         .ok()
         .and_then(|id| id.parse::<AgentId>().ok())
         .filter(|id| launcher.store().load_agent(*id).is_ok());
-    let record = launcher.create_with_parent(
+    launcher.create_with_parent(
         NewAgent { session, name, kind, cwd: strip_verbatim(cwd), task },
         DEFAULT_SIZE,
         isolate,
         false,
         false,
         parent,
-    )?;
+    )
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartedAgent {
+    id: AgentId,
+    session: String,
+    name: String,
+    kind: AgentKind,
+    cwd: PathBuf,
+    branch: Option<String>,
+}
+
+pub fn new_agent(
+    launcher: &Launcher,
+    kind: AgentKind,
+    session: String,
+    cwd: Option<PathBuf>,
+    name: Option<String>,
+    task: String,
+    isolate: bool,
+) -> io::Result<()> {
+    let record = create_agent(launcher, kind, session, cwd, name, task, isolate)?;
     println!("started {} {} (#{}) in session {}", record.kind.label(), record.name, record.id, record.session);
     if let Some(worktree) = &record.worktree {
         println!("worktree {} on branch {}", record.cwd.display(), worktree.branch);
     }
     Ok(())
+}
+
+pub fn new_agent_json(
+    launcher: &Launcher,
+    kind: AgentKind,
+    session: String,
+    cwd: Option<PathBuf>,
+    name: Option<String>,
+    task: String,
+    isolate: bool,
+) -> io::Result<()> {
+    let record = create_agent(launcher, kind, session, cwd, name, task, isolate)?;
+    print_json(&StartedAgent {
+        id: record.id,
+        session: record.session,
+        name: record.name,
+        kind: record.kind,
+        cwd: record.cwd,
+        branch: record.worktree.map(|worktree| worktree.branch),
+    })
 }
 
 pub fn strip_verbatim(path: PathBuf) -> PathBuf {
@@ -257,6 +347,18 @@ pub fn kill(store: &Store, id: AgentId) -> io::Result<()> {
     stop(store, id)?;
     println!("agent {id} stopped");
     Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Stopped {
+    id: AgentId,
+    stopped: bool,
+}
+
+pub fn kill_json(store: &Store, id: AgentId) -> io::Result<()> {
+    stop(store, id)?;
+    print_json(&Stopped { id, stopped: true })
 }
 
 pub enum Waited {
@@ -322,22 +424,38 @@ pub fn wait_turn(store: &Store, id: AgentId, since: u64, timeout: Option<Duratio
     }
 }
 
-pub fn wait(store: &Store, id: AgentId, timeout: Option<u64>) -> io::Result<()> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WaitReport {
+    id: AgentId,
+    state: AgentState,
+    activity: String,
+}
+
+fn wait_report(store: &Store, id: AgentId, timeout: Option<u64>) -> io::Result<WaitReport> {
     match wait_turn(store, id, 0, timeout.map(Duration::from_secs))? {
-        Waited::Settled(status) => {
-            println!("agent {id} {}: {}", status.state.label(), status.activity);
-            Ok(())
-        }
-        Waited::Exited(exit) => {
-            println!("agent {id} {}", exit.describe());
-            Ok(())
-        }
+        Waited::Settled(status) => Ok(WaitReport { id, state: status.state, activity: status.activity }),
+        Waited::Exited(exit) => Ok(WaitReport { id, state: AgentState::Exited, activity: exit.describe() }),
         Waited::Lost => Err(io::Error::other(format!("agent {id} is interrupted, run orkai recover"))),
         Waited::TimedOut(_) => Err(io::Error::new(
             io::ErrorKind::TimedOut,
             format!("agent {id} is still working after {}s", timeout.unwrap_or_default()),
         )),
     }
+}
+
+pub fn wait(store: &Store, id: AgentId, timeout: Option<u64>) -> io::Result<()> {
+    let report = wait_report(store, id, timeout)?;
+    if report.state == AgentState::Exited {
+        println!("agent {id} {}", report.activity);
+    } else {
+        println!("agent {id} {}: {}", report.state.label(), report.activity);
+    }
+    Ok(())
+}
+
+pub fn wait_json(store: &Store, id: AgentId, timeout: Option<u64>) -> io::Result<()> {
+    print_json(&wait_report(store, id, timeout)?)
 }
 
 pub fn send(store: &Store, id: AgentId, text: &str, submit: bool) -> io::Result<()> {
@@ -354,28 +472,94 @@ pub fn send(store: &Store, id: AgentId, text: &str, submit: bool) -> io::Result<
     conn.finish(reader)
 }
 
-pub fn remove(store: &Store, id: AgentId) -> io::Result<()> {
+pub fn send_json(store: &Store, id: AgentId, text: &str, submit: bool) -> io::Result<()> {
+    send(store, id, text, submit)?;
+    print_json(&Sent { id, submitted: submit })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Sent {
+    id: AgentId,
+    submitted: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemovedWorktree {
+    path: PathBuf,
+    branch: String,
+    kept_by: Option<AgentId>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Removal {
+    id: AgentId,
+    worktree: Option<RemovedWorktree>,
+}
+
+fn remove_agent(store: &Store, id: AgentId) -> io::Result<Removal> {
     store.load_agent(id).map_err(|_| not_found(id))?;
     if let Probe::Live(_) = probe(store, id) {
         return Err(io::Error::other(format!("agent {id} is running; stop it first with `orkai kill {id}`")));
     }
     let worktree = store.load_agent(id)?.worktree;
     store.remove_agent(id)?;
-    println!("agent {id} removed");
-    if let Some(worktree) = worktree {
-        if let Some(user) = worktree::used_by(&store.list_agents()?, &worktree) {
-            println!("worktree {} kept, agent {user} still uses it", worktree.path.display());
-            return Ok(());
-        }
+    let Some(worktree) = worktree else { return Ok(Removal { id, worktree: None }) };
+    let kept_by = worktree::used_by(&store.list_agents()?, &worktree);
+    if kept_by.is_none() {
         worktree::discard(store.home(), &worktree)?;
-        println!("worktree {} and branch {} deleted", worktree.path.display(), worktree.branch);
+    }
+    Ok(Removal { id, worktree: Some(RemovedWorktree { path: worktree.path, branch: worktree.branch, kept_by }) })
+}
+
+pub fn remove(store: &Store, id: AgentId) -> io::Result<()> {
+    let removal = remove_agent(store, id)?;
+    println!("agent {id} removed");
+    match removal.worktree {
+        Some(RemovedWorktree { path, kept_by: Some(user), .. }) => {
+            println!("worktree {} kept, agent {user} still uses it", path.display())
+        }
+        Some(RemovedWorktree { path, branch, kept_by: None }) => {
+            println!("worktree {} and branch {branch} deleted", path.display())
+        }
+        None => {}
     }
     Ok(())
 }
 
-pub fn recover(launcher: &Launcher, session: Option<&str>) -> io::Result<()> {
+pub fn remove_json(store: &Store, id: AgentId) -> io::Result<()> {
+    print_json(&remove_agent(store, id)?)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveredAgent {
+    id: AgentId,
+    name: String,
+    kind: AgentKind,
+    cwd: PathBuf,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveryFailure {
+    id: AgentId,
+    name: String,
+    error: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Recovery {
+    recovered: Vec<RecoveredAgent>,
+    failed: Vec<RecoveryFailure>,
+}
+
+fn recover_agents(launcher: &Launcher, session: Option<&str>) -> io::Result<Recovery> {
     let store = launcher.store();
-    let mut recovered = 0;
+    let mut recovery = Recovery { recovered: Vec::new(), failed: Vec::new() };
     for mut record in store.list_agents()? {
         if session.is_some_and(|s| record.session != s) {
             continue;
@@ -384,26 +568,46 @@ pub fn recover(launcher: &Launcher, session: Option<&str>) -> io::Result<()> {
             continue;
         }
         match launcher.start(&mut record, LaunchMode::Resume, DEFAULT_SIZE) {
-            Ok(()) => {
-                recovered += 1;
-                println!(
-                    "recovered #{} {} ({}) in {}",
-                    record.id,
-                    record.name,
-                    record.kind.label(),
-                    record.cwd.display()
-                );
+            Ok(()) => recovery.recovered.push(RecoveredAgent {
+                id: record.id,
+                name: record.name,
+                kind: record.kind,
+                cwd: record.cwd,
+            }),
+            Err(err) => {
+                recovery.failed.push(RecoveryFailure { id: record.id, name: record.name, error: err.to_string() })
             }
-            Err(err) => eprintln!("could not recover #{} {}: {err}", record.id, record.name),
         }
     }
-    if recovered == 0 {
+    Ok(recovery)
+}
+
+pub fn recover(launcher: &Launcher, session: Option<&str>) -> io::Result<()> {
+    let recovery = recover_agents(launcher, session)?;
+    for agent in &recovery.recovered {
+        println!("recovered #{} {} ({}) in {}", agent.id, agent.name, agent.kind.label(), agent.cwd.display());
+    }
+    for failure in &recovery.failed {
+        eprintln!("could not recover #{} {}: {}", failure.id, failure.name, failure.error);
+    }
+    if recovery.recovered.is_empty() {
         println!("nothing to recover");
     }
     Ok(())
 }
 
-pub fn trust(store: &Store, cwd: Option<PathBuf>) -> io::Result<()> {
+pub fn recover_json(launcher: &Launcher, session: Option<&str>) -> io::Result<()> {
+    print_json(&recover_agents(launcher, session)?)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Trusted {
+    path: PathBuf,
+    test_command: String,
+}
+
+fn trust_repository(store: &Store, cwd: Option<PathBuf>) -> io::Result<Trusted> {
     let dir = match cwd {
         Some(dir) => dir,
         None => std::env::current_dir()?,
@@ -416,13 +620,50 @@ pub fn trust(store: &Store, cwd: Option<PathBuf>) -> io::Result<()> {
         io::Error::new(io::ErrorKind::InvalidInput, format!("{} has no test command", loaded.path.display()))
     })?;
     project::trust(store.home(), &loaded)?;
-    println!("trusted {}: agents in worktrees of this repository run {command} after each turn", loaded.path.display());
+    Ok(Trusted { path: loaded.path, test_command: command })
+}
+
+pub fn trust(store: &Store, cwd: Option<PathBuf>) -> io::Result<()> {
+    let trusted = trust_repository(store, cwd)?;
+    println!(
+        "trusted {}: agents in worktrees of this repository run {} after each turn",
+        trusted.path.display(),
+        trusted.test_command
+    );
     Ok(())
+}
+
+pub fn trust_json(store: &Store, cwd: Option<PathBuf>) -> io::Result<()> {
+    print_json(&trust_repository(store, cwd)?)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HomeInfo<'a> {
+    path: &'a Path,
+}
+
+pub fn home_json(store: &Store) -> io::Result<()> {
+    print_json(&HomeInfo { path: store.home().root() })
 }
 
 pub fn transcript(store: &Store, id: AgentId) -> io::Result<Option<Vec<String>>> {
     store.load_agent(id).map_err(|_| not_found(id))?;
     Ok(oplog::replay(&store.home().output_log(id))?.map(|mut parser| termfmt::transcript(parser.screen_mut())))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Transcript {
+    id: AgentId,
+    lines: Vec<String>,
+}
+
+pub fn logs_json(store: &Store, id: AgentId, lines: Option<usize>) -> io::Result<()> {
+    let mut transcript = transcript(store, id)?.unwrap_or_default();
+    let start = lines.map_or(0, |n| transcript.len().saturating_sub(n));
+    transcript.drain(..start);
+    print_json(&Transcript { id, lines: transcript })
 }
 
 pub fn logs(store: &Store, id: AgentId, lines: Option<usize>) -> io::Result<()> {
@@ -580,20 +821,40 @@ fn stop_pwa(home: &Home) -> io::Result<()> {
     Ok(())
 }
 
-pub fn pwa(launcher: &Launcher, tunnel: Option<TunnelKind>, action: PwaAction) -> io::Result<()> {
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PwaState {
+    Off,
+    Ready,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PwaStatus {
+    state: PwaState,
+    tunnel: Option<TunnelKind>,
+    link: Option<String>,
+}
+
+pub fn pwa(launcher: &Launcher, tunnel: Option<TunnelKind>, action: PwaAction, json: bool) -> io::Result<()> {
     let store = launcher.store();
     let home = store.home();
     match action {
         PwaAction::Stop => {
             set_pwa_enabled(store, false)?;
             stop_pwa(home)?;
+            if json {
+                return print_json(&PwaStatus { state: PwaState::Off, tunnel: None, link: None });
+            }
             println!("orkai pwa is off");
             return Ok(());
         }
         PwaAction::NewCode => {
             stop_pwa(home)?;
             pwa::bridge::forget_phones(home)?;
-            println!("the paired phones were forgotten; scan the new code");
+            if !json {
+                println!("the paired phones were forgotten; scan the new code");
+            }
         }
         PwaAction::Show => {}
     }
@@ -604,7 +865,7 @@ pub fn pwa(launcher: &Launcher, tunnel: Option<TunnelKind>, action: PwaAction) -
     let mut shown = None;
     let ready = pwa::bridge::wait_until(home, PWA_READY_WAIT, |info| {
         let Some(info) = info else { return false };
-        if shown != Some(info.phase) {
+        if !json && shown != Some(info.phase) {
             shown = Some(info.phase);
             match info.phase {
                 Phase::Installing => {
@@ -622,6 +883,9 @@ pub fn pwa(launcher: &Launcher, tunnel: Option<TunnelKind>, action: PwaAction) -
         return Err(io::Error::other(format!("orkai pwa: {error}")));
     };
     let link = pwa::bridge::pairing_link(url, &pwa::bridge::load_secret(home)?);
+    if json {
+        return print_json(&PwaStatus { state: PwaState::Ready, tunnel: Some(tunnel), link: Some(link) });
+    }
     println!();
     for line in pwa::qr::Qr::encode(&link).map(|qr| qr.ansi_lines()).unwrap_or_default() {
         println!("  {line}");
@@ -680,6 +944,27 @@ mod tests {
         ));
         assert!(internal(&["orkai", "__pwa", "--tunnel", "ngrok", "--port", "7470"]).is_none());
         assert!(internal(&["orkai", "__holder", "not-a-number"]).is_none());
+    }
+
+    #[test]
+    fn the_program_is_called_octo_only_when_the_executable_is() {
+        assert_eq!(program_name(Path::new("/usr/local/bin/octo")), "octo");
+        assert_eq!(program_name(Path::new("Octo.EXE")), "octo");
+        assert_eq!(program_name(Path::new("/usr/local/bin/orkai")), "orkai");
+        assert_eq!(program_name(Path::new("octo-server")), "orkai");
+        assert_eq!(program_name(Path::new("")), "orkai");
+    }
+
+    #[test]
+    fn json_output_uses_camel_case_and_the_error_has_one_field() {
+        let removal = Removal {
+            id: 3,
+            worktree: Some(RemovedWorktree { path: PathBuf::from("w"), branch: "b".into(), kept_by: Some(4) }),
+        };
+        let value = serde_json::to_value(&removal).unwrap();
+        assert_eq!(value["worktree"]["keptBy"], 4);
+        let error = serde_json::to_value(JsonError { error: "boom" }).unwrap();
+        assert_eq!(error, serde_json::json!({ "error": "boom" }));
     }
 
     #[test]
