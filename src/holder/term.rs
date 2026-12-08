@@ -77,6 +77,7 @@ pub struct TermState {
     codex_status: Option<HookSignal>,
     dirty: bool,
     started_at: u64,
+    ready_from: u64,
     last_output_at: u64,
     tracker: LineTracker,
     task: String,
@@ -107,6 +108,7 @@ impl TermState {
             codex_status: None,
             dirty: false,
             started_at,
+            ready_from: started_at,
             last_output_at: 0,
             tracker,
             task,
@@ -261,7 +263,11 @@ impl TermState {
 
     pub fn take_ready_input(&mut self, now: u64) -> Option<Vec<u8>> {
         self.pending_input.as_ref()?;
-        if self.signals.waiting || self.signals.busy || !self.input_ready(now) {
+        if self.signals.waiting {
+            self.ready_from = now;
+            return None;
+        }
+        if self.signals.busy || !self.input_ready(now) {
             return None;
         }
         let quiet = self.last_output_at > 0 && now.saturating_sub(self.last_output_at) >= INPUT_QUIET_MS;
@@ -287,7 +293,7 @@ impl TermState {
         }
         let screen = self.parser.screen();
         let drawn = screen.bracketed_paste() && !screen.contents().trim().is_empty();
-        drawn || now.saturating_sub(self.started_at) >= INPUT_READY_TIMEOUT_MS
+        drawn || now.saturating_sub(self.ready_from) >= INPUT_READY_TIMEOUT_MS
     }
 
     pub fn take_submit(&mut self, now: u64) -> bool {
@@ -1007,6 +1013,34 @@ mod tests {
             ..Script::default()
         };
         assert_eq!(columns(&play(&mut with_task(AgentKind::Claude), script)), [WORKING, NEEDS, WORKING, DONE]);
+    }
+
+    #[test]
+    fn the_task_waits_for_the_agent_to_draw_its_prompt_after_a_question_is_answered() {
+        let mut t = with_task(AgentKind::Claude);
+        let mut typed_at = None;
+        let mut steps =
+            vec![(1_000, Out(TRUST)), (60_000, Key(b"\r")), (60_100, Out(b"\x1b[2J\x1b[H")), (65_000, Out(PROMPT))];
+        for now in (TICK_MS..=FINAL_TICK).step_by(TICK_MS as usize) {
+            let due = steps.iter().take_while(|step| step.0 <= now).count();
+            for (at, step) in steps.drain(..due) {
+                match step {
+                    Out(bytes) => {
+                        t.process(bytes, at);
+                    }
+                    Key(bytes) => t.note_input(bytes, at),
+                    Hook(_) => {}
+                }
+            }
+            t.evaluate(now);
+            if let Some(typed) = t.take_ready_input(now) {
+                typed_at.get_or_insert(now);
+                t.process(&typed, now);
+            }
+            t.take_submit(now);
+        }
+        let typed_at = typed_at.expect("the task is typed once the agent is ready");
+        assert!((65_000..70_000).contains(&typed_at), "typed at {typed_at}");
     }
 
     #[test]
