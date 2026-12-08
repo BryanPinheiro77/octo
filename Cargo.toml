@@ -34,6 +34,7 @@ portable-pty = "0.9"
 qrcode = { version = "0.14", default-features = false }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
 ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
@@ -41,6 +42,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 unicode-width = "0.2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 vt100 = "0.16"
+webpki-roots = "1"
 which = "8"
 
 [target.'cfg(unix)'.dependencies]

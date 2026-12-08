@@ -2849,6 +2849,7 @@ dependencies = [
  "qrcode",
  "ratatui",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2856,6 +2857,7 @@ dependencies = [
  "unicode-width",
  "ureq",
  "vt100",
+ "webpki-roots",
  "which",
 ]
 
@@ -2868,7 +2870,6 @@ dependencies = [
  "gethostname",
  "objc2",
  "orkai",
- "rustls",
  "serde",
  "serde_json",
  "tauri",
@@ -2877,7 +2878,6 @@ dependencies = [
  "tauri-plugin-notification",
  "tungstenite",
  "ureq",
- "webpki-roots",
 ]
 
 [[package]]

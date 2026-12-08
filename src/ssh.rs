@@ -5,10 +5,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use orkai::launch::without_console;
-use orkai::pwa::serve;
-use orkai::update::{Asset, BASE_URL_ENV, Manifest, Source};
-use orkai::util::random_bytes;
+use crate::launch::without_console;
+use crate::pwa::serve;
+use crate::update::{Asset, BASE_URL_ENV, Manifest, Source};
+use crate::util::random_bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::remote::{Address, Phase, RETRY, RETRY_MAX, Remote};

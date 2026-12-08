@@ -192,6 +192,9 @@ fn parse_cli() -> Cli {
 }
 
 fn main() -> ExitCode {
+    if let Some(answered) = orkai::ssh::askpass() {
+        return answered;
+    }
     let cli = parse_cli();
     if cli.command.is_none() && !cli.json {
         let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();

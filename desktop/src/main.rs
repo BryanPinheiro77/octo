@@ -14,11 +14,9 @@ mod paste;
 mod recover;
 #[cfg(target_os = "macos")]
 mod relocate;
-mod remote;
 mod settings;
 #[cfg(any(windows, target_os = "macos"))]
 mod shell_icon;
-mod ssh;
 mod system_usage;
 mod term;
 #[cfg(windows)]
@@ -42,7 +40,7 @@ struct Args {
 }
 
 fn main() -> ExitCode {
-    if let Some(answered) = ssh::askpass() {
+    if let Some(answered) = orkai::ssh::askpass() {
         return answered;
     }
     let internal = match Args::try_parse() {

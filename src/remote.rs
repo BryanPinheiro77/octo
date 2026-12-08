@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use orkai::pwa::crypto::{self, Channel, Ephemeral, Secret, Side};
-use orkai::pwa::protocol::{Greeting, PhoneMsg, VERSION};
-use orkai::pwa::server::{OUTDATED, Outbox, REPLACED, UNPAIRED, is_tick};
-use orkai::util::lock;
+use crate::pwa::crypto::{self, Channel, Ephemeral, Secret, Side};
+use crate::pwa::protocol::{Greeting, PhoneMsg, VERSION};
+use crate::pwa::server::{OUTDATED, Outbox, REPLACED, UNPAIRED, is_tick};
+use crate::util::lock;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde::{Deserialize, Serialize};
@@ -623,13 +623,13 @@ fn greeting(ws: &mut WebSocket<Wire>) -> Result<Greeting, Phase> {
 pub(crate) mod tests {
     use std::path::PathBuf;
 
-    use orkai::config::Config;
-    use orkai::launch::Launcher;
-    use orkai::paths::Home;
-    use orkai::pwa::bridge;
-    use orkai::pwa::hub::Hub;
-    use orkai::pwa::server::Server;
-    use orkai::store::Store;
+    use crate::config::Config;
+    use crate::launch::Launcher;
+    use crate::paths::Home;
+    use crate::pwa::bridge;
+    use crate::pwa::hub::Hub;
+    use crate::pwa::server::Server;
+    use crate::store::Store;
     use serde_json::Value;
 
     use super::*;
@@ -661,7 +661,7 @@ pub(crate) mod tests {
 
     pub(crate) fn other_octo(name: &str, host: &str) -> Octo {
         let dir =
-            std::env::temp_dir().join(format!("octo-remote-{name}-{}-{}", std::process::id(), orkai::util::now_ms()));
+            std::env::temp_dir().join(format!("octo-remote-{name}-{}-{}", std::process::id(), crate::util::now_ms()));
         let store = Store::open(Home::at(dir.join("home"))).unwrap();
         let launcher = Launcher::new(store, Config::default(), &std::env::current_exe().unwrap()).unwrap();
         let hub = Hub::new(launcher, host.into());

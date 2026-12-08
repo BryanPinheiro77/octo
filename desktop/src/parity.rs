@@ -7,13 +7,13 @@ enum Parity {
     Pending(&'static str),
 }
 
-const CORE_CARD: &str = "LUC-64";
-const PENDING_CARDS: [&str; 2] = [CORE_CARD, "LUC-65"];
-const BINARY_COMMANDS: [&str; 4] = ["attach", "send", "update", "pwa"];
+const DEVICE_CARD: &str = "LUC-65";
+const PENDING_CARDS: [&str; 1] = [DEVICE_CARD];
+const BINARY_COMMANDS: [&str; 2] = ["update", "pwa"];
 
 const PARITY: &[(&str, Parity)] = &[
-    ("attach", Parity::Command(&["attach"])),
-    ("send", Parity::Command(&["send"])),
+    ("attach", Parity::Pending(DEVICE_CARD)),
+    ("send", Parity::Pending(DEVICE_CARD)),
     ("open_link", Parity::Ui("opens a link in the system browser")),
     ("commit_info", Parity::Command(&["commit"])),
     ("home_dir", Parity::Ui("default folder of the native folder picker")),
@@ -44,13 +44,13 @@ const PARITY: &[(&str, Parity)] = &[
     ("pairing", Parity::Command(&["pwa"])),
     ("set_phone", Parity::Command(&["pwa"])),
     ("renew_phone", Parity::Command(&["pwa"])),
-    ("devices", Parity::Pending(CORE_CARD)),
-    ("add_device", Parity::Pending(CORE_CARD)),
-    ("add_server", Parity::Pending(CORE_CARD)),
-    ("unlock_device", Parity::Pending(CORE_CARD)),
-    ("rename_device", Parity::Pending(CORE_CARD)),
-    ("forget_device", Parity::Pending(CORE_CARD)),
-    ("retry_device", Parity::Pending(CORE_CARD)),
+    ("devices", Parity::Command(&["device", "list"])),
+    ("add_device", Parity::Command(&["device", "add"])),
+    ("add_server", Parity::Command(&["device", "add-server"])),
+    ("unlock_device", Parity::Command(&["device", "unlock"])),
+    ("rename_device", Parity::Command(&["device", "rename"])),
+    ("forget_device", Parity::Command(&["device", "forget"])),
+    ("retry_device", Parity::Command(&["device", "retry"])),
     ("paste_image", Parity::Ui("pastes a clipboard image into the window")),
     ("update_ready", Parity::Ui("tells the window an update is ready")),
     ("restart_app", Parity::Ui("restarts the app window")),

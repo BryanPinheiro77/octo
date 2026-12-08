@@ -4,6 +4,7 @@ use std::sync::Arc;
 use clap::Subcommand;
 
 use super::agent_kind;
+use super::device::DeviceCommand;
 use crate::agent_updates;
 use crate::cli::print_json;
 use crate::defender;
@@ -78,6 +79,7 @@ pub enum Local {
     DefenderExclude,
     DefenderSkip,
     CommitInfo { agent: AgentId, hash: String },
+    Device(DeviceCommand),
 }
 
 impl SettingsCommand {
@@ -112,11 +114,11 @@ impl DefenderCommand {
     }
 }
 
-fn refused(message: String) -> io::Error {
+pub(super) fn refused(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-fn done(text: &str, json: bool) -> io::Result<()> {
+pub(super) fn done(text: &str, json: bool) -> io::Result<()> {
     if json {
         return print_json(&serde_json::json!({ "done": true }));
     }
@@ -229,6 +231,7 @@ impl Local {
                 defender::mark_offered(hub).map_err(io::Error::other)?;
                 done("the Windows Defender exclusion will not be offered again", json)
             }
+            Local::Device(command) => command.run(hub, json),
             Local::CommitInfo { agent, hash } => {
                 hub.snapshot();
                 let record = hub

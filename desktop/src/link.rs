@@ -15,7 +15,7 @@ use orkai::worktree;
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent, State, WindowEvent};
 
-use crate::devices::{self, Devices};
+use crate::devices;
 use crate::dictate::Pill;
 use crate::island::Island;
 use crate::term::{self, Console};
@@ -24,6 +24,7 @@ use crate::updates::{self, Updates};
 use crate::{
     agent_updates, alerts, defender, dictate, island, pair, paste, recover, settings, system_usage, transcribe,
 };
+use orkai::devices::Devices;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri_plugin_dialog::DialogExt;
 
@@ -310,6 +311,30 @@ mod tests {
         Fixture { link: Link::new(Hub::new(launcher, "testhost".into())), dir }
     }
 
+    struct Octo {
+        dir: PathBuf,
+        _hub: Arc<Hub>,
+        link: String,
+    }
+
+    impl Drop for Octo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn other_octo(host: &str) -> Octo {
+        let dir = std::env::temp_dir().join(format!("octo-window-{}-{}", std::process::id(), orkai::util::now_ms()));
+        let store = Store::open(Home::at(dir.join("home"))).unwrap();
+        let launcher = Launcher::new(store, Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::new(launcher, host.into());
+        let secret = orkai::pwa::crypto::secret().unwrap();
+        let server = orkai::pwa::server::Server::bind(0, Arc::clone(&hub), secret).unwrap();
+        let link = orkai::pwa::bridge::pairing_link(&format!("http://127.0.0.1:{}", server.port()), &secret);
+        thread::spawn(move || server.serve());
+        Octo { dir, _hub: hub, link }
+    }
+
     fn window() -> (Channel, Receiver<Value>) {
         let (tx, rx) = mpsc::channel();
         let channel = Channel::new(move |body| {
@@ -390,8 +415,8 @@ mod tests {
     #[test]
     fn a_window_that_moves_to_another_device_leaves_this_hub_and_talks_to_that_one() {
         let fx = fixture("remote");
-        let octo = crate::remote::tests::other_octo("window", "otherhost");
-        let device = fx.link.devices().add(&octo.link()).unwrap();
+        let octo = other_octo("otherhost");
+        let device = fx.link.devices().add(&octo.link).unwrap();
         let (local, local_rx) = window();
         fx.link.attach(local, None).unwrap();
         assert_eq!(until(&local_rx, of_type("welcome"))["host"], "testhost");

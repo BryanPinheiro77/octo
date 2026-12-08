@@ -11,12 +11,14 @@ use crate::pwa::hub::Hub;
 use crate::pwa::protocol::{BridgeMsg, Overview, PhoneMsg, StartRequest};
 use crate::search::Want;
 
+mod device;
 mod local;
 mod manage;
 mod orchestrate;
 #[cfg(test)]
 mod parity;
 
+use device::DeviceCommand;
 use local::{AgentsCommand, DefenderCommand, Local, SettingsCommand};
 use manage::{FocusCommand, Listing, MuteCommand, Patch, ProfileCommand, RoutineCommand, ViewCommand};
 use orchestrate::OrchestratorCommand;
@@ -469,6 +471,11 @@ pub enum Remote {
         #[command(subcommand)]
         command: DefenderCommand,
     },
+    #[command(about = "List, add, rename, forget and test the other Octos and the servers Octo reaches")]
+    Device {
+        #[command(subcommand)]
+        command: DeviceCommand,
+    },
     #[command(about = "List the files a commit of an agent changed")]
     Commit { id: AgentId, hash: String },
     #[command(about = "Show token consumption per agent, project and kind")]
@@ -541,6 +548,7 @@ impl Remote {
             Remote::Settings { command } => return Ok(Request::Local(command.local())),
             Remote::Agents { command } => return Ok(Request::Local(command.local())),
             Remote::Defender { command } => return Ok(Request::Local(command.local())),
+            Remote::Device { command } => return Ok(Request::Local(Local::Device(command))),
             Remote::Commit { id, hash } => return Ok(Request::Local(Local::CommitInfo { agent: id, hash })),
             Remote::Consumption => PhoneMsg::Consumption,
         };
@@ -681,6 +689,22 @@ mod tests {
         assert_eq!(local(&["defender", "exclude"]), Local::DefenderExclude);
         assert_eq!(local(&["defender", "skip"]), Local::DefenderSkip);
         assert_eq!(local(&["commit", "3", "abc1234"]), Local::CommitInfo { agent: 3, hash: "abc1234".into() });
+        assert_eq!(local(&["device", "list"]), Local::Device(DeviceCommand::List { wait: 8 }));
+        assert_eq!(
+            local(&["device", "add-server", "build.example", "--user", "deploy", "--password-stdin"]),
+            Local::Device(DeviceCommand::AddServer {
+                host: "build.example".into(),
+                user: "deploy".into(),
+                port: 22,
+                password_stdin: true,
+                wait: 90,
+            })
+        );
+        assert_eq!(
+            local(&["device", "rename", "abc", "Studio"]),
+            Local::Device(DeviceCommand::Rename { id: "abc".into(), name: "Studio".into() })
+        );
+        assert_eq!(local(&["device", "forget", "abc"]), Local::Device(DeviceCommand::Forget { id: "abc".into() }));
         assert!(parsed(&["agents", "install", "emacs"]).is_err(), "only a known kind can be installed");
         assert!(parsed(&["settings", "set", "notify"]).is_err(), "a value is needed");
     }
