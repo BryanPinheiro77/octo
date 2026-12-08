@@ -6,6 +6,7 @@ import { ask, closeMenu, openMenu } from './dialogs.js';
 import { chooseView } from './filterbar.js';
 import { handoffItems } from './handoffmenu.js';
 import { prItems } from './prmenu.js';
+import { renderFind } from './searchview.js';
 import { agentMuteItems } from './mutemenu.js';
 import { DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN, OCTO_RAIL_DEFAULT, OCTO_RAIL_MAX, OCTO_RAIL_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, SPINNER, USAGE_WARN, WEEKLY_USAGE, agentTip, alive, detailsWidth, duration, flyoutPlace, glyph, kindColor, kindMark, label, octoRailWidth, plural, resetMoment, sessionMark, shortModel, sidebarWidth, subagentLine, usageColor, usageOrder } from './format.js';
 import { language, t } from './i18n.js';
@@ -453,6 +454,7 @@ export function renderSidebar(onSelect, onOpen) {
   renderTrash();
   renderUsage();
   paintFlyout();
+  renderFind();
 }
 
 export function spinSidebar() {

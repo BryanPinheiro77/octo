@@ -50,7 +50,17 @@
               <nav id="octo-nav" class="orchestrator-nav" aria-label="Orchestrator" data-i18n-label="Orchestrator"></nav>
             </section>
             <section class="sessions">
-              <span class="caps" data-i18n="Sessions">Sessions</span>
+              <div class="sessions-head">
+                <span class="caps" data-i18n="Sessions">Sessions</span>
+                <button id="sessions-search" class="icon-button" type="button" aria-expanded="false" aria-controls="sessions-find" title="Search agents" aria-label="Search agents" data-i18n-title="Search agents" data-i18n-label="Search agents"></button>
+              </div>
+              <div id="sessions-find" class="sessions-find" hidden>
+                <label class="octo-search">
+                  <span id="sessions-find-icon" class="filter-icon"></span>
+                  <input id="sessions-find-input" class="octo-search-input" type="text" spellcheck="false" autocomplete="off" placeholder="Search agents and what they said" aria-label="Search agents and what they said" data-i18n-placeholder="Search agents and what they said" data-i18n-label="Search agents and what they said" />
+                </label>
+                <div id="sessions-find-hits" class="find-hits" role="listbox" aria-label="Search results" data-i18n-label="Search results"></div>
+              </div>
               <div id="sessions" class="session-list"></div>
             </section>
             <nav id="session-rail" class="session-rail" aria-label="Sessions" data-i18n-label="Sessions"></nav>

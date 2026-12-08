@@ -320,6 +320,22 @@ button.statusbar-item:hover { color: var(--color-text); }
 .host { overflow: hidden; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 14px; color: var(--color-text-faint); text-overflow: ellipsis; white-space: nowrap; }
 .sessions { display: flex; flex-direction: column; gap: 8px; }
 .sessions > .caps { padding: 0 8px; }
+.sessions-head { display: flex; align-items: center; justify-content: space-between; height: 14px; padding: 0 0 0 8px; }
+.sessions-head .icon-button { margin-right: -4px; }
+.sessions-head .icon-button[aria-expanded="true"] { background: var(--color-surface-raised); color: var(--color-text); }
+.sessions-head svg { width: 13px; height: 13px; }
+.sessions-find { display: flex; flex-direction: column; gap: 6px; }
+.sessions-find[hidden] { display: none; }
+.sessions-find .octo-search { width: 100%; }
+.find-hits { display: flex; flex-direction: column; gap: 2px; max-height: min(360px, 50vh); overflow-y: auto; }
+.find-hit { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 6px 8px; border-radius: 8px; color: var(--color-text-muted); text-align: left; }
+.find-hit:hover, .find-hit:focus-visible, .find-hit[aria-selected="true"] { background: var(--color-surface); color: var(--color-text); }
+.find-hit-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.find-hit-agent { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.find-hit-session { max-width: 40%; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 11px; color: var(--color-text-faint); }
+.find-hit-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); font-family: var(--font-mono); font-size: 12px; }
+.find-hit mark { background: transparent; color: var(--color-accent); font-weight: 700; }
+.find-note { padding: 6px 8px; font-size: var(--text-xs); color: var(--color-text-faint); }
 .session-list { display: flex; flex-direction: column; gap: 2px; container-type: inline-size; }
 .session { display: flex; flex-direction: column; border-radius: 8px; }
 .session.expanded { background: var(--color-surface); padding-bottom: 8px; gap: 4px; }
@@ -1244,7 +1260,7 @@ button.pr-flag:hover { background: var(--color-border-strong); color: var(--colo
 .segmented button[aria-pressed="true"] { cursor: default; }
 .setting .segmented button { padding: 0 14px; }
 
-.button, .toggle, .chip, .filter, .segmented button, .tab, .session-row, .rail-chip, .chevron, .summary-text, .footer-icon, .menu-item, .palette-item, .row, .card, .tile, .tile-new, .icon-button, .link-button, .settings-nav-item, .field, .win-button, .usage-toggle, .new-session, .commit-subject, .composer, .term-frame, .kbd-chip {
+.button, .toggle, .chip, .filter, .segmented button, .tab, .session-row, .rail-chip, .find-hit, .chevron, .summary-text, .footer-icon, .menu-item, .palette-item, .row, .card, .tile, .tile-new, .icon-button, .link-button, .settings-nav-item, .field, .win-button, .usage-toggle, .new-session, .commit-subject, .composer, .term-frame, .kbd-chip {
   transition: background-color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), box-shadow var(--motion-base) var(--ease-out), opacity var(--motion-fast) var(--ease-out), filter var(--motion-fast) var(--ease-out), transform var(--motion-base) var(--ease-spring);
 }
 .button:active:not(:disabled), .toggle:active, .chip:active, .filter:active, .footer-icon:active, .icon-button:active, .usage-toggle:active, .win-button:active, .tile-new:active, .segmented button:active:not([aria-pressed="true"]) { transform: scale(0.96); transition-duration: 60ms; }

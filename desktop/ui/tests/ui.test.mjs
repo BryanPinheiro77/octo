@@ -5260,6 +5260,40 @@ test('typing waits 300 ms, one click opens the agent at the line, a text filter 
   assert.match(rust('src/search.rs'), /pub const MAX_HITS: usize = 50;/);
 });
 
+test('the sidebar search matches titles at once and conversations of every session, from one engine', async () => {
+  const { MAX_SHOWN_HITS, TITLE, findResults, titleMatches, visibleHits } = await import('../js/search.js');
+  const list = [agent({ id: 1, session: 'default', name: 'Stripe-Webhook' }), agent({ id: 2, session: 'weekend', name: 'cobrança', kind: 'codex' }), agent({ id: 3, session: 'weekend', name: 'docs' })];
+  assert.deepEqual(titleMatches(list, 'stripe web').map((a) => a.id), [1], 'every word has to be in the title');
+  assert.deepEqual(titleMatches(list, 'COBRANCA').map((a) => a.id), [2], 'case and accents are ignored');
+  assert.deepEqual(titleMatches(list, '  '), []);
+  assert.deepEqual(titleMatches(list, 'zzz'), []);
+  const entry = { hits: [{ agent: 2, source: 'scrollback', snippet: 'webhook failed', line: 7 }, { agent: 1, source: 'log', snippet: 'a webhook' }, { agent: 99, source: 'log', snippet: 'gone' }] };
+  const found = findResults(list, 'webhook', entry);
+  assert.deepEqual(found.map((hit) => [hit.agent, hit.source, hit.session]), [[1, TITLE, 'default'], [2, 'scrollback', 'weekend'], [1, 'log', 'default']], 'titles first, then the conversations, from any session');
+  assert.deepEqual(visibleHits(entry, list).map((hit) => hit.session), ['weekend', 'default']);
+  assert.deepEqual(findResults(list, 'docs', null).map((hit) => hit.agent), [3], 'a title shows before the core has answered');
+  const many = { hits: Array.from({ length: 80 }, () => ({ agent: 1, source: 'log', snippet: 's' })) };
+  assert.equal(findResults(list, 'xyz', many).length, MAX_SHOWN_HITS, 'the list is bounded');
+  const view = readFileSync(join(REPO, 'desktop/ui/js/searchview.js'), 'utf8');
+  assert.match(view, /function typeFind\(\) \{[\s\S]*findTimer = setTimeout\(runFind, SEARCH_DELAY_MS\);\n\s*renderFind\(\);/, 'the core is asked after the wait, the titles at once');
+  assert.match(view, /if \(query\) ask\(query, HITS\);/, 'one Search request through the shared book, so a newer answer drops the older');
+  assert.match(view, /findResults\(agents\(\), finding, entry\)/, 'every session, not only the open one');
+  assert.match(view, /event\.key === 'Escape'[\s\S]*event\.stopPropagation\(\);\n\s*closeFind\(\);/);
+  assert.match(view, /event\.key === 'ArrowDown' \|\| event\.key === 'ArrowUp'/);
+  assert.match(view, /event\.key === 'Enter' && shown\.length[\s\S]*openHit\(hitTarget\(shown\[cursor\]\)\);/, 'enter opens the highlighted hit, the first by default');
+  assert.match(view, /onclick: \(\) => openHit\(hitTarget\(hit\)\)/);
+  assert.match(view, /if \(entry\.want === HITS\) \{\n\s*renderSearchHits\(\);\n\s*renderFind\(\);/);
+  assert.doesNotMatch(view, /innerHTML|html:/);
+  const sidebar = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
+  assert.match(sidebar, /paintFlyout\(\);\n\s*renderFind\(\);\n\}/, 'a renamed or new agent shows up in an open search');
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  assert.match(html, /<div class="sessions-head">\s*<span class="caps" data-i18n="Sessions">Sessions<\/span>\s*<button id="sessions-search" class="icon-button"[^>]*aria-expanded="false"/);
+  assert.match(html, /<div id="sessions-find" class="sessions-find" hidden>/);
+  const { PT } = await import('../js/i18n.js');
+  for (const key of ['Search agents', 'Search agents and what they said', 'Search results', 'Searching…', 'No agents or conversations match']) assert.ok(Object.hasOwn(PT, key), key);
+  assert.equal(readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8').includes('.find-hit'), true);
+});
+
 test('the trash keeps what the core says for as long as the core says and shows what each item keeps', async () => {
   const { KEEP_DAYS, emptyMessage, expiresIn, isSession, itemLines, purgeMessage, restoreMessage, trashCount, trashMessage, trashSignature, trashedNotice } = await import('../js/trash.js');
   const trash = rust('src/trash.rs');

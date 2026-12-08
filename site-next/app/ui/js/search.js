@@ -7,6 +7,7 @@ export const MAX_CACHED_SEARCHES = 24;
 export const MAX_SHOWN_HITS = 30;
 export const HITS = 'hits';
 export const AGENTS = 'agents';
+export const TITLE = 'title';
 
 const PLAIN_LETTERS = new Map(
   [['àáâãäåāăą', 'a'], ['çćĉċč', 'c'], ['ďđ', 'd'], ['èéêëēĕėęě', 'e'], ['ĝğġģ', 'g'], ['ĥħ', 'h'], ['ìíîïĩīĭįı', 'i'], ['ĵ', 'j'], ['ķ', 'k'], ['ĺļľł', 'l'], ['ñńņň', 'n'], ['òóôõöøōŏő', 'o'], ['ŕŗř', 'r'], ['śŝşš', 's'], ['ţťŧ', 't'], ['ùúûüũūŭůűų', 'u'], ['ŵ', 'w'], ['ýÿŷ', 'y'], ['źżž', 'z']].flatMap(([letters, plain]) => [...letters].map((letter) => [letter, plain])),
@@ -79,7 +80,21 @@ export function answerSearch(book, message, now) {
 export function visibleHits(entry, agents) {
   if (!entry) return [];
   const known = new Map(agents.map((agent) => [agent.id, agent]));
-  return entry.hits.filter((hit) => known.has(hit.agent)).slice(0, MAX_SHOWN_HITS).map((hit) => ({ ...hit, agentName: known.get(hit.agent).name, kind: known.get(hit.agent).kind }));
+  return entry.hits.filter((hit) => known.has(hit.agent)).slice(0, MAX_SHOWN_HITS).map((hit) => ({ ...hit, agentName: known.get(hit.agent).name, kind: known.get(hit.agent).kind, session: known.get(hit.agent).session }));
+}
+
+export function titleMatches(agents, query) {
+  const words = foldText(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  return agents.filter((agent) => {
+    const name = foldText(agent.name);
+    return words.every((word) => name.includes(word));
+  });
+}
+
+export function findResults(agents, query, entry) {
+  const titles = titleMatches(agents, query).map((agent) => ({ agent: agent.id, agentName: agent.name, kind: agent.kind, session: agent.session, source: TITLE, snippet: agent.name }));
+  return [...titles, ...visibleHits(entry, agents)].slice(0, MAX_SHOWN_HITS);
 }
 
 export function highlightParts(snippet, query) {
