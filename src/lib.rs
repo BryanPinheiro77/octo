@@ -28,6 +28,7 @@ pub mod notify;
 pub mod on_device;
 pub mod orchestrator;
 pub mod paths;
+pub mod prices;
 pub mod profiles;
 pub mod project;
 pub mod protocol;

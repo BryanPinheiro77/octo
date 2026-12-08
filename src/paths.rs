@@ -158,6 +158,10 @@ impl Home {
         self.root.join("config.json")
     }
 
+    pub fn prices_file(&self) -> PathBuf {
+        self.root.join("prices.json")
+    }
+
     pub fn trusted_file(&self) -> PathBuf {
         self.root.join("trusted.json")
     }
