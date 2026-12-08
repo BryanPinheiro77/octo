@@ -85,8 +85,8 @@ mod tests {
         BridgeMsg::Notice { text: "x".into(), tone }
     }
 
-    fn hub() -> (Arc<Hub>, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("octo-call-{}-{}", std::process::id(), now_ms()));
+    fn hub(tag: &str) -> (Arc<Hub>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("octo-call-{tag}-{}-{}", std::process::id(), now_ms()));
         let hub = Hub::open(&Home::at(dir.join("home"))).unwrap();
         (hub, dir)
     }
@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn a_request_collects_every_reply_until_the_work_is_done() {
-        let (hub, dir) = hub();
+        let (hub, dir) = hub("collects");
         let replies = call(&hub, PhoneMsg::Session { name: "team".into() }, CALL_TIMEOUT).unwrap();
         assert!(matches!(replies.as_slice(), [BridgeMsg::Notice { tone: Tone::Success, .. }]));
         let replies = call(&hub, PhoneMsg::Session { name: "team".into() }, CALL_TIMEOUT).unwrap();
@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn a_request_with_no_reply_returns_an_empty_list() {
-        let (hub, dir) = hub();
+        let (hub, dir) = hub("silent");
         assert!(call(&hub, PhoneMsg::Seen { agent: 999 }, CALL_TIMEOUT).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
