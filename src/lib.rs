@@ -1,4 +1,5 @@
 pub mod agent_updates;
+pub mod bots;
 pub mod browser;
 pub mod call;
 pub mod chat;

@@ -74,6 +74,10 @@ impl Home {
         self.root.join("spend")
     }
 
+    pub fn bot_memory_dir(&self, id: u64) -> PathBuf {
+        self.root.join("bots").join(id.to_string()).join("memory")
+    }
+
     pub fn trash_dir(&self) -> PathBuf {
         self.root.join("trash")
     }

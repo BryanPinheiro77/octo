@@ -222,7 +222,7 @@ impl Routine {
 #[serde(default, rename_all = "camelCase")]
 pub struct Routines {
     routines: Vec<Routine>,
-    next: u64,
+    pub(crate) next: u64,
 }
 
 fn at_ms(value: i64) -> u64 {
@@ -286,7 +286,7 @@ impl Schedule {
         }
     }
 
-    fn cleaned(&self) -> Result<Schedule, String> {
+    pub(crate) fn cleaned(&self) -> Result<Schedule, String> {
         self.validate()?;
         Ok(match self {
             Schedule::Weekdays { days, at } => {
