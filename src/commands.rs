@@ -13,6 +13,8 @@ use crate::search::Want;
 
 mod manage;
 mod orchestrate;
+#[cfg(test)]
+mod parity;
 
 use manage::{FocusCommand, Listing, MuteCommand, Patch, ProfileCommand, RoutineCommand, ViewCommand};
 use orchestrate::OrchestratorCommand;

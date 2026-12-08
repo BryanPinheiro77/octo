@@ -10,6 +10,8 @@ mod island;
 mod link;
 mod login_path;
 mod pair;
+#[cfg(test)]
+mod parity;
 mod paste;
 mod recover;
 #[cfg(target_os = "macos")]
