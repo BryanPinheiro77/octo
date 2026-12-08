@@ -93,6 +93,12 @@ fn octos(tag: &str) -> Octos {
     Store::open(Home::at(dir.join("here"))).unwrap();
     let there = Store::open(Home::at(dir.join("there"))).unwrap();
     there.create_session("only-there").unwrap();
+    let installed = env!("CARGO_BIN_EXE_orkai");
+    orkai::fsutil::write_json_atomic(
+        &there.home().config_file(),
+        &serde_json::json!({ "claude_command": installed, "codex_command": installed }),
+    )
+    .unwrap();
     let mut server = Command::new(env!("CARGO_BIN_EXE_orkai"))
         .args(["__serve", "--port", "0"])
         .env(HOME_ENV, dir.join("there"))
