@@ -1,4 +1,4 @@
-import { nextAttention, rename, renderAgent, renderAgentHead, renderStatus, restartWhenStopped } from './agent.js';
+import { nextAttention, rename, renderAgent, renderAgentHead, restartWhenStopped } from './agent.js';
 import { checkAgentUpdates, watchAgentUpdates } from './agentupdates.js';
 import { detectAlerts, notice, windowTitle } from './alerts.js';
 import { filterContext, focusFacts } from './filter.js';
@@ -10,7 +10,6 @@ import { mark, usesKai } from './brand.js';
 import { checksAlert, checksNotice, detectChecksAlerts } from './pr.js';
 import { detectRoutineAlerts, failedRoutineAlert, failedRoutineNotice, freshRoutineFailures, readRoutineSeen, ROUTINE_SEEN_KEY, routineAlert, routineNotice } from './routines.js';
 import { askPrPreview, askToFix } from './prmenu.js';
-import { initQueue } from './queue.js';
 import { initComposer, renderComposer, renderPalette, setCommandRunner, toggleWorktree } from './composer.js';
 import { renameSession, runCommand } from './commands.js';
 import { activeDevice, agentToReopen, scopedKey, switchDevice } from './device.js';
@@ -710,10 +709,7 @@ function tick() {
   if (state.active === OCTO_TAB) tickOcto();
   if (!watching()) return;
   const agent = findAgent(state.active);
-  if (agent) {
-    renderAgentHead(agent);
-    renderStatus(agent);
-  }
+  if (agent) renderAgentHead(agent);
 }
 
 async function offerDefender() {
@@ -746,7 +742,6 @@ function start() {
   initAgentDrag(render);
   initTerminal();
   initComposer();
-  initQueue(() => findAgent(state.active));
   initUiZoom();
   initTooltips();
   initFlyout();

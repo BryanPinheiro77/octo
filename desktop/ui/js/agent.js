@@ -4,7 +4,6 @@ import { ask, confirm } from './dialogs.js';
 import { SPINNER, alive, duration, glyph, kindColor, label, plural, shortModel } from './format.js';
 import { hubText, t } from './i18n.js';
 import { ICON_BRANCH } from './icons.js';
-import { renderQueue } from './queue.js';
 import { agents, now, state } from './state.js';
 import { toast } from './toast.js';
 import { invoke, send } from './transport.js';
@@ -359,8 +358,6 @@ export function renderAgent(agent) {
   refresh($('agent-actions'), JSON.stringify([agent.id, agent.name, agent.kind, agent.branch, alive(agent)]), () => actions(agent));
   const info = state.details && state.details.agent === agent.id ? state.details : null;
   refresh($('details'), detailsSignature(agent, info), () => details(agent, info));
-  renderQueue(agent);
-  renderStatus(agent);
 }
 
 export function renderAgentHead(agent) {
@@ -405,18 +402,4 @@ function renderTermInfo(agent) {
     h('span', { class: 'grow' }),
     info.alive ? h('span', { class: 'term-info-item t-faint' }, t('alive {time}', { time: info.alive })) : null,
   ].filter(Boolean));
-}
-
-export function renderStatus(agent) {
-  const other = nextAttention(agent ? agent.id : null);
-  const left = other
-    ? other.state === 'paused'
-      ? h('span', { class: 'status-alert' }, h('span', { class: 'dot' }), t('{name} is waiting for you', { name: other.name }), h('span', { class: 'kbd' }, t('alt N opens it')))
-      : h('span', { class: 'status-done' }, t('✓ {name} is done', { name: other.name }), h('span', { class: 'kbd' }, t('alt N opens it')))
-    : h('span', null);
-  $('tab-status').replaceChildren(
-    left,
-    h('span', { class: 'grow' }),
-    h('span', { class: 'kbd' }, t('drag to select · ctrl+click opens links · ctrl ] overview')),
-  );
 }

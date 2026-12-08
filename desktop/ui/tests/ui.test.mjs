@@ -191,11 +191,14 @@ test('the gray theme has its name in Portuguese', async () => {
   assert.equal(translate('en', 'Gray'), 'Gray');
 });
 
-test('the agent screen leaves the agent title to the cards and keeps its status bar for alerts', () => {
+test('the agent screen is only the terminal and its panel, with no message box or hint bar under it', () => {
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  const agentView = html.slice(html.indexOf('<section id="agent-view"'), html.indexOf('</section>', html.indexOf('<section id="agent-view"')));
+  assert.doesNotMatch(agentView, /id="queue"|id="tab-status"/, 'no queue box and no hint bar');
   const source = readFileSync(join(REPO, 'desktop/ui/js/agent.js'), 'utf8');
-  const status = source.slice(source.indexOf('export function renderStatus'), source.indexOf('\n}\n', source.indexOf('export function renderStatus')));
-  assert.match(status, /is waiting for you/);
-  assert.doesNotMatch(status, /activity/, 'the session title the agent gave itself is not repeated under its terminal');
+  assert.doesNotMatch(source, /renderStatus|renderQueue|drag to select/);
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.doesNotMatch(css, /\.tab-status|\.queue-form/, 'their styles went with them');
 });
 
 test('scrollbars stay invisible but scrolling still works', () => {
@@ -2153,7 +2156,7 @@ test('the panel of an agent is as wide as the user left it and never scrolls sid
   assert.match(rule('.subagent-meta'), /text-overflow: ellipsis/);
   assert.match(rule('.subagent-text'), /overflow-wrap: anywhere/, 'a long path wraps');
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<div id="terminal"[^>]*><\/div>\s*<div id="queue"[\s\S]*?<\/form>\s*<\/div>\s*<\/div>\s*<div id="details-resize"[^>]*role="separator"[^>]*tabindex="0"[^>]*><\/div>\s*<aside id="details"/, 'between the terminal and the panel');
+  assert.match(html, /<div id="terminal"[^>]*><\/div>\s*<\/div>\s*<div id="details-resize"[^>]*role="separator"[^>]*tabindex="0"[^>]*><\/div>\s*<aside id="details"/, 'between the terminal and the panel');
   const sidebar = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
   assert.equal(sidebar.match(/setPointerCapture/g).length, 1, 'both panels resize through the same code');
   assert.match(sidebar, /growKey: 'ArrowLeft'/, 'this panel grows to the left');
@@ -2325,12 +2328,14 @@ test('both side panels collapse from a button at the bottom, and remember it', (
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
   const BUTTON = 32;
-  const rowHeight = Number(css.match(/\.tab-status \{[^}]*height: (\d+)px;/)[1]);
-  const detailsBottom = Number(css.match(/\.details-toggle \{ position: absolute; right: \d+px; bottom: (\d+)px; \}/)[1]);
-  assert.equal(detailsBottom, (rowHeight - BUTTON) / 2, 'the button of the agent panel sits centered in the row under the terminal');
+  const COLLAPSED = Number(css.match(/:root\[data-sidebar="collapsed"\] \.sidebar \{ width: (\d+)px; \}/)[1]);
+  const right = Number(css.match(/\.details-toggle \{ position: absolute; right: (\d+)px; bottom: \d+px; z-index: 2; \}/)[1]);
+  assert.match(css, /:root\[data-details="collapsed"\] \.term-column \{ margin-right: (\d+)px; border-right: 1px solid var\(--color-border\); \}/, 'a collapsed agent panel leaves a rail like the collapsed sidebar');
+  assert.equal(Number(css.match(/:root\[data-details="collapsed"\] \.term-column \{ margin-right: (\d+)px;/)[1]), COLLAPSED, 'the same width as the collapsed sidebar');
+  assert.equal(right, (COLLAPSED - BUTTON) / 2, 'the button sits centered in that rail');
   assert.match(css, /\.footer-icon \{[^}]*width: 32px; height: 32px;/);
   assert.match(css, /\.sidebar-footer \{[^}]*position: sticky; bottom: 0;/, 'a long list of sessions never pushes the button away');
-  assert.match(html, /<footer id="tab-status" class="tab-status"><\/footer>\s*<button id="details-toggle"/, 'outside the panel, so it is still there to expand it');
+  assert.match(html, /<aside id="details" class="details"><\/aside>\s*<button id="details-toggle"/, 'docked to the panel, outside it, so it is still there to expand it');
   assert.match(css, /:root\[data-details="collapsed"\] \.details, :root\[data-details="collapsed"\] \.details-resize \{ display: none; \}/);
   assert.match(css, /:root\[data-sidebar="collapsed"\] \.sidebar \{ width: 56px; \}/);
   const sidebar = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
@@ -2754,7 +2759,7 @@ test('the terminal of an agent runs edge to edge under a strip with the agent, i
   assert.match(rule('.term-info'), /border-bottom: 1px solid var\(--color-border\)/);
   assert.match(rule('.details'), /border-left: 1px solid var\(--color-border\)/, 'a hairline, not a gap, between the terminal and the panel');
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<div class="term-column">\s*<div id="term-info" class="term-info"><\/div>\s*<div id="terminal" class="term-frame"><\/div>\s*<div id="queue" class="queue" hidden>[\s\S]*?<\/form>\s*<\/div>\s*<\/div>/);
+  assert.match(html, /<div class="term-column">\s*<div id="term-info" class="term-info"><\/div>\s*<div id="terminal" class="term-frame"><\/div>\s*<\/div>/);
 });
 
 test('the O replaces Kai unless Kai is on, and turns only while an agent works', () => {
@@ -4044,18 +4049,6 @@ test('a message to an agent that is busy is queued and one to a free agent is ty
   assert.deepEqual(queued(agent({})), [], 'an agent from an older core has no queue');
 });
 
-test('the queue lists its messages in order and only offers the moves that exist', async () => {
-  const { queueRows } = await import('../js/queue.js');
-  const list = [{ id: 4, text: 'a' }, { id: 9, text: 'b' }, { id: 2, text: 'c' }];
-  assert.deepEqual(queueRows(list).map((row) => [row.item.id, row.position, row.canUp, row.canDown]), [
-    [4, 1, false, true],
-    [9, 2, true, true],
-    [2, 3, true, false],
-  ]);
-  assert.deepEqual(queueRows([{ id: 1, text: 'only' }]).map((row) => [row.canUp, row.canDown]), [[false, false]]);
-  assert.deepEqual(queueRows([]), []);
-});
-
 test('the queue limits and messages are the ones of the core, and the window speaks the protocol of the phone', async () => {
   const { MAX_QUEUED, MAX_QUEUED_CHARS } = await import('../js/queue.js');
   const core = rust('src/queue.rs');
@@ -4064,29 +4057,16 @@ test('the queue limits and messages are the ones of the core, and the window spe
   const protocol = rust('src/pwa/protocol.rs');
   for (const name of ['Enqueue', 'QueueEdit', 'QueueMove', 'QueueRemove', 'QueueSendNow']) assert.match(protocol, new RegExp(`\n    ${name} \{`), name);
   const source = readFileSync(join(REPO, 'desktop/ui/js/queue.js'), 'utf8');
-  for (const type of ['enqueue', 'queueEdit', 'queueMove', 'queueRemove', 'queueSendNow']) assert.match(source, new RegExp(`type: '${type}'`), type);
+  assert.match(source, /type: 'enqueue'/, 'the window still queues for a fix of failing checks');
   assert.match(protocol, /pub queue: Vec<Queued>,/, 'the agents carry their queue');
 });
 
-test('the queue sits under the terminal of the agent, in the page and in the board cards', async () => {
-  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  const terminal = html.indexOf('<div id="terminal" class="term-frame"></div>');
-  const queue = html.indexOf('<div id="queue" class="queue" hidden>');
-  assert.ok(terminal > 0 && queue > terminal, 'the queue is below the terminal');
-  assert.match(html, /<form id="queue-form" class="queue-form" autocomplete="off">/);
-  assert.match(html, /<textarea id="queue-text" class="task queue-input" rows="1" maxlength="4000"/);
-  const agentSource = readFileSync(join(REPO, 'desktop/ui/js/agent.js'), 'utf8');
-  assert.match(agentSource, /renderQueue\(agent\);\n\s+renderStatus\(agent\);/, 'the agent page draws its queue');
+test('the board cards say how many messages wait for an agent', async () => {
   const board = readFileSync(join(REPO, 'desktop/ui/js/board.js'), 'utf8');
   assert.match(board, /t\('\{count\} queued', \{ count: queue\.length \}\)/, 'a card says how many wait');
   assert.match(board, /agent\.test, agent\.subagents, agent\.queue,/, 'a card is redrawn when its queue changes');
   assert.match(board, /const queue = queueable\(agent\) \? queued\(agent\) : \[\];/, 'an agent that is gone does not claim queued messages');
-  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
-  assert.match(css, /\.queue \{[^}]*max-height: 40%;/, 'the queue never takes more than 40% of the tab from the terminal');
-  assert.match(css, /\.queue-list \{[^}]*min-height: 0; max-height: 190px; overflow-y: auto;/, 'and its list scrolls');
-  assert.match(css, /\.queue-form \{[^}]*flex-shrink: 0;/, 'with the form always in sight');
   const { PT } = await import('../js/i18n.js');
-  assert.equal(PT['Send now'], 'Enviar agora');
   assert.equal(PT['{count} queued'], '{count} na fila');
 });
 
