@@ -1055,8 +1055,7 @@ button.pr-flag:hover { background: var(--color-border-strong); color: var(--colo
 
 .sidebar-footer { display: flex; align-items: center; gap: 4px; flex-shrink: 0; position: sticky; bottom: 0; z-index: 3; background: var(--color-bg); box-shadow: 0 16px 0 var(--color-bg); }
 .sidebar-toggle { margin-left: auto; }
-.details-toggle { position: absolute; right: 12px; bottom: 12px; z-index: 2; }
-:root[data-details="collapsed"] .term-column { margin-right: 56px; border-right: 1px solid var(--color-border); }
+.details-toggle { position: absolute; right: 12px; bottom: 12px; z-index: 2; background: var(--color-surface-raised); border: 1px solid var(--color-border); }
 :root[data-sidebar="collapsed"] .sidebar { width: 56px; }
 :root[data-sidebar="collapsed"] .brand, :root[data-sidebar="collapsed"] .sessions, :root[data-sidebar="collapsed"] .usage, :root[data-sidebar="collapsed"] #sidebar-resize { display: none; }
 :root[data-sidebar="collapsed"] .sidebar-footer { flex-direction: column; }

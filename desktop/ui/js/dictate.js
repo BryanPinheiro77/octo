@@ -62,13 +62,14 @@ function paint() {
   const info = STATES[state] || STATES.ready;
   const pill = $('pill');
   const wasWide = pill.dataset.wide === 'true';
+  const wasTone = pill.dataset.state;
   pill.dataset.state = info.tone;
   pill.dataset.wide = String(info.wide);
   pill.title = info.text();
   $('pill-text').textContent = info.text();
   if (info.tone !== 'listening') levels = [];
   paintBars();
-  if (info.wide !== wasWide) morph(info.wide);
+  if (info.wide !== wasWide || (info.wide && info.tone !== wasTone)) morph(info.wide);
 }
 
 function onMessage(message) {

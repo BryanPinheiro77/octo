@@ -2327,12 +2327,8 @@ test('the tabs keep their shortcuts, drag inside the strip and can be chosen fro
 test('both side panels collapse from a button at the bottom, and remember it', () => {
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  const BUTTON = 32;
-  const COLLAPSED = Number(css.match(/:root\[data-sidebar="collapsed"\] \.sidebar \{ width: (\d+)px; \}/)[1]);
-  const right = Number(css.match(/\.details-toggle \{ position: absolute; right: (\d+)px; bottom: \d+px; z-index: 2; \}/)[1]);
-  assert.match(css, /:root\[data-details="collapsed"\] \.term-column \{ margin-right: (\d+)px; border-right: 1px solid var\(--color-border\); \}/, 'a collapsed agent panel leaves a rail like the collapsed sidebar');
-  assert.equal(Number(css.match(/:root\[data-details="collapsed"\] \.term-column \{ margin-right: (\d+)px;/)[1]), COLLAPSED, 'the same width as the collapsed sidebar');
-  assert.equal(right, (COLLAPSED - BUTTON) / 2, 'the button sits centered in that rail');
+  assert.match(css, /\.details-toggle \{ position: absolute; right: 12px; bottom: 12px; z-index: 2; background: var\(--color-surface-raised\); border: 1px solid var\(--color-border\); \}/, 'the button has its own surface, so it is found over the terminal and the panel');
+  assert.ok(!/:root\[data-details="collapsed"\] \.term-column/.test(css), 'a collapsed agent panel leaves no empty rail: the terminal takes the whole width');
   assert.match(css, /\.footer-icon \{[^}]*width: 32px; height: 32px;/);
   assert.match(css, /\.sidebar-footer \{[^}]*position: sticky; bottom: 0;/, 'a long list of sessions never pushes the button away');
   assert.match(html, /<aside id="details" class="details"><\/aside>\s*<button id="details-toggle"/, 'docked to the panel, outside it, so it is still there to expand it');
@@ -5398,6 +5394,7 @@ test('the dictation pill is dragged by Octo and every command it calls exists', 
   assert.match(script, /invoke\('transcribe_pill_fit'/);
   assert.match(link, /dictate::transcribe_pill_fit/);
   assert.match(page, /class="octo-mark pill-mark"/, 'the idle pill is the Octo mark in the accent color');
+  assert.match(script, /if \(info\.wide !== wasWide \|\| \(info\.wide && info\.tone !== wasTone\)\) morph\(info\.wide\);/, 'a wide pill is measured again when listening turns into transcribing, so the spinning mark and the longer text are never cut');
 });
 
 test('the transcription settings show the microphone level, keycaps and copy buttons', () => {
