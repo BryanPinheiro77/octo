@@ -786,3 +786,120 @@ kbd { padding: 1px 7px; border-radius: 6px; border: 1px solid var(--color-border
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 120ms !important; }
   .kai-strip, .cursor, .dot { animation: none !important; }
 }
+
+.lai { flex-shrink: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes lai-chevron-left-0 { 0%{transform:translateX(0)}40%{transform:translateX(-2px)}100%{transform:translateX(0)} }
+  .lai-chevron-left .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-chevron-left .e0,
+  .lai-chevron-left:hover .e0 { animation: lai-chevron-left-0 .5s ease-in-out; }
+  .lai-settings { transform-origin: center; transition: transform .9s cubic-bezier(.34,1.4,.64,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-settings,
+  .lai-settings:hover { transform:rotate(180deg); }
+  .lai-menu .e0 { transform-box: fill-box; transform-origin: center; transition: transform .4s cubic-bezier(.3,1.25,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-menu .e0,
+  .lai-menu:hover .e0 { transform:translateY(6px) rotate(45deg); }
+  .lai-menu .e1 { transition: opacity .4s ease-out; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-menu .e1,
+  .lai-menu:hover .e1 { opacity:0; }
+  .lai-menu .e2 { transform-box: fill-box; transform-origin: center; transition: transform .4s cubic-bezier(.3,1.25,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-menu .e2,
+  .lai-menu:hover .e2 { transform:translateY(-6px) rotate(-45deg); }
+  @keyframes lai-arrow-up-0 { 0%{transform:translateY(0)}50%{transform:translateY(3px)}100%{transform:translateY(0)} }
+  @keyframes lai-arrow-up-1 { 0%,100%{transform:scaleY(1)}50%{transform:scaleY(.64)} }
+  .lai-arrow-up .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-arrow-up .e0,
+  .lai-arrow-up:hover .e0 { animation: lai-arrow-up-0 .4s ease-in-out; }
+  .lai-arrow-up .e1 { transform-box: fill-box; transform-origin: 50% 100%; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-arrow-up .e1,
+  .lai-arrow-up:hover .e1 { animation: lai-arrow-up-1 .4s ease-in-out; }
+  @keyframes lai-x-0 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  @keyframes lai-x-1 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-x .e0,
+  .lai-x:hover .e0 { animation: lai-x-0 .3s ease-in-out; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-x .e1,
+  .lai-x:hover .e1 { animation: lai-x-1 .3s ease-in-out .2s backwards; }
+  @keyframes lai-chevron-down-0 { 0%{transform:translateY(0)}40%{transform:translateY(2px)}100%{transform:translateY(0)} }
+  .lai-chevron-down .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-chevron-down .e0,
+  .lai-chevron-down:hover .e0 { animation: lai-chevron-down-0 .5s ease-in-out; }
+  @keyframes lai-folder-up-1 { 0%{transform:translateY(0)}40%{transform:translateY(-2px)}100%{transform:translateY(0)} }
+  .lai-folder-up .e1 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-folder-up .e1,
+  .lai-folder-up:hover .e1 { animation: lai-folder-up-1 .5s ease-in-out; }
+  @keyframes lai-git-branch-0 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  @keyframes lai-git-branch-1 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  @keyframes lai-git-branch-2 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  @keyframes lai-git-branch-3 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-git-branch .e0,
+  .lai-git-branch:hover .e0 { animation: lai-git-branch-0 .3s ease-in-out .1s backwards; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-git-branch .e1,
+  .lai-git-branch:hover .e1 { animation: lai-git-branch-1 .3s ease-in-out .4s backwards; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-git-branch .e2,
+  .lai-git-branch:hover .e2 { animation: lai-git-branch-2 .3s ease-in-out .7s backwards; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-git-branch .e3,
+  .lai-git-branch:hover .e3 { animation: lai-git-branch-3 .3s ease-in-out .4s backwards; }
+  @keyframes lai-zap-0 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-zap .e0,
+  .lai-zap:hover .e0 { animation: lai-zap-0 .6s linear; }
+  .lai-plus { transform-origin: center; transition: transform .7s cubic-bezier(.34,1.4,.64,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-plus,
+  .lai-plus:hover { transform:rotate(180deg); }
+  @keyframes lai-square-pen-1 { 0%{transform:translate(0,0) rotate(-.5deg)}33%{transform:translate(-1px,1.5px) rotate(.5deg)}66%{transform:translate(1.5px,-1px) rotate(-.5deg)}100%{transform:translate(0,0) rotate(0)} }
+  .lai-square-pen .e1 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-square-pen .e1,
+  .lai-square-pen:hover .e1 { animation: lai-square-pen-1 .5s ease-in-out; }
+  @keyframes lai-git-merge-0 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  @keyframes lai-git-merge-1 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  @keyframes lai-git-merge-2 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-git-merge .e0,
+  .lai-git-merge:hover .e0 { animation: lai-git-merge-0 .3s ease-in-out .1s backwards; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-git-merge .e1,
+  .lai-git-merge:hover .e1 { animation: lai-git-merge-1 .3s ease-in-out .7s backwards; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-git-merge .e2,
+  .lai-git-merge:hover .e2 { animation: lai-git-merge-2 .3s ease-in-out .4s backwards; }
+  .lai-refresh-cw { transform-origin: center; transition: transform .4s cubic-bezier(.3,1.2,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-refresh-cw,
+  .lai-refresh-cw:hover { transform:rotate(50deg); }
+  .lai-delete .e0 { transform-box: fill-box; transform-origin: center; transition: transform .25s cubic-bezier(.3,1.4,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-delete .e0,
+  .lai-delete:hover .e0 { transform:translateY(-1.1px); }
+  .lai-delete .e3 { transform-box: fill-box; transform-origin: center; transition: transform .25s cubic-bezier(.3,1.4,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-delete .e3,
+  .lai-delete:hover .e3 { transform:translateY(1px); }
+  .lai-delete .e4 { transform-box: fill-box; transform-origin: center; transition: transform .25s cubic-bezier(.3,1.4,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-delete .e4,
+  .lai-delete:hover .e4 { transform:translateY(0.5px); }
+  .lai-delete .e5 { transform-box: fill-box; transform-origin: center; transition: transform .25s cubic-bezier(.3,1.4,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-delete .e5,
+  .lai-delete:hover .e5 { transform:translateY(0.5px); }
+  @keyframes lai-search { 0%{transform:translate(0,0)}33%{transform:translate(0,-4px)}66%{transform:translate(-3px,0)}100%{transform:translate(0,0)} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-search,
+  .lai-search:hover { animation: lai-search 1s ease-in-out; }
+  .lai-copy .e0 { transform-box: fill-box; transform-origin: center; transition: transform .5s cubic-bezier(.3,1.3,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-copy .e0,
+  .lai-copy:hover .e0 { transform:translate(-3px,-3px); }
+  .lai-copy .e1 { transform-box: fill-box; transform-origin: center; transition: transform .5s cubic-bezier(.3,1.3,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-copy .e1,
+  .lai-copy:hover .e1 { transform:translate(3px,3px); }
+  @keyframes lai-check-0 { 0%{transform:scale(.5);stroke-dasharray:0 1;opacity:0}25%{opacity:1}100%{transform:scale(1);stroke-dasharray:1 1;opacity:1} }
+  .lai-check .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-check .e0,
+  .lai-check:hover .e0 { animation: lai-check-0 .4s ease-in-out; }
+  @keyframes lai-attach-file-0 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-attach-file .e0,
+  .lai-attach-file:hover .e0 { animation: lai-attach-file-0 .4s ease-in-out .1s backwards; }
+  @keyframes lai-file-text-2 { 0%{stroke-dasharray:1 1}50%{stroke-dasharray:0 1}100%{stroke-dasharray:1 1} }
+  @keyframes lai-file-text-3 { 0%{stroke-dasharray:1 1}50%{stroke-dasharray:0 1}100%{stroke-dasharray:1 1} }
+  @keyframes lai-file-text-4 { 0%{stroke-dasharray:1 1}50%{stroke-dasharray:0 1}100%{stroke-dasharray:1 1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-file-text .e2,
+  .lai-file-text:hover .e2 { animation: lai-file-text-2 .7s ease-in-out .3s; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-file-text .e3,
+  .lai-file-text:hover .e3 { animation: lai-file-text-3 .7s ease-in-out .5s; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-file-text .e4,
+  .lai-file-text:hover .e4 { animation: lai-file-text-4 .7s ease-in-out .7s; }
+  .lai-file-text { transform-origin: center; transition: transform .3s ease-out; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible, :active) .lai-file-text,
+  .lai-file-text:hover { transform:scale(1.05); }
+}

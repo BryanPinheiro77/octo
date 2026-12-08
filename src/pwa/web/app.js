@@ -53,24 +53,36 @@
     { keys: [['^C', '\x03']], tone: 'warn' },
   ];
   const STARTERS = ['Summarize what changed in this repo this week', 'Find the failing tests and fix them'];
+  const animated = (name, shapes) => ({ name, shapes });
+  const still = (shapes) => ({ name: null, shapes });
   const ICON = {
-    chevron: '<path d="M6 9l6 6l6 -6"/>',
-    list: '<path d="M9 6l11 0"/><path d="M9 12l11 0"/><path d="M9 18l11 0"/><path d="M5 6l0 .01"/><path d="M5 12l0 .01"/><path d="M5 18l0 .01"/>',
-    board: '<path d="M4 4l6 0"/><path d="M14 4l6 0"/><path d="M4 10a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z"/><path d="M14 10a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z"/>',
-    folder: '<path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/>',
-    up: '<path d="M18 18h-6a3 3 0 0 1 -3 -3v-10l-4 4m8 0l-4 -4"/>',
-    branch: '<path d="M5 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M15 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M7 8l0 8"/><path d="M9 18h6a2 2 0 0 0 2 -2v-5"/><path d="M14 14l3 -3l3 3"/>',
-    bolt: '<path d="M13 3l0 7l6 0l-8 11l0 -7l-6 0l8 -11"/>',
-    plus: '<path d="M12 5l0 14"/><path d="M5 12l14 0"/>',
-    pencil: '<path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/>',
-    diff: '<path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z"/><path d="M12 10l0 4"/><path d="M10 12l4 0"/><path d="M10 17l4 0"/>',
-    merge: '<path d="M5 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M15 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M7 8l0 8"/><path d="M7 8a4 4 0 0 0 4 4h4"/>',
-    recover: '<path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/>',
-    trash: '<path d="M4 7l16 0"/><path d="M10 11l0 6"/><path d="M14 11l0 6"/><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12"/><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"/>',
-    search: '<path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/>',
-    copy: '<path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667z"/><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"/>',
-    check: '<path d="M5 12l5 5l10 -10"/>',
-    offline: '<path d="M12 18l.01 0"/><path d="M9.172 15.172a4 4 0 0 1 5.656 0"/><path d="M6.343 12.343a7.963 7.963 0 0 1 3.864 -2.14m4.163 .155a7.965 7.965 0 0 1 3.287 2"/><path d="M3.515 9.515a12 12 0 0 1 3.544 -2.455m3.101 -.92a12 12 0 0 1 10.325 3.374"/><path d="M3 3l18 18"/>',
+    back: animated('chevron-left', '<path class="e0" d="m15 18-6-6 6-6"/>'),
+    settings: animated('settings', '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>'),
+    menu: animated('menu', '<line class="e0" x1="4" x2="20" y1="6" y2="6"/><line class="e1" x1="4" x2="20" y1="12" y2="12"/><line class="e2" x1="4" x2="20" y1="18" y2="18"/>'),
+    send: animated('arrow-up', '<path class="e0" d="m5 12 7-7 7 7"/><path class="e1" d="M12 19V5"/>'),
+    close: animated('x', '<path class="e0" d="M18 6 6 18" pathLength="1"/><path class="e1" d="m6 6 12 12" pathLength="1"/>'),
+    chevron: animated('chevron-down', '<path class="e0" d="m6 9 6 6 6-6"/>'),
+    list: still('<path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/>'),
+    board: still('<path d="M5 3v14"/><path d="M12 3v8"/><path d="M19 3v18"/>'),
+    folder: still('<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>'),
+    up: animated('folder-up', '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><g class="e1"><path d="M12 10v6"/><path d="m9 13 3-3 3 3"/></g>'),
+    branch: animated('git-branch', '<circle class="e0" cx="18" cy="6" r="3" pathLength="1"/><line class="e1" x1="6" x2="6" y1="3" y2="15" pathLength="1"/><circle class="e2" cx="6" cy="18" r="3" pathLength="1"/><path class="e3" d="M18 9a9 9 0 0 1-9 9" pathLength="1"/>'),
+    bolt: animated('zap', '<path class="e0" d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" pathLength="1"/>'),
+    plus: animated('plus', '<path d="M5 12h14"/><path d="M12 5v14"/>'),
+    pencil: animated('square-pen', '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path class="e1" d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>'),
+    diff: still('<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M9 10h6"/><path d="M12 13V7"/><path d="M9 17h6"/>'),
+    merge: animated('git-merge', '<circle class="e0" cx="18" cy="18" r="3" pathLength="1"/><circle class="e1" cx="6" cy="6" r="3" pathLength="1"/><path class="e2" d="M6 21V9a9 9 0 0 0 9 9" pathLength="1"/>'),
+    recover: animated('refresh-cw', '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>'),
+    stop: still('<rect width="18" height="18" x="3" y="3" rx="2"/>'),
+    trash: animated('delete', '<g class="e0"><path d="M3 6h18"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></g><path class="e3" d="M19 8v12c0 1-1 2-2 2H7c-1 0-2-1-2-2V8"/><line class="e4" x1="10" x2="10" y1="11" y2="17"/><line class="e5" x1="14" x2="14" y1="11" y2="17"/>'),
+    search: animated('search', '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>'),
+    copy: animated('copy', '<rect class="e0" x="8" y="8" width="14" height="14" rx="2" ry="2"/><path class="e1" d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>'),
+    check: animated('check', '<path class="e0" d="M4 12 9 17L20 6" pathLength="1"/>'),
+    attach: animated('attach-file', '<path class="e0" d="M6 7.90909V16C6 19.3137 8.68629 22 12 22V22C15.3137 22 18 19.3137 18 16V6C18 3.79086 16.2091 2 14 2V2C11.7909 2 10 3.79086 10 6V15.1818C10 16.2864 10.8954 17.1818 12 17.1818V17.1818C13.1046 17.1818 14 16.2864 14 15.1818V8" pathLength="1"/>'),
+    photo: still('<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>'),
+    camera: still('<path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/>'),
+    file: animated('file-text', '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path class="e2" d="M10 9H8" pathLength="1"/><path class="e3" d="M16 13H8" pathLength="1"/><path class="e4" d="M16 17H8" pathLength="1"/>'),
+    offline: still('<path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/>'),
   };
   const PAIR = {
     new: { title: 'Pair this phone', text: 'Watch and steer your agents from anywhere. Encrypted end to end.', steps: true, form: true, retry: false, mood: 'idle' },
@@ -187,9 +199,11 @@
 
   function icon(name) {
     const node = document.createElementNS(SVG_NS, 'svg');
+    const { name: animation, shapes } = ICON[name];
+    if (animation) node.setAttribute('class', `lai lai-${animation}`);
     node.setAttribute('viewBox', '0 0 24 24');
     node.setAttribute('aria-hidden', 'true');
-    node.innerHTML = ICON[name];
+    node.innerHTML = shapes;
     return node;
   }
 

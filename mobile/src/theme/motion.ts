@@ -6,6 +6,7 @@ export const BASE_MS = 240;
 export const SLOW_MS = 600;
 export const SHEET_MS = 320;
 export const REDUCED_MS = 120;
+export const ICON_MS = 500;
 export const EASE_OUT = Easing.bezier(0.22, 1, 0.36, 1);
 export const EASE_SPRING = Easing.bezier(0.34, 1.36, 0.64, 1);
 

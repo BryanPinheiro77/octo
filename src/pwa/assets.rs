@@ -46,6 +46,12 @@ pub const ASSETS: &[Asset] = &[
         body: include_bytes!("web/sw.js"),
     },
     Asset {
+        path: "/LICENSE",
+        content_type: "text/plain; charset=utf-8",
+        cache: REVALIDATE,
+        body: include_bytes!("web/LICENSE"),
+    },
+    Asset {
         path: "/manifest.webmanifest",
         content_type: "application/manifest+json; charset=utf-8",
         cache: REVALIDATE,
@@ -273,6 +279,24 @@ mod tests {
         assert!(text("/sw.js").contains("'/model.js'"));
         assert!(!page.contains("style=\""), "the CSP refuses inline style attributes");
         assert!(!page.contains("<script>"), "the CSP refuses inline scripts");
+    }
+
+    #[test]
+    fn the_icons_are_the_animated_lucide_set_of_the_desktop_app_and_keep_their_notices() {
+        let (app, css, page) = (text("/app.js"), text("/style.css"), text("/"));
+        for name in ["settings", "git-branch", "plus", "chevron-left", "arrow-up", "x", "delete", "git-merge", "zap"] {
+            assert!(app.contains(&format!("animated('{name}',")) || page.contains(&format!("lai-{name}\"")), "{name}");
+            assert!(css.contains(&format!(".lai-{name}")), "{name} animates");
+        }
+        assert!(
+            css.contains("@media (prefers-reduced-motion: no-preference) {"),
+            "reduced motion keeps the icons still"
+        );
+        assert!(css.contains(":is(:hover, :focus-visible, :active)"), "a tap plays the icon, a phone has no hover");
+        assert!(!app.contains("M10.325 4.317"), "the Tabler gear is gone");
+        let notice = text("/LICENSE");
+        assert!(notice.contains("pqoqubbw") && notice.contains("Lucide Icons and Contributors"));
+        assert_eq!(lookup("/LICENSE").unwrap().content_type, "text/plain; charset=utf-8");
     }
 
     #[test]
