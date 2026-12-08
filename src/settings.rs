@@ -172,6 +172,11 @@ mod tests {
     #[test]
     fn the_settings_list_every_ai_agent_with_whether_it_is_installed() {
         let fx = fixture("read");
+        let commands = ["claude", "codex", "kilo", "opencode", "agy", "grok", "qwen", "kimi", "pi", "cursor", "kiro"];
+        let fields: Vec<String> =
+            commands.iter().map(|name| format!(r#""{name}_command":"orkai-no-such-program""#)).collect();
+        let config: Config = serde_json::from_str(&format!("{{{}}}", fields.join(","))).unwrap();
+        fx.hub.reconfigure(config).unwrap();
         let settings = read(&fx.hub);
         let kinds: Vec<AgentKind> = settings.agents.iter().map(|agent| agent.kind).collect();
         let expected: Vec<AgentKind> = AgentKind::ALL.into_iter().filter(|kind| kind.is_ai()).collect();
