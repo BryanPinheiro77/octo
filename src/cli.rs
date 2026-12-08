@@ -23,6 +23,7 @@ use crate::protocol::{ClientMsg, HolderMsg, TermSize};
 use crate::pwa;
 use crate::pwa::bridge::Phase;
 use crate::pwa::tunnel::TunnelKind;
+use crate::spend;
 use crate::store::Store;
 use crate::termfmt;
 use crate::tui::format::{display_path, duration_short, pad, slugify, truncate};
@@ -509,6 +510,7 @@ fn remove_agent(store: &Store, id: AgentId) -> io::Result<Removal> {
         return Err(io::Error::other(format!("agent {id} is running; stop it first with `orkai kill {id}`")));
     }
     let worktree = store.load_agent(id)?.worktree;
+    spend::settle_local(store, id);
     store.remove_agent(id)?;
     let Some(worktree) = worktree else { return Ok(Removal { id, worktree: None }) };
     let kept_by = worktree::used_by(&store.list_agents()?, &worktree);

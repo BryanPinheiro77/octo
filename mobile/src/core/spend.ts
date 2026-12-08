@@ -1,6 +1,6 @@
 import { atLeast } from './chat';
 import type { DeviceLink } from './link';
-import type { BridgeMsg, PhoneMsg, SpendCounts, SpendCut, SpendReport } from './protocol';
+import type { BridgeMsg, PhoneMsg, SpendAgent, SpendCounts, SpendCut, SpendReport } from './protocol';
 import { Store } from './store';
 
 export type SpendPeriod = 'today' | 'week' | 'month' | 'all';
@@ -28,8 +28,9 @@ type Source = Pick<DeviceLink, 'send' | 'listen' | 'version'>;
 
 const SPEND_SINCE = [0, 2, 63];
 const MICRO = 1_000_000;
-const CENT = 0.01;
-const FINEST = 0.0001;
+const CENT_MICRO = 10_000;
+const FINEST_MICRO = 100;
+export const UNKNOWN_MODEL = '(unknown)';
 const THOUSAND = 1000;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const UNITS = ['', 'K', 'M', 'B'];
@@ -69,11 +70,12 @@ function grouped(whole: string): string {
 }
 
 export function money(micro: number): string {
-  const dollars = micro / MICRO;
-  if (dollars > 0 && dollars < FINEST) return `<$${FINEST}`;
-  if (dollars > 0 && dollars < CENT) return `$${dollars.toFixed(4)}`;
-  const [whole, cents] = dollars.toFixed(2).split('.');
-  return `$${grouped(whole)}.${cents}`;
+  const units = Math.max(0, Math.round(Number(micro) || 0));
+  if (units === 0) return '$0.00';
+  if (units < FINEST_MICRO) return '<$0.0001';
+  if (units < CENT_MICRO) return `$0.${String(Math.floor((units + FINEST_MICRO / 2) / FINEST_MICRO)).padStart(4, '0')}`;
+  const cents = Math.floor((units + CENT_MICRO / 2) / CENT_MICRO);
+  return `$${grouped(String(Math.floor(cents / 100)))}.${String(cents % 100).padStart(2, '0')}`;
 }
 
 export function entryText(month: number | null): string {
@@ -101,8 +103,30 @@ export function dayLabel(day: string): string {
   return `${MONTHS[Number(month) - 1] || month} ${Number(date)}`;
 }
 
+export function activeDays(report: SpendReport): number {
+  const first = report.days.findIndex(day => day.runs > 0 || tokenTotal(day.tokens) > 0);
+  return first > 0 ? report.days.length - first : report.days.length;
+}
+
 export function perDay(report: SpendReport): string | null {
-  return report.days.length > 1 ? `${money(report.totals.cost / report.days.length)} a day` : null;
+  const length = activeDays(report);
+  return length > 1 && report.totals.cost ? `${money(report.totals.cost / length)} a day` : null;
+}
+
+export function modelName(model: string): string {
+  return model || UNKNOWN_MODEL;
+}
+
+export function agentNote(row: SpendAgent, kindLabel: string): string {
+  return row.project ? `${kindLabel} · ${row.project}` : kindLabel;
+}
+
+export function dayModelsLine(report: SpendReport, day: string): string | null {
+  const entry = (report.dayModels || []).find(item => item.day === day);
+  if (!entry) return null;
+  const parts = entry.rows.map(row => `${modelName(row.model)} ${row.unpriced && !row.cost ? 'no price' : money(row.cost)}`);
+  if (entry.others) parts.push(`${entry.others.keys} others ${entry.others.unpriced && !entry.others.cost ? 'no price' : money(entry.others.cost)}`);
+  return parts.join(' · ');
 }
 
 export function peak(report: SpendReport): number {

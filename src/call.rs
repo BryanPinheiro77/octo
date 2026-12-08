@@ -85,10 +85,15 @@ fn describe_item(item: &ChatItem) -> String {
 
 const SPARK: [char; 8] = [' ', '.', ':', '-', '=', '+', '*', '#'];
 const SPEND_TOP: usize = 5;
+const UNKNOWN_MODEL: &str = "(unknown)";
 
 fn dollars(total: &Use) -> String {
-    let shown = format_usd(total.cost, 2);
+    let shown = format_usd(total.cost);
     if total.unpriced { format!("{shown}+ (some unpriced)") } else { shown }
+}
+
+fn model_label(model: &str) -> &str {
+    if model.is_empty() { UNKNOWN_MODEL } else { model }
 }
 
 fn sparkline(days: &[DayRow]) -> String {
@@ -123,7 +128,8 @@ fn print_spend(report: &SpendReport) {
         tokens.input, tokens.output, tokens.cache_read, tokens.cache_write, totals.total.runs, totals.lines
     );
     if !totals.unpriced_models.is_empty() {
-        println!("no price for: {}", totals.unpriced_models.join(", "));
+        let names: Vec<&str> = totals.unpriced_models.iter().map(|model| model_label(model)).collect();
+        println!("no price for: {}", names.join(", "));
     }
     println!("per day [{}]", sparkline(&report.days));
     if let Some(peak) = report.days.iter().max_by_key(|day| (day.total.cost, day.total.tokens.input)) {
@@ -131,7 +137,7 @@ fn print_spend(report: &SpendReport) {
     }
     println!("models");
     for row in report.models.rows.iter().take(SPEND_TOP) {
-        let name = if row.model.is_empty() { "(unknown)" } else { row.model.as_str() };
+        let name = model_label(&row.model);
         let shown = if row.total.unpriced { "unpriced".to_string() } else { dollars(&row.total) };
         println!("  {name}: {shown}");
     }
@@ -250,6 +256,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("octo-call-{tag}-{}-{}", std::process::id(), now_ms()));
         let hub = Hub::open(&Home::at(dir.join("home"))).unwrap();
         (hub, dir)
+    }
+
+    #[test]
+    fn a_model_without_a_name_is_called_unknown_everywhere_it_is_listed() {
+        assert_eq!(model_label(""), "(unknown)");
+        assert_eq!(model_label("foo"), "foo");
     }
 
     #[test]

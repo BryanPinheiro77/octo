@@ -11,6 +11,7 @@ use crate::tokens::Counts;
 use crate::util::{civil_date_from_ms, days_from_civil};
 
 pub const MAX_ROWS: usize = 50;
+pub const MAX_DAY_MODELS: usize = 5;
 pub const DEFAULT_DAYS: u32 = 30;
 const MS_PER_DAY: i64 = 86_400_000;
 
@@ -74,9 +75,35 @@ pub struct AgentRow {
     pub id: AgentId,
     pub name: String,
     pub kind: AgentKind,
+    #[serde(default)]
+    pub project: String,
     pub deleted: bool,
     #[serde(flatten)]
     pub total: Use,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DayModel {
+    pub model: String,
+    pub cost: u64,
+    pub unpriced: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DayOthers {
+    pub keys: u64,
+    pub cost: u64,
+    pub unpriced: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DayModels {
+    pub day: String,
+    pub rows: Vec<DayModel>,
+    pub others: Option<DayOthers>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -112,6 +139,8 @@ pub struct SpendReport {
     pub to: String,
     pub totals: SpendTotals,
     pub days: Vec<DayRow>,
+    #[serde(default)]
+    pub day_models: Vec<DayModels>,
     pub models: Cut<ModelRow>,
     pub projects: Cut<ProjectRow>,
     pub agents: Cut<AgentRow>,
@@ -157,6 +186,41 @@ struct Latest {
     at: u64,
     name: String,
     kind: AgentKind,
+    project: String,
+}
+
+#[derive(Default)]
+struct Spot {
+    cost: u64,
+    volume: u64,
+    unpriced: bool,
+}
+
+fn day_models_of(days: HashMap<String, HashMap<String, Spot>>) -> Vec<DayModels> {
+    let mut listed: Vec<DayModels> = days
+        .into_iter()
+        .map(|(day, models)| {
+            let mut sorted: Vec<(String, Spot)> = models.into_iter().collect();
+            sorted.sort_by(|a, b| (b.1.cost, b.1.volume).cmp(&(a.1.cost, a.1.volume)).then_with(|| a.0.cmp(&b.0)));
+            let rest = sorted.split_off(sorted.len().min(MAX_DAY_MODELS));
+            let rows = sorted
+                .into_iter()
+                .map(|(model, spot)| DayModel { model, cost: spot.cost, unpriced: spot.unpriced })
+                .collect();
+            let others = (!rest.is_empty()).then(|| DayOthers {
+                keys: rest.len() as u64,
+                cost: rest.iter().fold(0, |sum, (_, spot)| sum.saturating_add(spot.cost)),
+                unpriced: rest.iter().any(|(_, spot)| spot.unpriced),
+            });
+            DayModels { day, rows, others }
+        })
+        .collect();
+    listed.sort_by(|a, b| a.day.cmp(&b.day));
+    listed
+}
+
+fn latest_of(line: &Line) -> Latest {
+    Latest { at: line.at, name: line.name.clone(), kind: line.kind, project: line.project.clone() }
 }
 
 fn volume(tokens: &Counts) -> u64 {
@@ -225,6 +289,7 @@ pub fn build(home: &Home, prices: &Prices, from: &str, to: &str, alive: &HashSet
     let mut projects: HashMap<String, Acc> = HashMap::new();
     let mut agents: HashMap<AgentId, Acc> = HashMap::new();
     let mut latest: HashMap<AgentId, Latest> = HashMap::new();
+    let mut day_models: HashMap<String, HashMap<String, Spot>> = HashMap::new();
     let mut bots: HashMap<String, Acc> = HashMap::new();
     let mut devices: HashMap<String, Acc> = HashMap::new();
     let mut unpriced: HashSet<String> = HashSet::new();
@@ -240,6 +305,19 @@ pub fn build(home: &Home, prices: &Prices, from: &str, to: &str, alive: &HashSet
         all.add(line, cost);
         bucket_named(&mut days, &line.day).add(line, cost);
         bucket_named(&mut models, &line.model).add(line, cost);
+        if !day_models.contains_key(&line.day) {
+            day_models.insert(line.day.clone(), HashMap::new());
+        }
+        let by_model = day_models.get_mut(&line.day).expect("the day was just inserted");
+        if !by_model.contains_key(&line.model) {
+            by_model.insert(line.model.clone(), Spot::default());
+        }
+        let spot = by_model.get_mut(&line.model).expect("the model was just inserted");
+        spot.volume = spot.volume.saturating_add(volume(&line.counts));
+        match cost {
+            Some(cost) => spot.cost = spot.cost.saturating_add(cost),
+            None => spot.unpriced = true,
+        }
         bucket_named(&mut projects, &line.project).add(line, cost);
         bucket(&mut agents, &line.agent).add(line, cost);
         if let Some(bot) = &line.bot {
@@ -248,9 +326,9 @@ pub fn build(home: &Home, prices: &Prices, from: &str, to: &str, alive: &HashSet
         bucket_named(&mut devices, &line.device).add(line, cost);
         match latest.get_mut(&line.agent) {
             Some(seen) if seen.at >= line.at => {}
-            Some(seen) => *seen = Latest { at: line.at, name: line.name.clone(), kind: line.kind },
+            Some(seen) => *seen = latest_of(line),
             None => {
-                latest.insert(line.agent, Latest { at: line.at, name: line.name.clone(), kind: line.kind });
+                latest.insert(line.agent, latest_of(line));
             }
         }
     })?;
@@ -268,6 +346,7 @@ pub fn build(home: &Home, prices: &Prices, from: &str, to: &str, alive: &HashSet
         to: to.to_string(),
         totals: SpendTotals { total: all.finish(), lines: scan.lines, skipped: scan.skipped, unpriced_models },
         days: rows,
+        day_models: day_models_of(day_models),
         models: cut(models, |model, total| ModelRow { model, total }),
         projects: cut(projects, |project, total| ProjectRow { project, total }),
         agents: cut(agents, |id, total| {
@@ -276,6 +355,7 @@ pub fn build(home: &Home, prices: &Prices, from: &str, to: &str, alive: &HashSet
                 id,
                 name: seen.map(|seen| seen.name.clone()).unwrap_or_default(),
                 kind: seen.map(|seen| seen.kind).unwrap_or(AgentKind::Terminal),
+                project: seen.map(|seen| seen.project.clone()).unwrap_or_default(),
                 deleted: !alive.contains(&id),
                 total,
             }
@@ -451,6 +531,53 @@ mod tests {
         assert_eq!(sum(&report.projects, |row| &row.total), (total.tokens, total.cost));
         assert_eq!(sum(&report.agents, |row| &row.total), (total.tokens, total.cost));
         assert!(report.devices.others.is_none());
+    }
+
+    #[test]
+    fn each_day_lists_its_five_costliest_models_and_folds_the_rest_and_each_agent_names_its_latest_project() {
+        let home = scratch("day-models");
+        let busy = who(1, "octo", "pc");
+        for (index, cost) in [7u64, 6, 5, 4, 3, 2, 1].into_iter().enumerate() {
+            put(
+                &home,
+                &busy,
+                "2026-03-10",
+                &format!("claude-opus-4-{index}"),
+                &format!("k{index}"),
+                cost * 1_000_000,
+                0,
+            );
+        }
+        put(&home, &busy, "2026-03-11", "", "u", 5, 0);
+        put(&home, &who(1, "site", "pc"), "2026-03-12", "claude-opus-4-7", "later", 5, 0);
+        let report = build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &HashSet::new()).unwrap();
+        assert_eq!(
+            report.day_models.iter().map(|entry| entry.day.as_str()).collect::<Vec<_>>(),
+            ["2026-03-10", "2026-03-11", "2026-03-12"]
+        );
+        let first = &report.day_models[0];
+        assert_eq!(first.rows.len(), MAX_DAY_MODELS);
+        let costs: Vec<u64> = first.rows.iter().map(|row| row.cost).collect();
+        assert!(costs.windows(2).all(|pair| pair[0] >= pair[1]));
+        let others = first.others.clone().unwrap();
+        assert_eq!(others.keys, 2);
+        let listed: u64 = costs.iter().sum::<u64>() + others.cost;
+        assert_eq!(listed, report.days[1].total.cost);
+        let unknown = &report.day_models[1];
+        assert_eq!(
+            (unknown.rows[0].model.as_str(), unknown.rows[0].unpriced, unknown.others.is_none()),
+            ("", true, true)
+        );
+        assert_eq!(report.agents.rows[0].project, "site", "the most recent line wins");
+        let text = serde_json::to_string(&report).unwrap();
+        let old: serde_json::Value = {
+            let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            value.as_object_mut().unwrap().remove("dayModels");
+            value["agents"]["rows"][0].as_object_mut().unwrap().remove("project");
+            value
+        };
+        let back: SpendReport = serde_json::from_value(old).unwrap();
+        assert!(back.day_models.is_empty() && back.agents.rows[0].project.is_empty(), "an old report still reads");
     }
 
     #[test]

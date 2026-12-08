@@ -26,6 +26,7 @@ use crate::pwa::bridge::{self, Info};
 use crate::pwa::qr::Qr;
 use crate::pwa::tunnel::TunnelKind;
 use crate::skills;
+use crate::spend;
 use crate::subagents::{self, Parent, Subagent, SubagentWatcher};
 use crate::tui::complete::{PathCompleter, SkillCatalog, complete_command, where_argument};
 use crate::tui::format::{default_agent_name, display_path, project_label};
@@ -1843,6 +1844,7 @@ impl App {
     fn remove_agent(&mut self, id: AgentId) {
         let name = self.agents.get(&id).map(|e| e.record.name.clone()).unwrap_or_default();
         let worktree = self.agents.get(&id).and_then(|e| e.record.worktree.clone());
+        spend::settle_local(self.launcher.store(), id);
         match self.launcher.store().remove_agent(id) {
             Ok(()) => {
                 self.forget(id);

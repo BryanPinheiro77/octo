@@ -1,5 +1,5 @@
 import { $, h, svg } from './dom.js';
-import { kindColor, kindMark, plural } from './format.js';
+import { kindColor, kindMark, plural, versionAtLeast } from './format.js';
 import { language, t } from './i18n.js';
 import { ICON_NOTICE, ICON_SPEND, providerIcon } from './icons.js';
 import { segmented } from './settings.js';
@@ -12,8 +12,12 @@ export const SPEND_REFRESH_MS = 60_000;
 export const SPEND_WAIT_MS = 8_000;
 export const SPEND_ROWS = { models: 5, agents: 6, projects: 5, devices: 5 };
 export const SPEND_NO_PRICE = 'no price';
+export const SPEND_SINCE = '0.2.63';
+export const UNKNOWN_MODEL = '(unknown)';
 
 const MICRO = 1_000_000;
+const FINEST_MICRO = 100;
+const CENT_MICRO = 10_000;
 const DAY_MS = 86_400_000;
 const TOKEN_UNITS = ['', 'k', 'M', 'B'];
 const STEP_FACTORS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
@@ -33,16 +37,25 @@ export function fixed(value, digits, locale = language()) {
   return value.toLocaleString(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
-export function money(micro, locale = language()) {
-  const dollars = Math.max(0, Number(micro) || 0) / MICRO;
-  if (dollars > 0 && dollars < 0.01) return dollars < 0.0001 ? '<$0.0001' : `$${fixed(dollars, 4, locale)}`;
-  return `$${fixed(dollars, 2, locale)}`;
+const grouped = (whole) => String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+export function money(micro) {
+  const units = Math.max(0, Math.round(Number(micro) || 0));
+  if (units === 0) return '$0.00';
+  if (units < FINEST_MICRO) return '<$0.0001';
+  if (units < CENT_MICRO) return `$0.${String(Math.floor((units + FINEST_MICRO / 2) / FINEST_MICRO)).padStart(4, '0')}`;
+  const cents = Math.floor((units + CENT_MICRO / 2) / CENT_MICRO);
+  return `$${grouped(Math.floor(cents / 100))}.${String(cents % 100).padStart(2, '0')}`;
 }
 
-export function sidebarMoney(micro, locale = language()) {
+export function sidebarMoney(micro) {
   const dollars = Math.max(0, Number(micro) || 0) / MICRO;
-  return dollars >= 10 ? `$${fixed(Math.round(dollars), 0, locale)}` : money(micro, locale);
+  return dollars >= 10 ? `$${grouped(Math.round(dollars))}` : money(micro);
 }
+
+export const modelLabel = (model) => model || UNKNOWN_MODEL;
+
+export const spendCapable = (version, remote) => !remote || versionAtLeast(version, SPEND_SINCE);
 
 export function tokenCount(value, locale = language()) {
   let amount = Math.max(0, Number(value) || 0);
@@ -80,11 +93,12 @@ function weekday(day, locale = language()) {
 export function spendDays(report) {
   const length = periodLength(report);
   const known = new Map((report.days || []).map((row) => [row.day, row]));
+  const models = new Map((report.dayModels || []).map((entry) => [entry.day, entry]));
   const first = dayNumber(report.from);
   return Array.from({ length }, (_, offset) => {
     const day = dayText(first + offset);
     const row = known.get(day);
-    return { day, tokens: row ? row.tokens : {}, cost: row ? Number(row.cost) || 0 : 0, unpriced: Boolean(row && row.unpriced), runs: row ? Number(row.runs) || 0 : 0 };
+    return { day, tokens: row ? row.tokens : {}, cost: row ? Number(row.cost) || 0 : 0, unpriced: Boolean(row && row.unpriced), runs: row ? Number(row.runs) || 0 : 0, models: models.get(day) || null };
   });
 }
 
@@ -102,7 +116,7 @@ function niceStep(raw) {
 }
 
 function tickText(micro) {
-  return micro % MICRO === 0 ? `$${fixed(micro / MICRO, 0)}` : money(micro);
+  return micro % MICRO === 0 ? `$${grouped(micro / MICRO)}` : money(micro);
 }
 
 export function spendChart(days) {
@@ -121,9 +135,16 @@ export function spendChart(days) {
 
 export function dayTip(day, withYear = false) {
   const empty = !day.runs && !volume(day.tokens);
+  const byModel = day.models && !empty ? day.models : null;
+  const modelLines = byModel
+    ? [
+        ...byModel.rows.map((row) => [modelLabel(row.model), row.unpriced && !row.cost ? t(SPEND_NO_PRICE) : money(row.cost)]),
+        ...(byModel.others ? [[t('{count} more', { count: byModel.others.keys }), byModel.others.unpriced && !byModel.others.cost ? t(SPEND_NO_PRICE) : money(byModel.others.cost)]] : []),
+      ]
+    : null;
   const lines = empty
     ? []
-    : [
+    : modelLines || [
         [t('input'), tokenCount(day.tokens.input)],
         [t('output'), tokenCount(day.tokens.output)],
         [t('cache read'), tokenCount(day.tokens.cacheRead)],
@@ -133,7 +154,7 @@ export function dayTip(day, withYear = false) {
     head: `${weekday(day.day)} · ${dayLabel(day.day, language(), withYear)}`,
     cost: day.unpriced && !day.cost ? t(SPEND_NO_PRICE) : money(day.cost),
     lines,
-    unpriced: day.unpriced && day.cost > 0,
+    unpriced: day.unpriced && day.cost > 0 && !modelLines,
     foot: empty ? t('no usage') : t('{agents} · {tokens} tokens', { agents: plural(day.runs, t('agent'), t('agents')), tokens: tokenCount(volume(day.tokens)) }),
   };
 }
@@ -206,10 +227,10 @@ const reports = new Map();
 let shown = { period: 'month' };
 let asked = null;
 let painted = '';
-let actions = { newSession: () => {} };
+let actions = { newSession: () => {}, capable: () => true };
 
 export function initSpend(spendActions) {
-  actions = spendActions;
+  actions = { capable: () => true, ...spendActions };
 }
 
 export function spendReport(days) {
@@ -224,10 +245,12 @@ export function forgetSpend() {
 }
 
 export function refreshSpendLine() {
+  if (!actions.capable()) return;
   send(spendMessage(SIDEBAR_DAYS));
 }
 
 export function askSpend(days) {
+  if (!actions.capable()) return;
   asked = { days, at: Date.now() };
   send(spendMessage(days));
 }
@@ -258,6 +281,8 @@ function pickPeriod(period) {
 
 export function renderSpendLine() {
   const host = $('open-spend');
+  host.hidden = !actions.capable();
+  if (host.hidden) return;
   const report = spendReport(SIDEBAR_DAYS);
   const amount = report && report.totals.lines ? `${sidebarMoney(report.totals.cost)} · ${SIDEBAR_DAYS}d` : '–';
   const title = report && report.totals.lines ? `${t('Spend')} · ${money(report.totals.cost)} ${t('at API prices')}` : t('Spend');
@@ -286,8 +311,8 @@ function costCell(row) {
   return h('span', { class: 'spend-cost', title: row.unpriced ? t('Some of this use has no price, so the cost is a floor') : null }, `${row.unpriced ? '≥' : ''}${money(row.cost)}`);
 }
 
-function bar(share, muted) {
-  return h('span', { class: 'spend-share' }, share ? h('span', { class: `spend-share-fill${muted ? ' muted' : ''}`, style: `width:${share}%` }) : null);
+function bar(share, muted, narrow) {
+  return h('span', { class: `spend-share${narrow ? ' narrow' : ''}` }, share ? h('span', { class: `spend-share-fill${muted ? ' muted' : ''}`, style: `width:${share}%` }) : null);
 }
 
 function moreRow(more, rows, withTokens) {
@@ -312,7 +337,7 @@ function cut(title, heads, rows) {
 
 function modelsCut(fold) {
   const rows = fold.rows.map((row) =>
-    h('div', { class: 'spend-row' }, h('span', { class: 'spend-name', title: row.model }, row.model), bar(unpricedRow(row) ? 0 : barShare(row.cost, fold.rows, fold.more)), h('span', { class: 'spend-tokens' }, tokenCount(volume(row.tokens))), costCell(row)),
+    h('div', { class: 'spend-row' }, h('span', { class: 'spend-name', title: modelLabel(row.model) }, modelLabel(row.model)), bar(unpricedRow(row) ? 0 : barShare(row.cost, fold.rows, fold.more)), h('span', { class: 'spend-tokens' }, tokenCount(volume(row.tokens))), costCell(row)),
   );
   return cut(t('By model'), [t('Tokens'), t('Cost')], [...rows, fold.more ? moreRow(fold.more, fold.rows, true) : null]);
 }
@@ -328,13 +353,15 @@ function agentsCut(fold) {
       'div',
       { class: `spend-row${row.deleted ? ' deleted' : ''}` },
       agentMark(row.kind),
-      h('span', { class: 'spend-name fit', title: row.name }, row.name),
-      row.deleted ? h('span', { class: 'spend-tag' }, t('deleted')) : null,
-      h('span', { class: 'spend-fill' }),
+      h('span', { class: 'spend-name', title: row.name }, row.name),
+      h('span', { class: 'spend-where' }, h('span', { class: 'spend-project', title: row.project || null }, row.project || ''), row.deleted ? h('span', { class: 'spend-tag' }, t('deleted')) : null),
+      bar(unpricedRow(row) ? 0 : barShare(row.cost, fold.rows, fold.more), false, true),
       costCell(row),
     ),
   );
-  const more = fold.more ? h('div', { class: 'spend-row' }, h('span', { class: 'spend-mark' }), h('span', { class: 'spend-name more fit' }, t('{count} more', { count: fold.more.count })), h('span', { class: 'spend-fill' }), costCell(fold.more)) : null;
+  const more = fold.more
+    ? h('div', { class: 'spend-row' }, h('span', { class: 'spend-mark' }), h('span', { class: 'spend-name more' }, t('{count} more', { count: fold.more.count })), h('span', { class: 'spend-where' }), bar(barShare(fold.more.cost, fold.rows, fold.more), true, true), costCell(fold.more))
+    : null;
   return cut(t('By agent'), [t('Cost')], [...rows, more]);
 }
 

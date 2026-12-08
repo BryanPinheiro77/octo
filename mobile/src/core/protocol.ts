@@ -125,7 +125,9 @@ export type SpendOthers = SpendUse & { keys: number };
 export type SpendCut<T> = { rows: T[]; others: SpendOthers | null };
 export type SpendDay = SpendUse & { day: string };
 export type SpendModel = SpendUse & { model: string };
-export type SpendAgent = SpendUse & { id: number; name: string; kind: AgentKind; deleted: boolean };
+export type SpendAgent = SpendUse & { id: number; name: string; kind: AgentKind; project?: string; deleted: boolean };
+export type SpendDayModel = { model: string; cost: number; unpriced: boolean };
+export type SpendDayModels = { day: string; rows: SpendDayModel[]; others: { keys: number; cost: number; unpriced: boolean } | null };
 export type SpendTotals = SpendUse & { lines: number; skipped: number; unpricedModels: string[] };
 
 export type SpendReport = {
@@ -133,6 +135,7 @@ export type SpendReport = {
   to: string;
   totals: SpendTotals;
   days: SpendDay[];
+  dayModels?: SpendDayModels[];
   models: SpendCut<SpendModel>;
   agents: SpendCut<SpendAgent>;
 };

@@ -41,7 +41,7 @@ use crate::search::Want;
 use crate::spend;
 use crate::store::Store;
 use crate::subagents::{self, Subagent, SubagentWatcher};
-use crate::tokens::{self, Breakdown, Source, Spent, TokenView, Tokens};
+use crate::tokens::{self, Breakdown, Source, TokenView, Tokens};
 use crate::trash::{self, Trash};
 use crate::tui::format::{display_path, project_label};
 use crate::tui::render::{USAGE_MONTHLY_LABEL, USAGE_SESSION_LABEL, USAGE_WEEKLY_LABEL};
@@ -1889,37 +1889,31 @@ impl Hub {
     }
 
     fn spend_who(&self, record: &AgentRecord) -> spend::Who {
-        spend::Who {
-            agent: record.id,
-            name: record.name.clone(),
-            kind: record.kind,
-            routine: None,
-            project: project_label(record.project_dir()),
-            device: self.host.clone(),
-        }
+        spend::who_of(record, &self.host)
+    }
+
+    pub(crate) fn settle_spend(&self, record: &AgentRecord) {
+        let (claude, codex) = {
+            let scanners = lock(&self.scanners);
+            (scanners.claude_home.clone(), scanners.codex_home.clone())
+        };
+        let mut who = self.spend_who(record);
+        who.routine = {
+            let mut remembered = lock(&self.routines);
+            remembered.refresh(self.store.home());
+            remembered.routines.links().get(&record.id).map(|(routine, _)| *routine)
+        };
+        spend::settle(&self.store, record, &who, claude.as_deref(), codex.as_deref());
     }
 
     fn refresh_tokens(self: &Arc<Self>) {
         let now = now_ms();
-        let (targets, legacy): (Vec<(AgentId, AgentRecord)>, Option<spend::Legacy>) = {
+        let targets: Vec<(AgentId, AgentRecord)> = {
             let mut inner = self.inner();
             if inner.tokens_busy || inner.tokens_at.is_some_and(|at| at.elapsed() < TOKENS_EVERY) {
                 return;
             }
             inner.tokens_at = Some(Instant::now());
-            let legacy = (!spend::backfilled(self.store.home())).then(|| {
-                inner
-                    .agents
-                    .values()
-                    .map(|tracked| {
-                        (
-                            self.spend_who(&tracked.record),
-                            spend::legacy_usages(&tracked.record.tokens, tracked.record.created_at_ms),
-                        )
-                    })
-                    .filter(|(_, usages)| !usages.is_empty())
-                    .collect()
-            });
             let mut live: Vec<&Tracked> = inner
                 .agents
                 .values()
@@ -1933,51 +1927,28 @@ impl Hub {
             live.truncate(MAX_TOKEN_READS);
             let targets: Vec<(AgentId, AgentRecord)> =
                 live.into_iter().map(|tracked| (tracked.record.id, tracked.record.clone())).collect();
-            if targets.is_empty() {
-                drop(inner);
-                self.backfill_spend(legacy);
-                return;
+            if !targets.is_empty() {
+                inner.tokens_busy = true;
             }
-            inner.tokens_busy = true;
-            (targets, legacy)
+            targets
         };
-        self.backfill_spend(legacy);
+        self.backfill_spend();
+        if targets.is_empty() {
+            return;
+        }
         let hub = Arc::clone(self);
         let spawned = thread::Builder::new().name("orkai-pwa-tokens".into()).spawn(move || {
             let (claude, codex) = {
                 let scanners = lock(&hub.scanners);
                 (scanners.claude_home.clone(), scanners.codex_home.clone())
             };
-            let mut read: Vec<(AgentId, Tokens, bool, Vec<Spent>, spend::Who)> = Vec::new();
+            let mut read: Vec<(AgentId, spend::Reading, spend::Who)> = Vec::new();
             for (id, record) in targets {
-                let Some(session) = record.conversation_id.as_deref() else { continue };
-                let known = tokens::known_file(&record.tokens, session);
-                let Some(path) = known.or_else(|| {
-                    tokens::locate(
-                        record.kind,
-                        &record.cwd,
-                        session,
-                        record.created_at_ms,
-                        claude.as_deref(),
-                        codex.as_deref(),
-                    )
-                }) else {
-                    continue;
-                };
-                let mut next = record.tokens.clone();
-                if !next.has_state()
-                    && let Ok(Some(state)) = hub.store.read_token_state(id)
-                {
-                    next.restore(state);
-                }
-                let before = next.state();
-                let mut usages = Vec::new();
-                if next.advance_session(record.kind, &path, session, now_ms(), &mut usages) {
-                    let changed = next.state() != before || !hub.store.has_token_state(id);
-                    read.push((id, next, changed, usages, hub.spend_who(&record)));
+                if let Some(reading) = spend::read_agent(&hub.store, &record, claude.as_deref(), codex.as_deref()) {
+                    read.push((id, reading, hub.spend_who(&record)));
                 }
             }
-            let links = if read.iter().any(|(_, _, _, usages, _)| !usages.is_empty()) {
+            let links = if read.iter().any(|(_, reading, _)| !reading.usages.is_empty()) {
                 let mut remembered = lock(&hub.routines);
                 remembered.refresh(hub.store.home());
                 remembered.routines.links()
@@ -1985,20 +1956,10 @@ impl Hub {
                 HashMap::new()
             };
             let mut saved: Vec<(AgentId, Tokens)> = Vec::new();
-            for (id, next, state_changed, usages, mut who) in read {
+            for (id, reading, mut who) in read {
                 who.routine = links.get(&id).map(|(routine, _)| *routine);
-                if spend::record(hub.store.home(), &who, &usages).is_err() {
-                    continue;
-                }
-                let state_stored = if state_changed { hub.store.write_token_state(id, &next.state()) } else { Ok(()) };
-                let stored = state_stored.and_then(|()| {
-                    hub.store.load_agent(id).and_then(|mut record| {
-                        record.tokens = next.clone();
-                        hub.store.save_agent(&record)
-                    })
-                });
-                if stored.is_ok() {
-                    saved.push((id, next));
+                if spend::persist(&hub.store, &who, &reading) {
+                    saved.push((id, reading.next));
                 }
             }
             let mut inner = hub.inner();
@@ -2018,10 +1979,8 @@ impl Hub {
         }
     }
 
-    fn backfill_spend(&self, legacy: Option<spend::Legacy>) {
-        if let Some(agents) = legacy {
-            let _ = spend::backfill(self.store.home(), &agents);
-        }
+    fn backfill_spend(&self) {
+        let _ = spend::backfill_stored(&self.store, &self.host);
     }
 
     fn refresh_usage(self: &Arc<Self>) {
@@ -5360,6 +5319,34 @@ mod tests {
         let breakdown = hub.consumption();
         assert_eq!((breakdown.today > 0, breakdown.agents.len(), breakdown.projects.len()), (true, 1, 1));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_an_agent_used_since_the_last_tick_reaches_the_ledger_when_it_is_trashed_or_erased() {
+        let iso = "2025-10-09T08:53:20Z";
+        for erase in [false, true] {
+            let (hub, dir, log) = hub_reading_tokens(if erase { "settle-erase" } else { "settle-trash" }, true);
+            std::fs::write(
+                &log,
+                format!(
+                    "{}
+",
+                    assistant_line("m1", iso, 10, 5)
+                ),
+            )
+            .unwrap();
+            let id = hub.agent_views()[0].id;
+            let record = hub.store().load_agent(id).unwrap();
+            let (quiet, _) = std::sync::mpsc::channel();
+            if erase {
+                crate::pwa::actions::remove_stopped(&hub, record, &quiet).unwrap();
+            } else {
+                crate::pwa::actions::trash_stopped(&hub, record, &quiet).unwrap();
+            }
+            let found = spend::totals(hub.store().home(), "2025-10-08", "2025-10-10").unwrap();
+            assert_eq!((found.lines, found.counts.input), (1, 10), "erase: {erase}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

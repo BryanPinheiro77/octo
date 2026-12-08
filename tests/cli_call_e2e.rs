@@ -970,7 +970,7 @@ fn spend_reports_the_ledger_as_json_and_as_text() {
     assert_eq!(report["agents"]["rows"][0]["deleted"], true);
     assert_eq!(report["projects"]["rows"][0]["project"], "site");
     let shown = text(&run(&fx, &["spend", "--days", "7"]).stdout);
-    assert!(shown.contains(&orkai::prices::format_usd(priced, 2)), "{shown}");
+    assert!(shown.contains(&orkai::prices::format_usd(priced)), "{shown}");
     assert!(shown.contains("claude-opus-4-7") && shown.contains("(deleted)"), "{shown}");
     assert!(serde_json::from_str::<Value>(&shown).is_err());
 }

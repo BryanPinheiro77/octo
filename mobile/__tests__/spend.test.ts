@@ -1,12 +1,16 @@
 import type { Heard } from '../src/core/link';
 import type { BridgeMsg, PhoneMsg, SpendAgent, SpendCut, SpendModel, SpendMsg, SpendReport, SpendUse } from '../src/core/protocol';
 import {
+  activeDays,
+  agentNote,
   bars,
   countOf,
   dayLabel,
+  dayModelsLine,
   deletedAgents,
   entryText,
   isEmpty,
+  modelName,
   money,
   peak,
   perDay,
@@ -80,6 +84,14 @@ describe('the money of the spend', () => {
     expect(money(20)).toBe('<$0.0001');
   });
 
+  it('prints the shared table of cases the CLI and the desktop print too', () => {
+    const { readFileSync } = jest.requireActual<{ readFileSync(path: string, encoding: 'utf8'): string }>('fs');
+    const { join } = jest.requireActual<{ join(...segments: string[]): string }>('path');
+    const vectors: [number, string][] = JSON.parse(readFileSync(join(__dirname, '..', '..', 'tests', 'money-vectors.json'), 'utf8'));
+    expect(vectors.length).toBeGreaterThan(10);
+    vectors.forEach(([micro, shown]) => expect(money(micro)).toBe(shown));
+  });
+
   it('rounds the entry of the overview to whole dollars', () => {
     expect(entryText(185_900_000)).toBe('Spend · $186 ›');
     expect(entryText(12_345_000_000)).toBe('Spend · $12,345 ›');
@@ -120,6 +132,39 @@ describe('the totals of a report', () => {
     expect(peak(value)).toBe(3 * MICRO);
     expect(dayLabel('2026-11-09')).toBe('Nov 9');
     expect(perDay(report(1))).toBeNull();
+  });
+
+  it('divide the average by the days since the first one with use, like the desktop', () => {
+    const quiet = { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, cost: 0, unpriced: false, runs: 0 };
+    const value = report(4, {
+      totals: { ...use(40), runs: 1, lines: 4, skipped: 0, unpricedModels: [] },
+      days: [{ day: '2026-11-01', ...quiet }, { day: '2026-11-02', ...quiet }, { day: '2026-11-03', ...use(20) }, { day: '2026-11-04', ...use(20) }],
+    });
+    expect(activeDays(value)).toBe(2);
+    expect(perDay(value)).toBe('$20.00 a day');
+    expect(activeDays(report(3, { days: days([0, 0, 0]).map(day => ({ ...day, ...quiet })) }))).toBe(3);
+  });
+
+  it('list the models of a day with the label for an empty name, then the others', () => {
+    const value = report(2, {
+      dayModels: [
+        {
+          day: '2026-11-02',
+          rows: [{ model: 'claude-opus-4', cost: 8_200_000, unpriced: false }, { model: '', cost: 0, unpriced: true }],
+          others: { keys: 3, cost: 1_300_000, unpriced: false },
+        },
+      ],
+    });
+    expect(dayModelsLine(value, '2026-11-02')).toBe('claude-opus-4 $8.20 · (unknown) no price · 3 others $1.30');
+    expect(dayModelsLine(value, '2026-11-01')).toBeNull();
+    expect(dayModelsLine(report(1), '2026-11-01')).toBeNull();
+    expect(modelName('')).toBe('(unknown)');
+  });
+
+  it('put the project after the kind in the row of an agent', () => {
+    const row: SpendAgent = { id: 1, name: 'a', kind: 'claude', project: 'acme/web', deleted: false, ...use(1) };
+    expect(agentNote(row, 'claude')).toBe('claude · acme/web');
+    expect(agentNote({ ...row, project: undefined }, 'claude')).toBe('claude');
   });
 
   it('draw one bar for each day against the peak, with at least two points for a day that spent', () => {

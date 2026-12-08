@@ -10,8 +10,8 @@ use crate::tokens::Counts;
 const MICROS_PER_USD: f64 = 1_000_000.0;
 const TOKENS_PER_MILLION: u128 = 1_000_000;
 const MAX_RATE_USD: f64 = 10_000.0;
-const MIN_DECIMALS: u32 = 2;
-const MAX_DECIMALS: u32 = 4;
+const FINEST_MICROS: u64 = 100;
+const CENT_MICROS: u64 = 10_000;
 const MODELS_KEY: &str = "models";
 const CLAUDE_PREFIX: &str = "claude-";
 const BEDROCK_PROVIDER: &str = "anthropic.";
@@ -257,12 +257,30 @@ pub fn cost(model: &str, tokens: &Counts) -> Option<Cost> {
     price_of(model).map(|price| price_tokens(&price, tokens))
 }
 
-pub fn format_usd(micros: u64, decimals: u32) -> String {
-    let decimals = decimals.clamp(MIN_DECIMALS, MAX_DECIMALS);
-    let unit = 10u64.pow(6 - decimals);
-    let scale = 10u64.pow(decimals);
-    let rounded = micros.saturating_add(unit / 2) / unit;
-    format!("${}.{:0width$}", rounded / scale, rounded % scale, width = decimals as usize)
+fn grouped(whole: u64) -> String {
+    let digits = whole.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+pub fn format_usd(micros: u64) -> String {
+    if micros == 0 {
+        return "$0.00".to_string();
+    }
+    if micros < FINEST_MICROS {
+        return "<$0.0001".to_string();
+    }
+    if micros < CENT_MICROS {
+        return format!("$0.{:04}", micros.saturating_add(FINEST_MICROS / 2) / FINEST_MICROS);
+    }
+    let cents = micros.saturating_add(CENT_MICROS / 2) / CENT_MICROS;
+    format!("${}.{:02}", grouped(cents / 100), cents % 100)
 }
 
 pub fn normalize(model: &str) -> String {
@@ -391,7 +409,7 @@ mod tests {
         assert_eq!(cost.cache_read, 600_000);
         assert_eq!(cost.cache_write, 2_000_000);
         assert_eq!(cost.total(), 12_600_000);
-        assert_eq!(format_usd(cost.total(), 2), "$12.60");
+        assert_eq!(format_usd(cost.total()), "$12.60");
     }
 
     #[test]
@@ -489,14 +507,14 @@ mod tests {
     }
 
     #[test]
-    fn dollars_are_formatted_with_two_to_four_decimals() {
-        assert_eq!(format_usd(0, 2), "$0.00");
-        assert_eq!(format_usd(12_345_678, 2), "$12.35");
-        assert_eq!(format_usd(4_200, 4), "$0.0042");
-        assert_eq!(format_usd(4_200, 3), "$0.004");
-        assert_eq!(format_usd(4_200, 9), "$0.0042");
-        assert_eq!(format_usd(4_200, 0), "$0.00");
-        assert_eq!(format_usd(999_999, 2), "$1.00");
+    fn dollars_are_formatted_like_the_desktop_and_the_phone_do() {
+        const VECTORS: &str = include_str!("../tests/money-vectors.json");
+        let vectors: Vec<(u64, String)> = serde_json::from_str(VECTORS).unwrap();
+        assert!(vectors.len() > 10);
+        for (micros, shown) in vectors {
+            assert_eq!(format_usd(micros), shown, "{micros}");
+        }
+        assert_eq!(format_usd(u64::MAX).chars().next(), Some('$'));
     }
 
     #[test]

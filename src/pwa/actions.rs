@@ -337,11 +337,13 @@ fn trashed(hub: &Hub, put: trash::Put, name: String, agents: usize, reply: &Send
 
 pub(crate) fn trash_stopped(hub: &Hub, record: AgentRecord, reply: &Sender<Event>) -> std::io::Result<()> {
     let changed = changed_files(hub, record.id);
+    hub.settle_spend(&record);
     let put = trash::put(hub.store(), None, &[(record.id, changed)], now_ms()).map_err(std::io::Error::other)?;
     trashed(hub, put, record.name, 1, reply)
 }
 
 pub(crate) fn remove_stopped(hub: &Hub, record: AgentRecord, reply: &Sender<Event>) -> std::io::Result<()> {
+    hub.settle_spend(&record);
     hub.store().remove_agent(record.id)?;
     hub.nudge();
     if let Some(worktree) = record.worktree {
@@ -432,6 +434,9 @@ pub(crate) fn trash_session(hub: &Hub, name: &str, snapshot: &[AgentId], reply: 
         stopped.iter().map(|record| (record.id, changed_files(hub, record.id))).collect();
     if agents.is_empty() {
         return Err(std::io::Error::other(format!("stop the agents of {name} before deleting it")));
+    }
+    for record in &stopped {
+        hub.settle_spend(record);
     }
     let put = trash::put(store, Some(session), &agents, now_ms()).map_err(std::io::Error::other)?;
     let count = put.moved;

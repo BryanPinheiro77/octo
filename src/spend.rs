@@ -1,22 +1,27 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
-use crate::model::{AgentId, AgentKind};
+use crate::launch;
+use crate::model::{AgentId, AgentKind, AgentRecord};
 use crate::orchestrator::relay;
 use crate::paths::{Home, create_private_dir};
-use crate::tokens::{Counts, Spent, Tokens};
-use crate::util::{civil_date_from_ms, days_from_civil, fnv1a64, local_offset_ms};
+use crate::store::Store;
+use crate::tokens::{self, Counts, Spent, Tokens};
+use crate::trash;
+use crate::tui::format::project_label;
+use crate::util::{civil_date_from_ms, days_from_civil, fnv1a64, local_offset_ms, now_ms};
 
 pub const MAX_PERIOD_DAYS: i64 = 400;
 const MAX_LINE_BYTES: usize = 16 * 1024;
 const MAX_KEYS_PER_AGENT: usize = 256;
-const MAX_SEEN_AGENTS: usize = 64;
+const MAX_SEEN_AGENTS: usize = 1024;
+const FUTURE_SLACK_MS: u64 = 86_400_000;
 const LOCK_FILE: &str = "ledger.lock";
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 const SEEN_FILE: &str = "seen.json";
@@ -69,13 +74,13 @@ pub struct Totals {
     pub counts: Counts,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Seen {
     agents: BTreeMap<AgentId, Recent>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Recent {
     last: u64,
@@ -108,19 +113,47 @@ pub fn record(home: &Home, who: &Who, usages: &[Spent]) -> io::Result<usize> {
     append_locked(home, who, usages)
 }
 
+fn append_text(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new().create(true).read(true).append(true).open(path)?;
+    let length = file.metadata()?.len();
+    let mut out = String::new();
+    if length > 0 {
+        file.seek(SeekFrom::Start(length - 1))?;
+        let mut last = [0u8; 1];
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            out.push('\n');
+        }
+    }
+    out.push_str(text);
+    file.write_all(out.as_bytes())
+}
+
 fn append_locked(home: &Home, who: &Who, usages: &[Spent]) -> io::Result<usize> {
-    let mut seen: Seen = fsutil::read_json_opt(&seen_file(home)).ok().flatten().unwrap_or_default();
+    let original: Seen = fsutil::read_json_opt(&seen_file(home)).ok().flatten().unwrap_or_default();
+    let mut seen = original.clone();
     let recent = seen.agents.entry(who.agent).or_default();
-    let mut known: HashSet<u64> = recent.keys.iter().copied().collect();
+    let prior = recent.last;
+    let known: HashSet<u64> = recent.keys.iter().copied().collect();
+    let ceiling = now_ms().saturating_add(FUTURE_SLACK_MS);
+    let mut batch: HashSet<u64> = HashSet::new();
+    let mut stamps: Vec<(u64, u64)> = Vec::new();
     let mut months: BTreeMap<String, String> = BTreeMap::new();
     let mut added = 0;
     for usage in usages {
-        let hash = fnv1a64(usage.key.as_bytes());
-        if !known.insert(hash) {
+        if usage.at < prior {
             continue;
         }
-        recent.keys.push(hash);
-        recent.last = recent.last.max(usage.at);
+        let hash = fnv1a64(usage.key.as_bytes());
+        if usage.at == prior && known.contains(&hash) {
+            continue;
+        }
+        if !batch.insert(hash) {
+            continue;
+        }
+        if usage.at <= ceiling {
+            stamps.push((usage.at, hash));
+        }
         let day = day_text(usage.at);
         let line = Line {
             at: usage.at,
@@ -145,10 +178,12 @@ fn append_locked(home: &Home, who: &Who, usages: &[Spent]) -> io::Result<usize> 
     if added == 0 {
         return Ok(0);
     }
-    for (month, text) in months {
-        let mut file = OpenOptions::new().create(true).append(true).open(month_file(home, &month))?;
-        file.write_all(text.as_bytes())?;
+    let top = stamps.iter().map(|(at, _)| *at).max().unwrap_or(prior);
+    if top > prior {
+        recent.last = top;
+        recent.keys.clear();
     }
+    recent.keys.extend(stamps.iter().filter(|(at, _)| *at == top).map(|(_, hash)| *hash));
     if recent.keys.len() > MAX_KEYS_PER_AGENT {
         let excess = recent.keys.len() - MAX_KEYS_PER_AGENT;
         recent.keys.drain(..excess);
@@ -160,10 +195,108 @@ fn append_locked(home: &Home, who: &Who, usages: &[Spent]) -> io::Result<usize> 
             seen.agents.remove(&id);
         }
     }
-    if let Ok(data) = serde_json::to_vec(&seen) {
-        let _ = fsutil::write_atomic(&seen_file(home), &data);
+    let data = serde_json::to_vec(&seen).map_err(io::Error::other)?;
+    fsutil::write_atomic(&seen_file(home), &data)?;
+    let mut written = false;
+    for (month, text) in months {
+        if let Err(err) = append_text(&month_file(home, &month), &text) {
+            if !written && let Ok(before) = serde_json::to_vec(&original) {
+                let _ = fsutil::write_atomic(&seen_file(home), &before);
+            }
+            return Err(err);
+        }
+        written = true;
     }
     Ok(added)
+}
+
+pub fn who_of(record: &AgentRecord, device: &str) -> Who {
+    Who {
+        agent: record.id,
+        name: record.name.clone(),
+        kind: record.kind,
+        routine: None,
+        project: project_label(record.project_dir()),
+        device: device.to_string(),
+    }
+}
+
+pub struct Reading {
+    pub next: Tokens,
+    pub changed: bool,
+    pub usages: Vec<Spent>,
+}
+
+pub fn read_agent(store: &Store, record: &AgentRecord, claude: Option<&Path>, codex: Option<&Path>) -> Option<Reading> {
+    let session = record.conversation_id.as_deref()?;
+    let known = tokens::known_file(&record.tokens, session);
+    let path =
+        known.or_else(|| tokens::locate(record.kind, &record.cwd, session, record.created_at_ms, claude, codex))?;
+    let mut next = record.tokens.clone();
+    if !next.has_state()
+        && let Ok(Some(state)) = store.read_token_state(record.id)
+    {
+        next.restore(state);
+    }
+    let before = next.state();
+    let mut usages = Vec::new();
+    if !next.advance_session(record.kind, &path, session, now_ms(), &mut usages) {
+        return None;
+    }
+    let changed = next.state() != before || !store.has_token_state(record.id);
+    Some(Reading { next, changed, usages })
+}
+
+pub fn persist(store: &Store, who: &Who, reading: &Reading) -> bool {
+    if record(store.home(), who, &reading.usages).is_err() {
+        return false;
+    }
+    let id = who.agent;
+    let state_stored = if reading.changed { store.write_token_state(id, &reading.next.state()) } else { Ok(()) };
+    state_stored
+        .and_then(|()| {
+            store.load_agent(id).and_then(|mut record| {
+                record.tokens = reading.next.clone();
+                store.save_agent(&record)
+            })
+        })
+        .is_ok()
+}
+
+pub fn backfill_stored(store: &Store, device: &str) -> io::Result<usize> {
+    if backfilled(store.home()) {
+        return Ok(0);
+    }
+    let mut records = store.list_agents()?;
+    records.extend(trash::open_records(store.home(), now_ms()));
+    let legacy: Legacy = records
+        .iter()
+        .map(|record| (who_of(record, device), legacy_usages(&record.tokens, record.created_at_ms)))
+        .filter(|(_, usages)| !usages.is_empty())
+        .collect();
+    backfill(store.home(), &legacy)
+}
+
+pub fn settle(store: &Store, record: &AgentRecord, who: &Who, claude: Option<&Path>, codex: Option<&Path>) {
+    if !tokens::supports(record.kind) || record.conversation_id.is_none() {
+        return;
+    }
+    let _ = backfill_stored(store, &who.device);
+    if let Some(reading) = read_agent(store, record, claude, codex) {
+        persist(store, who, &reading);
+    }
+}
+
+pub fn settle_local(store: &Store, id: AgentId) {
+    let Ok(record) = store.load_agent(id) else { return };
+    let device = gethostname::gethostname().to_string_lossy().to_lowercase();
+    settle(
+        store,
+        &record,
+        &who_of(&record, &device),
+        launch::claude_home().as_deref(),
+        launch::codex_home().as_deref(),
+    );
 }
 
 pub fn legacy_usages(tokens: &Tokens, at: u64) -> Vec<Spent> {
@@ -411,6 +544,73 @@ mod tests {
     }
 
     #[test]
+    fn re_reading_a_long_transcript_from_the_start_adds_nothing() {
+        let home = scratch("long");
+        let all: Vec<Spent> =
+            (0..MAX_KEYS_PER_AGENT as u64 + 100).map(|n| usage(MARCH + n * 1_000, &format!("long:{n}"), 1)).collect();
+        assert_eq!(record(&home, &who(1), &all).unwrap(), all.len());
+        assert_eq!(record(&home, &who(1), &all).unwrap(), 0);
+        let grown: Vec<Spent> = all.iter().cloned().chain([usage(MARCH + 400_000, "long:new", 7)]).collect();
+        assert_eq!(record(&home, &who(1), &grown).unwrap(), 1);
+        assert_eq!(whole_period(&home, MARCH).lines as usize, all.len() + 1);
+        let seen: Seen = fsutil::read_json(&seen_file(&home)).unwrap();
+        assert!(seen.agents[&1].keys.len() <= MAX_KEYS_PER_AGENT);
+        fs::remove_dir_all(home.root()).unwrap();
+    }
+
+    #[test]
+    fn records_with_the_same_timestamp_as_the_last_one_are_told_apart_by_their_key() {
+        let home = scratch("ties");
+        assert_eq!(record(&home, &who(1), &[usage(MARCH, "a", 1), usage(MARCH, "b", 1)]).unwrap(), 2);
+        let again = [usage(MARCH, "a", 1), usage(MARCH, "b", 1), usage(MARCH, "c", 1)];
+        assert_eq!(record(&home, &who(1), &again).unwrap(), 1);
+        assert_eq!(record(&home, &who(1), &again).unwrap(), 0);
+        fs::remove_dir_all(home.root()).unwrap();
+    }
+
+    #[test]
+    fn a_batch_out_of_order_is_recorded_whole_and_a_future_timestamp_does_not_block_later_use() {
+        let home = scratch("order");
+        let batch = [usage(MARCH + 5, "late", 1), usage(MARCH, "early", 1)];
+        assert_eq!(record(&home, &who(1), &batch).unwrap(), 2);
+        let far = now_ms() + 10 * FUTURE_SLACK_MS;
+        assert_eq!(record(&home, &who(1), &[usage(far, "future", 1)]).unwrap(), 1);
+        assert_eq!(record(&home, &who(1), &[usage(MARCH + 10, "next", 1)]).unwrap(), 1);
+        fs::remove_dir_all(home.root()).unwrap();
+    }
+
+    #[test]
+    fn a_crash_after_the_seen_file_never_double_counts_and_a_failed_append_is_retried() {
+        let home = scratch("order-of-writes");
+        let first = [usage(MARCH, "a", 1)];
+        record(&home, &who(1), &first).unwrap();
+        let file = month_file(&home, &day(MARCH)[..7]);
+        let before = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(record(&home, &who(1), &[usage(MARCH + 1, "b", 1)]).is_err());
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, before).unwrap();
+        assert_eq!(record(&home, &who(1), &[usage(MARCH + 1, "b", 1)]).unwrap(), 1, "the seen file was put back");
+        assert_eq!(whole_period(&home, MARCH).lines, 2);
+        fs::remove_dir_all(home.root()).unwrap();
+    }
+
+    #[test]
+    fn a_half_written_line_does_not_swallow_the_next_valid_one() {
+        let home = scratch("partial");
+        record(&home, &who(1), &[usage(MARCH, "a", 1)]).unwrap();
+        let file = month_file(&home, &day(MARCH)[..7]);
+        let mut text = fs::read_to_string(&file).unwrap();
+        text.push_str("{\"at\":1,\"da");
+        fs::write(&file, text).unwrap();
+        record(&home, &who(1), &[usage(MARCH + 1, "b", 1)]).unwrap();
+        let found = whole_period(&home, MARCH);
+        assert_eq!((found.lines, found.skipped, found.counts.input), (2, 1, 2));
+        fs::remove_dir_all(home.root()).unwrap();
+    }
+
+    #[test]
     fn two_writers_appending_at_once_do_not_corrupt_lines() {
         let home = scratch("writers");
         let handles: Vec<_> = (1..=2)
@@ -512,6 +712,67 @@ mod tests {
         assert_eq!(backfill(&home, &agents).unwrap(), 0, "never again");
         let found = whole_period(&home, MARCH);
         assert_eq!((found.lines, found.counts.input, found.counts.output), (2, 100, 50));
+        fs::remove_dir_all(home.root()).unwrap();
+    }
+
+    fn new_agent(store: &Store, name: &str) -> AgentRecord {
+        store
+            .create_agent(crate::model::NewAgent {
+                session: "default".into(),
+                name: name.into(),
+                kind: AgentKind::Claude,
+                cwd: PathBuf::from("/work/app"),
+                task: String::new(),
+            })
+            .unwrap()
+    }
+
+    fn with_input(store: &Store, mut record: AgentRecord, input: u64) -> AgentRecord {
+        record.tokens.total = Counts { input, output: 0, cache_read: 0, cache_write: 0 };
+        store.save_agent(&record).unwrap();
+        record
+    }
+
+    #[test]
+    fn the_backfill_includes_the_agents_in_the_trash() {
+        let home = scratch("backfill-trash");
+        let store = Store::open(home.clone()).unwrap();
+        let live = with_input(&store, new_agent(&store, "live"), 10);
+        let gone = with_input(&store, new_agent(&store, "gone"), 20);
+        trash::put(&store, None, &[(gone.id, None)], now_ms()).unwrap();
+        assert_eq!(backfill_stored(&store, "pc").unwrap(), 2);
+        assert_eq!(backfill_stored(&store, "pc").unwrap(), 0);
+        let found = whole_period(&home, live.created_at_ms.max(gone.created_at_ms));
+        assert_eq!((found.lines, found.counts.input), (2, 30));
+        fs::remove_dir_all(home.root()).unwrap();
+    }
+
+    #[test]
+    fn settling_an_agent_before_it_goes_records_what_the_last_tick_missed_once() {
+        let home = scratch("settle");
+        let store = Store::open(home.clone()).unwrap();
+        let mut record = new_agent(&store, "last");
+        record.conversation_id = Some("abc-1".into());
+        store.save_agent(&record).unwrap();
+        let claude = home.root().join("claude");
+        let project = claude.join("projects").join("p");
+        fs::create_dir_all(&project).unwrap();
+        let stamp = "2026-03-10T08:53:20Z";
+        let line = |id: &str, input: u64| {
+            format!(
+                "{{\"type\":\"assistant\",\"timestamp\":\"{stamp}\",\"message\":{{\"id\":\"{id}\",\"model\":\"claude-opus\",\"usage\":{{\"input_tokens\":{input},\"output_tokens\":1,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}}}}}}
+"
+            )
+        };
+        fs::write(project.join("abc-1.jsonl"), format!("{}{}", line("m1", 10), line("m2", 5))).unwrap();
+        let who = who_of(&record, "pc");
+        settle(&store, &record, &who, Some(&claude), None);
+        let found = totals(&home, "2026-03-10", "2026-03-10").unwrap();
+        assert_eq!((found.lines, found.counts.input), (2, 15));
+        let saved = store.load_agent(record.id).unwrap();
+        assert_eq!(saved.tokens.total.input, 15, "the agent record carries what was read");
+        settle(&store, &saved, &who, Some(&claude), None);
+        assert_eq!(totals(&home, "2026-03-10", "2026-03-10").unwrap().lines, 2);
         fs::remove_dir_all(home.root()).unwrap();
     }
 }

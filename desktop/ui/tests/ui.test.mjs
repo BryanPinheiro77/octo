@@ -5514,8 +5514,8 @@ function spendReport(overrides) {
     projects: { rows: [{ project: 'acme/web', ...spendUse({ cost: 5_200_000 }) }], others: null },
     agents: {
       rows: [
-        { id: 1, name: 'checkout-redesign', kind: 'claude', deleted: false, ...spendUse({ cost: 5_200_000 }) },
-        { id: 2, name: 'old-refactor', kind: 'claude', deleted: true, ...spendUse({ cost: 845_000 }) },
+        { id: 1, name: 'checkout-redesign', kind: 'claude', project: 'acme/web', deleted: false, ...spendUse({ cost: 5_200_000 }) },
+        { id: 2, name: 'old-refactor', kind: 'claude', project: 'lab/infra', deleted: true, ...spendUse({ cost: 845_000 }) },
       ],
       others: null,
     },
@@ -5533,7 +5533,10 @@ test('spend money comes from micro-dollars with two decimals, more under a cent,
   assert.equal(money(4_200, 'en'), '$0.0042', 'a value under a cent keeps its digits');
   assert.equal(money(40, 'en'), '<$0.0001');
   assert.equal(money(10_000, 'en'), '$0.01');
-  assert.equal(money(185_900_000, 'pt-BR'), '$185,90');
+  assert.equal(money(185_900_000, 'pt-BR'), '$185.90', 'the same string whatever the language of the app');
+  assert.equal(money(1_005_000), '$1.01', 'half up in micro-dollars, not a float');
+  for (const [micro, shown] of JSON.parse(rust('tests/money-vectors.json'))) assert.equal(money(micro), shown, String(micro));
+  assert.equal(sidebarMoney(12_345_000_000, 'pt-BR'), '$12,345');
   assert.equal(sidebarMoney(185_900_000, 'en'), '$186');
   assert.equal(sidebarMoney(4_500_000, 'en'), '$4.50');
   assert.equal(tokenCount(412_800_000, 'en'), '412.8M');
@@ -5542,6 +5545,28 @@ test('spend money comes from micro-dollars with two decimals, more under a cent,
   assert.equal(tokenCount(999, 'en'), '999');
   assert.equal(tokenCount(999_970, 'en'), '1.0M');
   assert.equal(tokenCount(undefined, 'en'), '0');
+});
+
+test('the tip of a day lists its models by cost, with "(unknown)", "no price" and the others folded in', async () => {
+  const { dayTip, spendDays } = await import('../js/spendview.js');
+  const dayModels = [{ day: '2026-12-08', rows: [{ model: 'claude-opus-4', cost: 8_200_000, unpriced: false }, { model: '', cost: 0, unpriced: true }], others: { keys: 3, cost: 1_300_000, unpriced: false } }];
+  const days = spendDays(spendReport({ dayModels }));
+  assert.equal(days[0].models, null);
+  const tip = dayTip(days[2]);
+  assert.deepEqual(tip.lines, [['claude-opus-4', '$8.20'], ['(unknown)', 'no price'], ['3 more', '$1.30']]);
+  assert.equal(tip.unpriced, false, 'each model says it already');
+  assert.equal(dayTip(days[0]).lines.length, 4, 'a core without the breakdown keeps the token lines');
+});
+
+test('the agent rows show their project and a share bar, and the Spend page waits for a remote that knows it', async () => {
+  const { spendCapable, SPEND_SINCE } = await import('../js/spendview.js');
+  assert.equal(SPEND_SINCE, '0.2.63');
+  assert.equal(spendCapable('0.2.62', true), false);
+  assert.equal(spendCapable('0.2.63', true), true);
+  assert.equal(spendCapable('0.3.0', true), true);
+  assert.equal(spendCapable('', true), false);
+  assert.equal(spendCapable('0.1.0', false), true, 'this computer always has it');
+  assert.match(rust('desktop/ui/js/main.js'), /capable: \(\) => spendCapable\(state\.version, REMOTE\)/);
 });
 
 test('spend days are filled with zeros between the first and the last day of the period', async () => {
@@ -5742,6 +5767,8 @@ test('the Spend screen draws the totals, the notice, the unpriced pill, the dele
   assert.equal(byClass('spend-pill').length, 1, 'only the model with no price at all');
   assert.equal(byClass('spend-pill')[0].text, 'no price');
   assert.deepEqual(byClass('spend-tag').map((node) => node.text), ['deleted']);
+  assert.deepEqual(byClass('spend-project').map((node) => node.text), ['acme/web', 'lab/infra']);
+  assert.equal(byClass('spend-share').filter((node) => node.className.includes('narrow')).length, 2, 'each agent has its share bar');
   assert.equal(byClass('spend-row').filter((node) => node.className.includes('deleted')).length, 1);
   assert.deepEqual(byClass('more').map((node) => node.text), ['3 more']);
   assert.equal(byClass('spend-col-bar').length, 30);

@@ -1681,6 +1681,9 @@ button.octo-line:hover, button.octo-line.selected { background: var(--color-surf
 .spend-fill { flex: 1; min-width: 0; }
 .spend-name.more { color: var(--color-text-muted); font-family: var(--font-sans); font-size: var(--text-base); line-height: 18px; }
 .spend-share { flex: 1; min-width: 0; height: 6px; }
+.spend-share.narrow { flex: 0 0 96px; }
+.spend-where { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
+.spend-project { min-width: 0; overflow: hidden; color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .spend-share-fill { display: block; height: 6px; border-radius: 3px; background: var(--color-accent); }
 .spend-share-fill.muted { background: var(--color-text-faint); }
 .spend-tokens { width: 76px; flex-shrink: 0; color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 16px; text-align: right; }

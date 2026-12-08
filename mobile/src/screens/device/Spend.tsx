@@ -6,7 +6,7 @@ import { label } from '../../core/agents';
 import type { SpendAgent, SpendCut, SpendModel, SpendOthers, SpendReport } from '../../core/protocol';
 import { useStore } from '../../core/store';
 import type { SpendFeed, SpendPeriod } from '../../core/spend';
-import { bars, countOf, dayLabel, deletedAgents, isEmpty, money, peak, perDay, PERIODS, seeAll, shown, tokenText, tokenTotal, unpricedLine } from '../../core/spend';
+import { agentNote, bars, countOf, dayLabel, dayModelsLine, deletedAgents, isEmpty, modelName, money, peak, perDay, PERIODS, seeAll, shown, tokenText, tokenTotal, unpricedLine } from '../../core/spend';
 import { mix } from '../../theme/color';
 import { useStyles } from '../../theme/styles';
 import { useTheme } from '../../theme/ThemeContext';
@@ -127,7 +127,7 @@ function Models({ cut }: { cut: SpendCut<SpendModel> }) {
         <View key={row.model} style={s.row}>
           <View style={s.rowText}>
             <Text style={s.rowName} numberOfLines={1}>
-              {row.model}
+              {modelName(row.model)}
             </Text>
             <Text style={s.rowNote}>{`${tokenText(tokenTotal(row.tokens))} tokens`}</Text>
           </View>
@@ -152,7 +152,7 @@ function AgentRow({ row }: { row: SpendAgent }) {
           {row.name}
         </Text>
         <View style={s.noteLine}>
-          <Text style={s.rowNote}>{label(row.kind)}</Text>
+          <Text style={s.rowNote}>{agentNote(row, label(row.kind))}</Text>
           {row.deleted ? (
             <View style={s.tag}>
               <Text style={s.tagText}>deleted</Text>
@@ -182,9 +182,12 @@ function Agents({ cut }: { cut: SpendCut<SpendAgent> }) {
 
 function Chart({ report }: { report: SpendReport }) {
   const s = useStyles(styles);
+  const [picked, setPicked] = useState<string | null>(null);
   const first = report.days[0];
   const last = report.days[report.days.length - 1];
   if (!first || !last) return null;
+  const day = report.days.find(item => item.day === picked) || null;
+  const detail = day ? dayModelsLine(report, day.day) : null;
   return (
     <View style={s.chart}>
       <View style={s.chartHead}>
@@ -193,11 +196,12 @@ function Chart({ report }: { report: SpendReport }) {
       </View>
       <View style={s.plot}>
         {bars(report, CHART).map(bar => (
-          <View key={bar.day} style={s.slot}>
+          <Press key={bar.day} style={s.slot} onPress={() => setPicked(picked === bar.day ? null : bar.day)} label={`${dayLabel(bar.day)} ${money(report.days.find(item => item.day === bar.day)?.cost || 0)}`}>
             <View style={[s.bar, { height: bar.height }]} />
-          </View>
+          </Press>
         ))}
       </View>
+      {day ? <Text style={s.statNote}>{`${dayLabel(day.day)} · ${money(day.cost)}${detail ? ` · ${detail}` : ''}`}</Text> : null}
       <View style={s.axis}>
         <Text style={s.axisText}>{dayLabel(first.day)}</Text>
         {first.day === last.day ? null : <Text style={s.axisText}>{dayLabel(last.day)}</Text>}
