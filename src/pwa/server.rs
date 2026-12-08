@@ -32,6 +32,7 @@ pub const MAX_CONNECTIONS: usize = 8;
 pub const UNPAIRED: u16 = 4001;
 pub const OUTDATED: u16 = 4002;
 pub const REPLACED: u16 = 4003;
+pub const UNKNOWN_ACTION: &str = "this Octo does not know that action; update it";
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -548,7 +549,7 @@ impl Phone {
                     let plain = self.channel.open(&frame).map_err(io::Error::other)?;
                     match serde_json::from_slice::<PhoneMsg>(&plain) {
                         Ok(message) => peer.handle(message, self)?,
-                        Err(_) => peer.notice(self, Tone::Warn, "this Octo does not know that action; update it")?,
+                        Err(_) => peer.notice(self, Tone::Warn, UNKNOWN_ACTION)?,
                     }
                 }
                 Ok(Message::Ping(_) | Message::Pong(_)) => self.heard = Instant::now(),

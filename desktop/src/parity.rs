@@ -4,16 +4,13 @@ use orkai::commands::Remote;
 enum Parity {
     Ui(&'static str),
     Command(&'static [&'static str]),
-    Pending(&'static str),
 }
 
-const DEVICE_CARD: &str = "LUC-65";
-const PENDING_CARDS: [&str; 1] = [DEVICE_CARD];
-const BINARY_COMMANDS: [&str; 2] = ["update", "pwa"];
+const BINARY_COMMANDS: [&str; 4] = ["attach", "send", "update", "pwa"];
 
 const PARITY: &[(&str, Parity)] = &[
-    ("attach", Parity::Pending(DEVICE_CARD)),
-    ("send", Parity::Pending(DEVICE_CARD)),
+    ("attach", Parity::Command(&["attach"])),
+    ("send", Parity::Command(&["send"])),
     ("open_link", Parity::Ui("opens a link in the system browser")),
     ("commit_info", Parity::Command(&["commit"])),
     ("home_dir", Parity::Ui("default folder of the native folder picker")),
@@ -103,9 +100,6 @@ fn every_classification_is_justified() {
     for (name, parity) in PARITY {
         match parity {
             Parity::Ui(reason) => assert!(!reason.is_empty(), "{name} has no reason"),
-            Parity::Pending(card) => {
-                assert!(PENDING_CARDS.contains(card), "{name} is pending on {card}, which is not a known card")
-            }
             Parity::Command(path) => {
                 let first = path.first().copied().unwrap_or_default();
                 assert!(

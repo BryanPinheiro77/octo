@@ -474,7 +474,11 @@ pub fn send(store: &Store, id: AgentId, text: &str, submit: bool) -> io::Result<
 
 pub fn send_json(store: &Store, id: AgentId, text: &str, submit: bool) -> io::Result<()> {
     send(store, id, text, submit)?;
-    print_json(&Sent { id, submitted: submit })
+    print_sent(id, submit)
+}
+
+pub fn print_sent(id: AgentId, submitted: bool) -> io::Result<()> {
+    print_json(&Sent { id, submitted })
 }
 
 #[derive(Serialize)]
@@ -679,7 +683,7 @@ pub fn logs(store: &Store, id: AgentId, lines: Option<usize>) -> io::Result<()> 
     Ok(())
 }
 
-struct RawGuard;
+pub(crate) struct RawGuard;
 
 impl Drop for RawGuard {
     fn drop(&mut self) {

@@ -11,6 +11,7 @@ const TERMINAL_STREAM: &str = "terminal stream of the open agent, covered by the
 
 const PARITY: &[(&str, Parity)] = &[
     ("Sync", Parity::Exempt("connection handshake, not a feature")),
+    ("Call", Parity::Command(&["call", "{}"])),
     ("Device", Parity::Exempt("connection metadata of the phone, not a feature")),
     ("Open", Parity::Exempt(TERMINAL_STREAM)),
     ("Close", Parity::Exempt(TERMINAL_STREAM)),

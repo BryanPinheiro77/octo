@@ -288,6 +288,10 @@ impl Devices {
         }
     }
 
+    pub fn status(&self, id: &str) -> Option<Status> {
+        lock(&self.inner).links.get(id).map(Remote::status)
+    }
+
     pub fn watch(&self, id: &str, window: Box<dyn Outbox + Send>) -> Result<(), String> {
         let inner = lock(&self.inner);
         for (other, remote) in &inner.links {

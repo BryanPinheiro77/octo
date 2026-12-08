@@ -476,6 +476,25 @@ orkai pwa [--tunnel cloudflare|tailscale]   liga o orkai PWA e imprime o QR code
 orkai pwa --stop · orkai pwa --new-code     desliga · esquece os celulares pareados
 ```
 
+### Rodando um comando em outro Octo (`--device`)
+
+Todo comando que trabalha com agentes, sessões, rotinas, perfis, views, lixeira, busca ou pastas aceita
+`--device <nome ou id>` e roda naquele dispositivo em vez deste computador: o Octo de outro computador adicionado por
+link ou um servidor Linux adicionado por ssh (veja `octo device list`). Usa o mesmo link criptografado da tela
+Dispositivos e imprime a resposta igual a uma execução local, inclusive `--json` e o código de saída.
+
+```text
+octo --device build-01 state --json
+octo --device build-01 start -k claude -C /srv/app "conserte o teste que falha"
+octo --device build-01 send 3 "continue"
+octo --device build-01 attach 3
+```
+
+As pastas são escritas como no dispositivo (`/caminho`, `~/caminho` ou `C:\caminho`). `settings`, `agents`,
+`defender`, `commit`, `device`, e `ls`, `new`, `wait`, `kill`, `rm`, `recover`, `logs`, `home`, `trust`, `update`,
+`pwa` e `mcp` ainda não rodam em um dispositivo e avisam. Um servidor que pede a senha do ssh precisa antes de
+`octo device unlock`.
+
 ## Agentes que iniciam agentes (`orkai mcp`)
 
 `orkai mcp` serve o orkai a um agente por [MCP](https://modelcontextprotocol.io), para que um agente possa

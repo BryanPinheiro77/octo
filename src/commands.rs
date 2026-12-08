@@ -6,6 +6,7 @@ use clap::{Args, Subcommand};
 use crate::call::{self, CALL_TIMEOUT};
 use crate::cli::print_json;
 use crate::model::{AgentId, AgentKind, DEFAULT_SESSION};
+use crate::on_device::Device;
 use crate::paths::{Home, expand_tilde};
 use crate::pwa::hub::Hub;
 use crate::pwa::protocol::{BridgeMsg, Overview, PhoneMsg, StartRequest};
@@ -50,8 +51,38 @@ fn text_file(path: &Path) -> io::Result<String> {
     std::fs::read_to_string(&full).map_err(|err| io::Error::new(err.kind(), format!("cannot read {full}: {err}")))
 }
 
-fn folder(path: &Option<PathBuf>) -> io::Result<String> {
-    absolute(path.as_deref().unwrap_or(Path::new(".")))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Here,
+    Device,
+}
+
+impl Place {
+    fn absolute(self, path: &Path) -> io::Result<String> {
+        match self {
+            Place::Here => absolute(path),
+            Place::Device => on_device_path(&path.to_string_lossy()),
+        }
+    }
+
+    fn folder(self, path: &Option<PathBuf>) -> io::Result<String> {
+        match (self, path) {
+            (Place::Here, path) => absolute(path.as_deref().unwrap_or(Path::new("."))),
+            (Place::Device, None) => Ok(String::new()),
+            (Place::Device, Some(path)) => on_device_path(&path.to_string_lossy()),
+        }
+    }
+}
+
+fn on_device_path(text: &str) -> io::Result<String> {
+    let full = text.starts_with(['/', '\\', '~']) || text.chars().nth(1) == Some(':');
+    if !full {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{text} is not a full path; on a device give the folder as /path, ~/path or C:\\path"),
+        ));
+    }
+    Ok(text.to_string())
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -87,11 +118,17 @@ pub struct StartArgs {
 }
 
 impl StartArgs {
-    fn request(&self) -> io::Result<StartRequest> {
+    fn request(&self, place: Place) -> io::Result<StartRequest> {
+        if place == Place::Device && !self.attachments.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "files cannot be attached to a task on a device yet",
+            ));
+        }
         Ok(StartRequest {
             kind: self.kind,
             session: self.session.clone(),
-            cwd: folder(&self.cwd)?,
+            cwd: place.folder(&self.cwd)?,
             task: self.task.join(" "),
             worktree: self.worktree,
             bypass: self.bypass,
@@ -496,12 +533,16 @@ pub enum Request {
 
 impl Remote {
     pub fn request(self) -> io::Result<Request> {
+        self.request_at(Place::Here)
+    }
+
+    pub fn request_at(self, place: Place) -> io::Result<Request> {
         let message = match self {
             Remote::Call { message } => serde_json::from_str(&message)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, format!("invalid request: {err}")))?,
             Remote::State => return Ok(Request::State),
             Remote::Usage => return Ok(Request::Usage),
-            Remote::Start(args) => PhoneMsg::Start(args.request()?),
+            Remote::Start(args) => PhoneMsg::Start(args.request(place)?),
             Remote::Agent { command } => command.message(),
             Remote::Session { command } => command.message(),
             Remote::Queue { command } => command.message(),
@@ -512,7 +553,7 @@ impl Remote {
                 PhoneMsg::FolderSearch { root, query, hidden, seq: NO_SEQUENCE }
             }
             Remote::MakeFolder { parent, name } => PhoneMsg::MakeFolder { parent, name, seq: NO_SEQUENCE },
-            Remote::Skills { kind, cwd } => PhoneMsg::Skills { kind, cwd: folder(&cwd)? },
+            Remote::Skills { kind, cwd } => PhoneMsg::Skills { kind, cwd: place.folder(&cwd)? },
             Remote::Models { kind } => PhoneMsg::Models { kind },
             Remote::Skill {
                 command:
@@ -520,7 +561,7 @@ impl Remote {
             } => PhoneMsg::Skill {
                 kind,
                 session,
-                cwd: folder(&cwd)?,
+                cwd: place.folder(&cwd)?,
                 name,
                 args: args.join(" "),
                 worktree,
@@ -531,15 +572,15 @@ impl Remote {
             },
             Remote::Race(args) => PhoneMsg::Race {
                 session: args.session,
-                cwd: folder(&args.cwd)?,
+                cwd: place.folder(&args.cwd)?,
                 race: args.line.join(" "),
                 bypass: args.bypass,
                 remote_control: args.remote_control,
             },
             Remote::Project { command: ProjectCommand::Trust { cwd, command } } => {
-                PhoneMsg::Trust { cwd: folder(&cwd)?, command }
+                PhoneMsg::Trust { cwd: place.folder(&cwd)?, command }
             }
-            Remote::Routine { command } => return command.request(),
+            Remote::Routine { command } => return command.request(place),
             Remote::Profile { command } => return command.request(),
             Remote::View { command } => return Ok(command.request()),
             Remote::Mute { command } => return Ok(command.request()),
@@ -569,6 +610,32 @@ impl Remote {
             Request::Local(local) => local.run(&hub, json),
             Request::Patch(patch) => call::report(&call::call(&hub, patch.resolve(&hub), CALL_TIMEOUT)?, json),
             Request::Message(message) => call::report(&call::call(&hub, message, CALL_TIMEOUT)?, json),
+        }
+    }
+}
+
+impl Remote {
+    pub fn run_on(self, home: &Home, device: &str, json: bool) -> io::Result<()> {
+        let request = self.request_at(Place::Device)?;
+        if let Request::Local(local) = request {
+            return Err(local.unavailable_on_device());
+        }
+        let device = Device::open(home, device)?;
+        match request {
+            Request::State if json => print_json(&device.overview()?),
+            Request::State => {
+                print_overview(&device.overview()?);
+                Ok(())
+            }
+            Request::Usage => call::report(&[BridgeMsg::Usage { entries: device.usage()? }], json),
+            Request::List(listing) => listing.show(&device.overview()?, json),
+            Request::Patch(patch) => {
+                let message =
+                    patch.resolve_with(|id| device.routine(id), |id| device.profile(id), |id| device.view(id));
+                call::report(&device.call(message, CALL_TIMEOUT)?, json)
+            }
+            Request::Message(message) => call::report(&device.call(message, CALL_TIMEOUT)?, json),
+            Request::Local(local) => Err(local.unavailable_on_device()),
         }
     }
 }
@@ -1072,5 +1139,77 @@ mod tests {
         assert!(parsed(&["search", "--want", "everything", "x"]).is_err());
         assert!(parsed(&["queue", "add", "3"]).is_err());
         assert!(parsed(&["agent", "peek"]).is_err());
+    }
+
+    fn on_device(args: &[&str]) -> io::Result<Request> {
+        let mut line = vec!["octo"];
+        line.extend_from_slice(args);
+        Probe::try_parse_from(line).unwrap().remote.request_at(Place::Device)
+    }
+
+    #[test]
+    fn on_a_device_folders_are_kept_as_given_and_never_made_absolute_here() {
+        let Request::Message(PhoneMsg::Start(request)) = on_device(&["start", "-C", "/srv/app", "task"]).unwrap()
+        else {
+            panic!("start is a message");
+        };
+        assert_eq!(request.cwd, "/srv/app");
+        let Request::Message(PhoneMsg::Start(request)) = on_device(&["start", "-C", "~/app", "task"]).unwrap() else {
+            panic!("start is a message");
+        };
+        assert_eq!(request.cwd, "~/app");
+        let Request::Message(PhoneMsg::Start(request)) = on_device(&["start", "task"]).unwrap() else {
+            panic!("start is a message");
+        };
+        assert_eq!(request.cwd, "", "the device picks its own default folder");
+        let Request::Message(PhoneMsg::Skills { cwd, .. }) =
+            on_device(&["skills", "claude", "-C", r"C:\work"]).unwrap()
+        else {
+            panic!("skills is a message");
+        };
+        assert_eq!(cwd, r"C:\work");
+    }
+
+    #[test]
+    fn on_a_device_a_relative_folder_or_an_attached_file_is_refused_before_anything_runs() {
+        for args in [
+            &["start", "-C", "app", "task"][..],
+            &["start", "-C", "../app", "task"],
+            &["routine", "add", "a", "--daily", "09:00", "--folder", "app"],
+            &["project", "trust", "-C", "app"],
+        ] {
+            let err = on_device(args).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{args:?}");
+            assert!(err.to_string().contains("full path"), "{err}");
+        }
+        let err = on_device(&["start", "--attach", "/tmp/a.png", "task"]).unwrap_err();
+        assert!(err.to_string().contains("cannot be attached"), "{err}");
+    }
+
+    #[test]
+    fn what_has_no_message_to_carry_it_says_so_instead_of_running_here() {
+        for (args, name) in [
+            (&["settings", "show"][..], "settings"),
+            (&["settings", "set", "a", "b"], "settings"),
+            (&["agents", "list"], "agents"),
+            (&["agents", "updates"], "agents"),
+            (&["defender", "status"], "defender"),
+            (&["commit", "1", "abc"], "commit"),
+        ] {
+            let Request::Local(local) = on_device(args).unwrap() else { panic!("{args:?} is local") };
+            assert_eq!(local.unavailable_on_device().to_string(), format!("{name} cannot run on a device yet"));
+        }
+        let Request::Local(local) = on_device(&["device", "list"]).unwrap() else { panic!("device is local") };
+        assert!(local.unavailable_on_device().to_string().contains("leave out --device"));
+    }
+
+    #[test]
+    fn a_patch_reads_what_it_changes_from_wherever_the_data_lives() {
+        let Request::Patch(patch) = parsed(&["view", "edit", "3", "--sort", "name"]).unwrap() else {
+            panic!("view edit is a patch");
+        };
+        let current = crate::views::SavedView { filter: "waiting".into(), ..crate::views::SavedView::default() };
+        let message = patch.resolve_with(|_| None, |_| None, |id| (id == 3).then_some(current));
+        assert_eq!(message, PhoneMsg::UpdateView { id: 3, filter: "waiting".into(), sort: "name".into() });
     }
 }

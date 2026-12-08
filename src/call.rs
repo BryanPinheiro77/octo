@@ -122,6 +122,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn until_done(replies: &Receiver<Event>) -> Vec<BridgeMsg> {
+        let mut seen = Vec::new();
+        while let Ok(Event::Reply(reply)) = replies.recv_timeout(Duration::from_secs(10)) {
+            let done = matches!(reply, BridgeMsg::Done { .. });
+            seen.push(reply);
+            if done {
+                break;
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn a_wrapped_request_answers_and_then_says_it_is_done() {
+        let (hub, dir) = hub("wrapped");
+        let (reply, replies) = mpsc::channel();
+        let wrapped = |id, message| PhoneMsg::Call { id, message: Box::new(message) };
+        actions::handle(&hub, wrapped(3, PhoneMsg::Session { name: "team".into() }), &reply);
+        let seen = until_done(&replies);
+        assert!(matches!(seen.as_slice(), [BridgeMsg::Notice { tone: Tone::Success, .. }, BridgeMsg::Done { id: 3 }]));
+        actions::handle(&hub, wrapped(4, PhoneMsg::Seen { agent: 999 }), &reply);
+        assert_eq!(until_done(&replies), vec![BridgeMsg::Done { id: 4 }], "a request with no reply still ends");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_request_that_never_finishes_times_out_and_keeps_nothing() {
         let (held, replies) = mpsc::channel();

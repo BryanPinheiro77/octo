@@ -25,6 +25,7 @@ pub mod models;
 pub mod mute;
 pub mod nested_resume;
 pub mod notify;
+pub mod on_device;
 pub mod orchestrator;
 pub mod paths;
 pub mod profiles;

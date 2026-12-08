@@ -32,6 +32,10 @@ pub enum Greeting {
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum PhoneMsg {
     Sync,
+    Call {
+        id: u64,
+        message: Box<PhoneMsg>,
+    },
     Device {
         #[serde(default)]
         model: Option<String>,
@@ -461,6 +465,9 @@ pub enum BridgeMsg {
     Link {
         url: String,
     },
+    Done {
+        id: u64,
+    },
     Skills {
         kind: AgentKind,
         cwd: String,
@@ -863,9 +870,19 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_call_is_told_by_its_id() {
+        assert_eq!(serde_json::to_string(&BridgeMsg::Done { id: 7 }).unwrap(), r#"{"type":"done","id":7}"#);
+        assert_eq!(serde_json::from_str::<BridgeMsg>(r#"{"type":"done","id":7}"#).unwrap(), BridgeMsg::Done { id: 7 });
+    }
+
+    #[test]
     fn phone_messages_read_the_way_the_app_writes_them() {
         let cases = [
             (r#"{"type":"sync"}"#, PhoneMsg::Sync),
+            (
+                r#"{"type":"call","id":7,"message":{"type":"session","name":"team"}}"#,
+                PhoneMsg::Call { id: 7, message: Box::new(PhoneMsg::Session { name: "team".into() }) },
+            ),
             (
                 r#"{"type":"device","model":"Pixel 8","osVersion":"14","standalone":true,"client":"tab-1"}"#,
                 PhoneMsg::Device {

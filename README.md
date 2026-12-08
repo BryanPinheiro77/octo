@@ -473,6 +473,24 @@ orkai pwa [--tunnel cloudflare|tailscale]   turns on the orkai PWA and prints th
 orkai pwa --stop · orkai pwa --new-code     turns it off · forgets the paired phones
 ```
 
+### Running a command on another Octo (`--device`)
+
+Any command that works on agents, sessions, routines, profiles, views, the trash, search or folders takes
+`--device <name or id>` and runs on that device instead of this computer: another computer's Octo added by link or a
+Linux server added over ssh (see `octo device list`). It uses the same encrypted link as the Devices screen and prints
+the reply exactly like a local run, including `--json` and the exit code.
+
+```text
+octo --device build-01 state --json
+octo --device build-01 start -k claude -C /srv/app "fix the failing test"
+octo --device build-01 send 3 "go on"
+octo --device build-01 attach 3
+```
+
+Folders are written as they are on the device (`/path`, `~/path` or `C:\path`). `settings`, `agents`, `defender`,
+`commit`, `device`, and `ls`, `new`, `wait`, `kill`, `rm`, `recover`, `logs`, `home`, `trust`, `update`, `pwa` and
+`mcp` cannot run on a device yet and say so. A server that asks for its ssh password needs `octo device unlock` first.
+
 ## Agents that start agents (`orkai mcp`)
 
 `orkai mcp` serves orkai to an agent over [MCP](https://modelcontextprotocol.io), so one agent can lead:

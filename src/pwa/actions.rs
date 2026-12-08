@@ -69,6 +69,7 @@ fn reported(done: Result<(), String>, reply: &Sender<Event>) {
 
 pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
     match message {
+        PhoneMsg::Call { id, message } => call(hub, id, *message, reply),
         PhoneMsg::Stop { agent } => stop(hub, agent, reply),
         PhoneMsg::Remove { agent } => remove(hub, agent, reply),
         PhoneMsg::Erase { agent } => erase(hub, agent, reply),
@@ -199,6 +200,21 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         | PhoneMsg::LinkAt { .. }
         | PhoneMsg::Scroll { .. } => {}
     }
+}
+
+fn call(hub: &Arc<Hub>, id: u64, message: PhoneMsg, reply: &Sender<Event>) {
+    let (hub, reply) = (Arc::clone(hub), reply.clone());
+    spawn("orkai-pwa-call", move || {
+        let (answers, answered) = mpsc::channel();
+        handle(&hub, message, &answers);
+        drop(answers);
+        for event in answered {
+            if reply.send(event).is_err() {
+                return;
+            }
+        }
+        let _ = reply.send(Event::Reply(BridgeMsg::Done { id }));
+    });
 }
 
 fn orchestrate(hub: &Arc<Hub>, command: PhoneMsg, reply: &Sender<Event>) {

@@ -9,6 +9,7 @@ use orkai::commands::Remote;
 use orkai::config::Config;
 use orkai::launch::Launcher;
 use orkai::model::{AgentId, AgentKind, DEFAULT_SESSION};
+use orkai::on_device::Device;
 use orkai::paths::Home;
 use orkai::pwa::tunnel::TunnelKind;
 use orkai::store::Store;
@@ -23,6 +24,13 @@ use orkai::{cli, mcp, tui, update};
 struct Cli {
     #[arg(long, global = true, help = "Print the result as one JSON document")]
     json: bool,
+    #[arg(
+        long,
+        global = true,
+        value_name = "NAME_OR_ID",
+        help = "Run the command on another Octo: a device of `octo device list`"
+    )]
+    device: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -119,12 +127,45 @@ fn launcher(store: Store) -> std::io::Result<Launcher> {
     Launcher::new(store, config, &exe)
 }
 
-fn run(command: Option<Command>, json: bool) -> std::io::Result<()> {
+fn cannot_run_on_a_device(name: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{name} cannot run on a device yet"))
+}
+
+fn run_on_device(command: Option<Command>, home: &Home, device: &str, json: bool) -> std::io::Result<()> {
+    match command {
+        Some(Command::Remote(remote)) => remote.run_on(home, device, json),
+        Some(Command::Attach { .. }) if json => Err(cli::json_unsupported("attach")),
+        Some(Command::Attach { id }) => Device::open(home, device)?.attach(id),
+        Some(Command::Send { id, no_enter, text }) => {
+            Device::open(home, device)?.send(id, &text.join(" "), !no_enter, json)
+        }
+        Some(Command::Ls { .. }) => Err(cannot_run_on_a_device("ls (use state)")),
+        Some(Command::Sessions) => Err(cannot_run_on_a_device("sessions (use state)")),
+        Some(Command::New { .. }) => Err(cannot_run_on_a_device("new (use start)")),
+        Some(Command::Wait { .. }) => Err(cannot_run_on_a_device("wait")),
+        Some(Command::Kill { .. }) => Err(cannot_run_on_a_device("kill (use agent stop)")),
+        Some(Command::Rm { .. }) => Err(cannot_run_on_a_device("rm (use agent remove)")),
+        Some(Command::Recover { .. }) => Err(cannot_run_on_a_device("recover (use session recover)")),
+        Some(Command::Logs { .. }) => Err(cannot_run_on_a_device("logs")),
+        Some(Command::Home) => Err(cannot_run_on_a_device("home")),
+        Some(Command::Trust { .. }) => Err(cannot_run_on_a_device("trust (use project trust)")),
+        Some(Command::Pwa { .. }) => Err(cannot_run_on_a_device("pwa")),
+        Some(Command::Update) => Err(cannot_run_on_a_device("update")),
+        Some(Command::Mcp) => Err(cannot_run_on_a_device("mcp")),
+        Some(Command::Internal(_)) => Err(cannot_run_on_a_device("internal commands")),
+        None => Err(cannot_run_on_a_device("the interactive terminal")),
+    }
+}
+
+fn run(command: Option<Command>, json: bool, device: Option<String>) -> std::io::Result<()> {
     let command = match command {
         Some(Command::Internal(internal)) => return internal.run(),
         other => other,
     };
     let store = Store::open(Home::resolve()?)?;
+    if let Some(device) = device {
+        return run_on_device(command, store.home(), &device, json);
+    }
     match command {
         None if json => Err(cli::json_unsupported("the interactive terminal")),
         Some(Command::Attach { .. }) if json => Err(cli::json_unsupported("attach")),
@@ -202,7 +243,7 @@ fn main() -> ExitCode {
             return code;
         }
     }
-    match run(cli.command, cli.json) {
+    match run(cli.command, cli.json, cli.device) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) if call::is_reported(&err) => ExitCode::FAILURE,
         Err(err) if cli.json => {

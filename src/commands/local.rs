@@ -178,6 +178,24 @@ fn print_commit(info: &worktree::CommitInfo, json: bool) -> io::Result<()> {
 }
 
 impl Local {
+    pub fn unavailable_on_device(self) -> io::Error {
+        let name = match self {
+            Local::ShowSettings | Local::SetSetting { .. } => "settings",
+            Local::ListAgents
+            | Local::InstallAgent { .. }
+            | Local::RecheckAgents
+            | Local::AgentVersion(_)
+            | Local::AgentUpdates
+            | Local::UpdateAgent { .. } => "agents",
+            Local::DefenderStatus | Local::DefenderExclude | Local::DefenderSkip => "defender",
+            Local::CommitInfo { .. } => "commit",
+            Local::Device(_) => {
+                return refused("device commands manage the devices of this computer; leave out --device".into());
+            }
+        };
+        refused(format!("{name} cannot run on a device yet"))
+    }
+
     pub fn run(self, hub: &Arc<Hub>, json: bool) -> io::Result<()> {
         match self {
             Local::ShowSettings => print_settings(hub, json),

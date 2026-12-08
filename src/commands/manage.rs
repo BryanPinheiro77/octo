@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
-use super::{Request, absolute, agent_kind, folder, text_file};
+use super::{Place, Request, agent_kind, text_file};
 use crate::cli::print_json;
 use crate::model::{AgentId, AgentKind};
 use crate::mute::{Channel, FocusOn, Rule, Target};
@@ -196,7 +196,7 @@ pub enum RoutineCommand {
 }
 
 impl RoutineCommand {
-    pub(super) fn request(self) -> io::Result<Request> {
+    pub(super) fn request(self, place: Place) -> io::Result<Request> {
         Ok(match self {
             RoutineCommand::List => Request::List(Listing::Routines),
             RoutineCommand::Show { id } => Request::Message(PhoneMsg::Routine { id }),
@@ -206,7 +206,7 @@ impl RoutineCommand {
                 Request::Message(PhoneMsg::SaveRoutine {
                     routine: routines::Draft {
                         name: add.name,
-                        folder: folder(&add.folder)?,
+                        folder: place.folder(&add.folder)?,
                         agent: add.agent,
                         instruction: add.instruction,
                         schedule,
@@ -218,7 +218,7 @@ impl RoutineCommand {
                 id: edit.id,
                 change: RoutineChange {
                     name: edit.name,
-                    folder: edit.folder.map(|path| absolute(&path)).transpose()?,
+                    folder: edit.folder.map(|path| place.absolute(&path)).transpose()?,
                     agent: edit.agent,
                     instruction: edit.instruction,
                     schedule: edit.schedule.schedule(),
@@ -537,17 +537,30 @@ pub enum Patch {
 
 impl Patch {
     pub fn resolve(self, hub: &Hub) -> PhoneMsg {
+        self.resolve_with(
+            |id| hub.routine(id),
+            |id| hub.profile(id),
+            |id| hub.views().views().iter().find(|view| view.id == id).cloned(),
+        )
+    }
+
+    pub fn resolve_with(
+        self,
+        routine: impl FnOnce(u64) -> Option<Routine>,
+        profile: impl FnOnce(u64) -> Option<Profile>,
+        view: impl FnOnce(u64) -> Option<SavedView>,
+    ) -> PhoneMsg {
         match self {
-            Patch::Routine { id, change } => match hub.routine(id) {
+            Patch::Routine { id, change } => match routine(id) {
                 Some(routine) => PhoneMsg::UpdateRoutine { id, routine: change.apply(routine) },
                 None => PhoneMsg::Routine { id },
             },
-            Patch::Profile { id, change } => match hub.profile(id) {
+            Patch::Profile { id, change } => match profile(id) {
                 Some(profile) => PhoneMsg::UpdateProfile { id, profile: change.apply(profile) },
                 None => PhoneMsg::Profile { id },
             },
             Patch::View { id, filter, sort } => {
-                let current = hub.views().views().iter().find(|view| view.id == id).cloned().unwrap_or_default();
+                let current = view(id).unwrap_or_default();
                 PhoneMsg::UpdateView {
                     id,
                     filter: filter.unwrap_or(current.filter),
