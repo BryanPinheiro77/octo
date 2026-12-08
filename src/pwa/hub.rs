@@ -51,6 +51,8 @@ use crate::worktree::{ChangeWatcher, Changes};
 pub const WATCH_EVERY: Duration = Duration::from_millis(500);
 const RESCAN_EVERY: Duration = Duration::from_secs(1);
 const SCAN_EVERY: Duration = Duration::from_secs(2);
+const SNAPSHOT_SETTLE: Duration = Duration::from_secs(3);
+const SNAPSHOT_POLL: Duration = Duration::from_millis(25);
 const FRESH_RECORD_MS: u64 = 60_000;
 const ROUTINES_EVERY: Duration = Duration::from_secs(30);
 const TRASH_EVERY: Duration = Duration::from_secs(300);
@@ -126,6 +128,10 @@ impl Tracked {
 
     fn attaching(&self) -> bool {
         matches!(self.link, Link::Connecting | Link::Live(_)) && self.status.is_none()
+    }
+
+    fn settling(&self) -> bool {
+        matches!(self.link, Link::Connecting) || self.attaching()
     }
 
     fn view(&self) -> AgentView {
@@ -1644,6 +1650,16 @@ impl Hub {
             .collect()
     }
 
+    pub fn snapshot(self: &Arc<Self>) -> Overview {
+        self.rescan();
+        let deadline = Instant::now() + SNAPSHOT_SETTLE;
+        while Instant::now() < deadline && self.inner().agents.values().any(Tracked::settling) {
+            thread::sleep(SNAPSHOT_POLL);
+        }
+        let inner = self.inner();
+        Overview { now: now_ms(), ..self.overview(&inner) }
+    }
+
     fn publish(&self) {
         let overview = {
             let mut inner = self.inner();
@@ -1888,33 +1904,33 @@ impl Hub {
         }
         let hub = Arc::clone(self);
         let _ = thread::Builder::new().name("orkai-pwa-usage".into()).spawn(move || {
-            let launcher = hub.launcher();
-            let config = launcher.config();
-            let results: Vec<_> = thread::scope(|scope| {
-                let fetches: Vec<_> = usage::PROVIDERS
-                    .iter()
-                    .map(|kind| (*kind, scope.spawn(move || usage::fetch(*kind, config))))
-                    .collect();
-                fetches.into_iter().filter_map(|(kind, fetch)| fetch.join().ok().map(|result| (kind, result))).collect()
-            });
-            let entries = {
-                let mut inner = hub.inner();
-                let now = now_ms();
-                let entries: Vec<UsageEntry> = results
-                    .into_iter()
-                    .filter_map(|(kind, result)| {
-                        let usage = inner.limits.entry(kind).or_default();
-                        usage.apply(result, now);
-                        usage_entry(kind, usage)
-                    })
-                    .collect();
-                inner.usage = Some(entries.clone());
-                inner.usage_at = Some(Instant::now());
-                inner.usage_busy = false;
-                entries
-            };
+            let entries = hub.fetch_usage();
+            hub.inner().usage_busy = false;
             hub.broadcast(&BridgeMsg::Usage { entries });
         });
+    }
+
+    pub fn fetch_usage(&self) -> Vec<UsageEntry> {
+        let launcher = self.launcher();
+        let config = launcher.config();
+        let results: Vec<_> = thread::scope(|scope| {
+            let fetches: Vec<_> =
+                usage::PROVIDERS.iter().map(|kind| (*kind, scope.spawn(move || usage::fetch(*kind, config)))).collect();
+            fetches.into_iter().filter_map(|(kind, fetch)| fetch.join().ok().map(|result| (kind, result))).collect()
+        });
+        let mut inner = self.inner();
+        let now = now_ms();
+        let entries: Vec<UsageEntry> = results
+            .into_iter()
+            .filter_map(|(kind, result)| {
+                let usage = inner.limits.entry(kind).or_default();
+                usage.apply(result, now);
+                usage_entry(kind, usage)
+            })
+            .collect();
+        inner.usage = Some(entries.clone());
+        inner.usage_at = Some(Instant::now());
+        entries
     }
 }
 

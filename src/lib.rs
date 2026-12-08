@@ -1,8 +1,10 @@
 pub mod browser;
+pub mod call;
 pub mod chat;
 pub mod cli;
 pub mod client;
 pub mod clipboard;
+pub mod commands;
 pub mod config;
 pub mod focus;
 pub mod folders;

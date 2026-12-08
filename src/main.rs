@@ -3,7 +3,9 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
+use orkai::call;
 use orkai::cli::{Internal, PwaAction, tunnel_kind};
+use orkai::commands::Remote;
 use orkai::config::Config;
 use orkai::launch::Launcher;
 use orkai::model::{AgentId, AgentKind, DEFAULT_SESSION};
@@ -106,6 +108,8 @@ enum Command {
     #[command(about = "Serve orkai to an agent over MCP (stdio), so it can start and follow other agents")]
     Mcp,
     #[command(flatten)]
+    Remote(Remote),
+    #[command(flatten)]
     Internal(Internal),
 }
 
@@ -175,6 +179,7 @@ fn run(command: Option<Command>, json: bool) -> std::io::Result<()> {
             };
             cli::pwa(&launcher(store)?, tunnel, action, json)
         }
+        Some(Command::Remote(remote)) => remote.run(store.home(), json),
         Some(Command::Internal(_)) => Ok(()),
     }
 }
@@ -196,6 +201,7 @@ fn main() -> ExitCode {
     }
     match run(cli.command, cli.json) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(err) if call::is_reported(&err) => ExitCode::FAILURE,
         Err(err) if cli.json => {
             cli::print_json_error(&err.to_string());
             ExitCode::FAILURE
