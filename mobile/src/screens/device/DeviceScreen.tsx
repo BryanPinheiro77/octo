@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -11,6 +11,7 @@ import { watching } from '../../core/nav';
 import { gateOf, octoCapable } from '../../core/octo';
 import type { Layout } from '../../core/settings';
 import { changeSettings, settings } from '../../core/settings';
+import { entryText, SpendFeed } from '../../core/spend';
 import { useSelect, useStore } from '../../core/store';
 import { inView } from '../../core/views';
 import { Workspace } from '../../core/workspace';
@@ -42,6 +43,7 @@ import { Header } from './Header';
 import { Octo, OctoEntry } from './Octo';
 import { Rings } from './Rings';
 import { Sessions } from './Sessions';
+import { Spend } from './Spend';
 import { Chips, Terminal } from './Terminal';
 import { ViewChips, ViewEmpty } from './ViewChips';
 import { Viewbar } from './Viewbar';
@@ -73,6 +75,7 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
   const keyboard = useKeyboard();
   const composer = useRef<ComposerHandle>(null);
   const scopeRef = useRef<DeviceScope | null>(null);
+  const [spending, setSpending] = useState(false);
 
   const workspace = useMemo(
     () =>
@@ -90,6 +93,9 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
   );
   useEffect(() => () => workspace.dispose(), [workspace]);
 
+  const spend = useMemo(() => new SpendFeed(link), [link]);
+  useEffect(() => () => spend.dispose(), [spend]);
+
   const scope = useMemo<DeviceScope>(() => ({ device, link, workspace }), [device, link, workspace]);
   const chat = useStore(workspace.chat);
   scopeRef.current = scope;
@@ -98,6 +104,7 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
   const { phase, overview, usage } = useStore(link.store);
   const layout = useStore(settings).layout;
   const octoReady = useSelect(workspace.octo.view, view => Boolean(view && gateOf(view) === 'ready'));
+  const month = useSelect(spend.store, state => state.month);
 
   useEffect(() => {
     if (wanted !== undefined) workspace.openAgent(wanted);
@@ -109,18 +116,31 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
   useEffect(() => () => watching.set(null), []);
 
   useEffect(() => {
+    if (phase === 'live') spend.prefetch();
+  }, [spend, phase]);
+
+  useEffect(() => {
+    if (!spending) return undefined;
+    spend.open();
+    return () => spend.close();
+  }, [spend, spending]);
+
+  useEffect(() => {
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       const shown = workspace.store.get().view;
-      if (shown === 'agent') workspace.leaveAgent();
+      if (spending) setSpending(false);
+      else if (shown === 'agent') workspace.leaveAgent();
       else if (shown === 'octo') workspace.leaveOcto();
       else onBack();
       return true;
     });
     return () => back.remove();
-  }, [workspace, onBack]);
+  }, [workspace, onBack, spending]);
 
   const stopped = STOPPED[phase];
   if (stopped) return <Pair kind={stopped} replace={device.id} onBack={onBack} onPaired={onPaired} onRetry={() => link.retryNow()} />;
+
+  if (spending) return <Spend feed={spend} host={overview ? overview.host : device.name} onBack={() => setSpending(false)} />;
 
   const setLayout = (mode: Layout) => {
     if (mode === layout) return;
@@ -188,7 +208,7 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
                   <View style={dimmed}>
                     <Needs agents={list} previews={state.previews} now={now} />
                     {octoCapable(link.version) ? <OctoEntry /> : null}
-                    <Rings entries={usage || []} now={now} onOpen={() => openUsage(link)} />
+                    <Rings entries={usage || []} now={now} spending={spend.capable() ? { text: entryText(month), onOpen: () => setSpending(true) } : undefined} onOpen={() => openUsage(link)} />
                     <Viewbar layout={layout} agents={list} onLayout={setLayout} />
                     {chosen && list.length && !shown.length ? (
                       <ViewEmpty name={chosen.name} />

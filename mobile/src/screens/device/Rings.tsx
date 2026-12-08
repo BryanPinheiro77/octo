@@ -10,11 +10,18 @@ import { useStyles } from '../../theme/styles';
 import { useReduced } from '../../theme/ThemeContext';
 import type { Theme } from '../../theme/tokens';
 import { CAPS, mono, sans, tracking } from '../../theme/type';
+import { Press } from '../../ui/Press';
 import { RingArt } from '../../ui/RingArt';
+
+type Spending = {
+  text: string;
+  onOpen: () => void;
+};
 
 type Props = {
   entries: UsageEntry[];
   now: number;
+  spending?: Spending;
   onOpen: () => void;
 };
 
@@ -51,6 +58,8 @@ const styles = (t: Theme) =>
     rings: { gap: 12, paddingTop: 4, paddingHorizontal: 18, paddingBottom: 6 },
     head: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
     caps: { ...mono(11), ...tracking(11, CAPS), color: t.textFaint },
+    link: { ...mono(11), color: t.link },
+    spend: { paddingLeft: 12, paddingBottom: 6, marginBottom: -6 },
     row: { flexDirection: 'row', justifyContent: 'space-between', gap: 6 },
     ring: { alignItems: 'center', gap: 6, width: 76 },
     name: { ...sans(13, 600, 16), color: t.text },
@@ -88,7 +97,7 @@ function Ring({ entry, now }: { entry: UsageEntry; now: number }) {
   );
 }
 
-export function Rings({ entries, now, onOpen }: Props) {
+export function Rings({ entries, now, spending, onOpen }: Props) {
   const s = useStyles(styles);
   useSecond();
   if (!entries.length) return null;
@@ -96,7 +105,13 @@ export function Rings({ entries, now, onOpen }: Props) {
     <Pressable style={s.rings} onPress={onOpen} accessibilityRole="button" accessibilityLabel="plan usage">
       <View style={s.head}>
         <Text style={s.caps}>PLAN USAGE</Text>
-        <Text style={s.caps}>details ›</Text>
+        {spending ? (
+          <Press style={s.spend} onPress={spending.onOpen} label="spend">
+            <Text style={s.link}>{spending.text}</Text>
+          </Press>
+        ) : (
+          <Text style={s.caps}>details ›</Text>
+        )}
       </View>
       <View style={s.row}>
         {entries.map(entry => (

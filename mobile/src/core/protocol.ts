@@ -107,6 +107,36 @@ export type UsageEntry = {
   problem: string | null;
 };
 
+export type SpendCounts = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+};
+
+export type SpendUse = {
+  tokens: SpendCounts;
+  cost: number;
+  unpriced: boolean;
+  runs: number;
+};
+
+export type SpendOthers = SpendUse & { keys: number };
+export type SpendCut<T> = { rows: T[]; others: SpendOthers | null };
+export type SpendDay = SpendUse & { day: string };
+export type SpendModel = SpendUse & { model: string };
+export type SpendAgent = SpendUse & { id: number; name: string; kind: AgentKind; deleted: boolean };
+export type SpendTotals = SpendUse & { lines: number; skipped: number; unpricedModels: string[] };
+
+export type SpendReport = {
+  from: string;
+  to: string;
+  totals: SpendTotals;
+  days: SpendDay[];
+  models: SpendCut<SpendModel>;
+  agents: SpendCut<SpendAgent>;
+};
+
 export type Screen = {
   agent: number;
   rows: number;
@@ -234,6 +264,7 @@ export type OrchestratorView = {
 export type Welcome = { type: 'welcome'; host: string; version: string };
 export type StateMsg = { type: 'state' } & Overview;
 export type UsageMsg = { type: 'usage'; entries: UsageEntry[] };
+export type SpendMsg = { type: 'spend' } & SpendReport;
 export type ScreenMsg = { type: 'screen' } & Screen;
 export type NoticeMsg = { type: 'notice'; text: string; tone: Tone };
 export type FoldersMsg = { type: 'folders'; seq: number; path: string; parent: string | null; dirs: Dir[]; repo: string | null; missing: boolean; truncated: boolean };
@@ -250,6 +281,7 @@ export type BridgeMsg =
   | Welcome
   | StateMsg
   | UsageMsg
+  | SpendMsg
   | ScreenMsg
   | NoticeMsg
   | FoldersMsg
@@ -310,6 +342,7 @@ export type PhoneMsg =
   | { type: 'peek'; agents: number[]; rows: number }
   | { type: 'chat'; agent: number; session: string | null; from: number }
   | AttachMsg
+  | { type: 'spend'; days: number }
   | { type: 'orchestrator' }
   | OrchestratorSetMsg
   | OrchestratorAnswerMsg
