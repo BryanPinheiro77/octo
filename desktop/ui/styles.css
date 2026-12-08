@@ -323,8 +323,8 @@ button.statusbar-item:hover { color: var(--color-text); }
 .sessions { display: flex; flex-direction: column; gap: 8px; }
 .sessions > .caps { padding: 0 8px; }
 .sessions-head { display: flex; align-items: center; justify-content: space-between; height: 14px; padding: 0 0 0 8px; }
-.sessions-head .icon-button { margin-right: -4px; }
-.sessions-head .icon-button[aria-expanded="true"] { background: var(--color-surface-raised); color: var(--color-text); }
+.sessions-head .icon-button { margin-right: -4px; border-radius: 8px; }
+.sessions-head .icon-button:hover, .sessions-head .icon-button[aria-expanded="true"] { background: var(--color-surface-raised); color: var(--color-text); }
 .sessions-head svg { width: 13px; height: 13px; }
 .sessions-find { display: flex; flex-direction: column; gap: 6px; }
 .sessions-find[hidden] { display: none; }
