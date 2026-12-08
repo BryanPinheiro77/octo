@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::chat::claude_transcript;
-use crate::launch::recent_codex_rollouts;
+use crate::launch::{is_safe_session_id, pi_sessions_dir, qwen_runtime_dir, recent_codex_rollouts};
 use crate::model::{AgentId, AgentKind};
 use crate::util::{day_of, rfc3339_to_ms};
 
@@ -26,6 +26,11 @@ const CLAUDE_USAGE_KEY: &str = "\"usage\"";
 const CODEX_TOKEN_EVENT: &str = "token_count";
 const CODEX_TURN_CONTEXT: &str = "turn_context";
 const CODEX_SESSION_SUFFIX: &str = ".jsonl";
+const QWEN_USAGE_KEY: &str = "usageMetadata";
+const QWEN_SESSION_SUFFIX: &str = ".jsonl";
+const QWEN_PROJECTS: &str = "projects";
+const QWEN_CHATS: &str = "chats";
+const PI_SESSION_SUFFIX: &str = ".jsonl";
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
@@ -162,7 +167,38 @@ pub struct TokenView {
 }
 
 pub fn supports(kind: AgentKind) -> bool {
-    matches!(kind, AgentKind::Claude | AgentKind::Codex)
+    matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Qwen | AgentKind::Pi)
+}
+
+pub fn reports_tokens(kind: AgentKind) -> bool {
+    supports(kind)
+}
+
+fn child_dirs(parent: &Path) -> Vec<PathBuf> {
+    fs::read_dir(parent).map(|entries| entries.flatten().map(|entry| entry.path()).collect()).unwrap_or_default()
+}
+
+pub fn qwen_transcript(qwen_runtime: &Path, session: &str) -> Option<PathBuf> {
+    if !is_safe_session_id(session) {
+        return None;
+    }
+    let name = format!("{session}{QWEN_SESSION_SUFFIX}");
+    child_dirs(&qwen_runtime.join(QWEN_PROJECTS))
+        .into_iter()
+        .map(|project| project.join(QWEN_CHATS).join(&name))
+        .find(|path| path.is_file())
+}
+
+pub fn pi_transcript(pi_sessions: &Path, session: &str) -> Option<PathBuf> {
+    if !is_safe_session_id(session) {
+        return None;
+    }
+    let suffix = format!("_{session}{PI_SESSION_SUFFIX}");
+    child_dirs(pi_sessions).into_iter().find_map(|folder| {
+        child_dirs(&folder)
+            .into_iter()
+            .find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(&suffix)))
+    })
 }
 
 pub fn locate(
@@ -181,6 +217,8 @@ pub fn locate(
                 .into_iter()
                 .find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(&suffix)))
         }
+        AgentKind::Qwen => qwen_transcript(&qwen_runtime_dir()?, session),
+        AgentKind::Pi => pi_transcript(&pi_sessions_dir()?, session),
         _ => None,
     }
 }
@@ -279,6 +317,8 @@ impl Tokens {
                 match kind {
                     AgentKind::Claude => self.claude_line(&text, now, out),
                     AgentKind::Codex => self.codex_line(&text, now, out),
+                    AgentKind::Qwen => self.qwen_line(&text, now, out),
+                    AgentKind::Pi => self.pi_line(&text, now, out),
                     _ => {}
                 }
             }
@@ -310,6 +350,10 @@ impl Tokens {
             cache_read: number(usage, "cache_read_input_tokens"),
             cache_write: number(usage, "cache_creation_input_tokens"),
         };
+        self.message_usage("", id, model, seen, stamp(&entry, now), out);
+    }
+
+    fn message_usage(&mut self, scope: &str, id: &str, model: &str, seen: Counts, at: u64, out: &mut Vec<Spent>) {
         let known = (!id.is_empty()).then(|| self.carry.recent.iter().position(|message| message.id == id)).flatten();
         let delta = match known {
             Some(at) => {
@@ -327,10 +371,58 @@ impl Tokens {
                 seen
             }
         };
-        let at = stamp(&entry, now);
         let source = if id.is_empty() { at.to_string() } else { id.to_string() };
-        let key = format!("{source}:{}", counts_key(&seen));
+        let key = format!("{scope}{source}:{}", counts_key(&seen));
         self.record(model, &delta, at, key, out);
+    }
+
+    fn qwen_line(&mut self, line: &str, now: u64, out: &mut Vec<Spent>) {
+        if !line.contains(QWEN_USAGE_KEY) {
+            return;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { return };
+        if entry.get("type").and_then(Value::as_str) != Some("assistant") {
+            return;
+        }
+        let Some(usage) = entry.get(QWEN_USAGE_KEY) else { return };
+        let prompt = number(usage, "promptTokenCount");
+        let cached = number(usage, "cachedContentTokenCount").min(prompt);
+        let total = number(usage, "totalTokenCount");
+        let output = if total > prompt {
+            total - prompt
+        } else {
+            number(usage, "candidatesTokenCount").saturating_add(number(usage, "thoughtsTokenCount"))
+        };
+        let seen = Counts { input: prompt - cached, output, cache_read: cached, cache_write: 0 };
+        let model = entry.get("model").and_then(Value::as_str).unwrap_or("");
+        let id = entry.get("uuid").and_then(Value::as_str).unwrap_or("");
+        self.message_usage("", id, model, seen, stamp(&entry, now), out);
+    }
+
+    fn pi_line(&mut self, line: &str, now: u64, out: &mut Vec<Spent>) {
+        if !line.contains(CLAUDE_USAGE_KEY) {
+            return;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { return };
+        if entry.get("type").and_then(Value::as_str) != Some("message") {
+            return;
+        }
+        let Some(message) = entry.get("message") else { return };
+        if message.get("role").and_then(Value::as_str) != Some("assistant") {
+            return;
+        }
+        let Some(usage) = message.get("usage") else { return };
+        let seen = Counts {
+            input: number(usage, "input"),
+            output: number(usage, "output"),
+            cache_read: number(usage, "cacheRead"),
+            cache_write: number(usage, "cacheWrite"),
+        };
+        let model = message.get("model").and_then(Value::as_str).unwrap_or("");
+        let id = entry.get("id").and_then(Value::as_str).unwrap_or("");
+        let file = self.file.as_deref().and_then(|name| Path::new(name).file_name()).unwrap_or_default();
+        let scope = format!("{}:", file.to_string_lossy());
+        self.message_usage(&scope, id, model, seen, stamp(&entry, now), out);
     }
 
     fn codex_line(&mut self, line: &str, now: u64, out: &mut Vec<Spent>) {
@@ -703,10 +795,207 @@ mod tests {
         let found = locate(AgentKind::Claude, Path::new("/w"), "abc-1", 0, Some(&claude_home), None);
         assert_eq!(found, Some(project.join("abc-1.jsonl")));
         assert_eq!(locate(AgentKind::Claude, Path::new("/w"), "nope", 0, Some(&claude_home), None), None);
-        for kind in [AgentKind::Qwen, AgentKind::Pi, AgentKind::Cursor, AgentKind::Kiro, AgentKind::Terminal] {
-            assert!(!supports(kind));
+        for kind in [
+            AgentKind::Kilo,
+            AgentKind::Opencode,
+            AgentKind::Antigravity,
+            AgentKind::Grok,
+            AgentKind::Kimi,
+            AgentKind::Cursor,
+            AgentKind::Kiro,
+            AgentKind::Terminal,
+        ] {
+            assert!(!supports(kind) && !reports_tokens(kind));
             assert_eq!(locate(kind, Path::new("/w"), "abc-1", 0, Some(&claude_home), Some(&claude_home)), None);
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn qwen_record(
+        uuid: &str,
+        model: &str,
+        stamp: &str,
+        prompt: u64,
+        cached: u64,
+        candidates: u64,
+        total: u64,
+    ) -> String {
+        format!(
+            r#"{{"uuid":"{uuid}","sessionId":"s","timestamp":"{stamp}","type":"assistant","model":"{model}","usageMetadata":{{"promptTokenCount":{prompt},"cachedContentTokenCount":{cached},"candidatesTokenCount":{candidates},"totalTokenCount":{total}}}}}"#
+        )
+    }
+
+    fn pi_record(id: &str, role: &str, model: &str, stamp: &str, counts: Counts) -> String {
+        let Counts { input, output, cache_read: read, cache_write: write } = counts;
+        format!(
+            r#"{{"type":"message","id":"{id}","timestamp":"{stamp}","message":{{"role":"{role}","model":"{model}","usage":{{"input":{input},"output":{output},"cacheRead":{read},"cacheWrite":{write},"totalTokens":0}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn qwen_usage_takes_the_cache_out_of_the_prompt_and_counts_only_the_new_lines_after_a_restart() {
+        let dir = scratch("qwen");
+        let path = dir.join("s.jsonl");
+        let lines = [
+            r#"{"uuid":"u","type":"user","message":{"parts":[]}}"#.to_string(),
+            qwen_record("a", "qwen3-coder", "2025-10-09T08:53:20Z", 100, 60, 10, 130),
+            qwen_record("b", "qwen3-coder", "2025-10-09T08:54:20Z", 50, 0, 5, 55),
+        ];
+        fs::write(
+            &path,
+            format!(
+                "{}
+",
+                lines.join(
+                    "
+"
+                )
+            ),
+        )
+        .unwrap();
+        let mut tokens = Tokens::default();
+        let mut spent = Vec::new();
+        assert!(tokens.advance_recording(AgentKind::Qwen, &path, NOON, &mut spent));
+        assert_eq!(tokens.total, Counts { input: 40 + 50, output: 30 + 5, cache_read: 60, cache_write: 0 });
+        assert_eq!(tokens.models["qwen3-coder"], tokens.total);
+        assert_eq!(spent.len(), 2);
+        let mut back = Tokens::default();
+        back.restore(tokens.state());
+        back.file = tokens.file.clone();
+        back.offset = tokens.offset;
+        append(
+            &path,
+            &format!(
+                "{}
+",
+                qwen_record("c", "qwen3-coder", "2025-10-09T08:55:20Z", 10, 0, 2, 12)
+            ),
+        );
+        let mut more = Vec::new();
+        assert!(back.advance_recording(AgentKind::Qwen, &path, NOON, &mut more));
+        assert_eq!(
+            more.iter().map(|spent| spent.counts).collect::<Vec<_>>(),
+            [Counts { input: 10, output: 2, cache_read: 0, cache_write: 0 }]
+        );
+        let mut again = Tokens::default();
+        let mut replay = Vec::new();
+        again.advance_recording(AgentKind::Qwen, &path, NOON, &mut replay);
+        let keys: Vec<&String> = spent.iter().chain(&more).map(|spent| &spent.key).collect();
+        assert!(replay.iter().all(|spent| keys.contains(&&spent.key)), "the same lines give the same keys");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pi_usage_counts_assistant_messages_with_their_own_cache_fields_and_nothing_else() {
+        let dir = scratch("pi");
+        let path = dir.join("2025-10-09T08-53-20-000Z_abc-1.jsonl");
+        let lines = [
+            r#"{"type":"session","id":"abc-1","timestamp":"2025-10-09T08:53:20Z","cwd":"/w"}"#.to_string(),
+            pi_record(
+                "m1",
+                "user",
+                "",
+                "2025-10-09T08:53:21Z",
+                Counts { input: 99, output: 99, cache_read: 99, cache_write: 99 },
+            ),
+            pi_record(
+                "m2",
+                "assistant",
+                "gpt-x",
+                "2025-10-09T08:53:30Z",
+                Counts { input: 10, output: 5, cache_read: 100, cache_write: 20 },
+            ),
+            pi_record(
+                "m3",
+                "assistant",
+                "gpt-x",
+                "2025-10-09T08:54:30Z",
+                Counts { input: 1, output: 2, cache_read: 3, cache_write: 4 },
+            ),
+        ];
+        fs::write(
+            &path,
+            format!(
+                "{}
+",
+                lines.join(
+                    "
+"
+                )
+            ),
+        )
+        .unwrap();
+        let mut tokens = Tokens::default();
+        let mut spent = Vec::new();
+        assert!(tokens.advance_recording(AgentKind::Pi, &path, NOON, &mut spent));
+        assert_eq!(tokens.total, Counts { input: 11, output: 7, cache_read: 103, cache_write: 24 });
+        assert_eq!(tokens.models["gpt-x"], tokens.total);
+        append(
+            &path,
+            &format!(
+                "{}
+",
+                pi_record(
+                    "m4",
+                    "assistant",
+                    "gpt-x",
+                    "2025-10-09T08:55:30Z",
+                    Counts { input: 2, output: 2, cache_read: 0, cache_write: 0 }
+                )
+            ),
+        );
+        let mut more = Vec::new();
+        assert!(tokens.advance_recording(AgentKind::Pi, &path, NOON, &mut more));
+        assert_eq!(more.len(), 1);
+        assert_eq!(tokens.total.input, 13);
+        let mut restored = Tokens::default();
+        restored.restore(tokens.state());
+        restored.file = tokens.file.clone();
+        restored.offset = tokens.offset;
+        assert!(
+            !restored.advance_recording(AgentKind::Pi, &path, NOON, &mut Vec::new()),
+            "nothing new after a restart"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_session_files_of_qwen_and_pi_are_found_by_their_session_id() {
+        let dir = scratch("sessions");
+        let chats = dir.join("qwen").join("projects").join("any").join("chats");
+        let pi = dir.join("pi").join("--w--");
+        fs::create_dir_all(&chats).unwrap();
+        fs::create_dir_all(&pi).unwrap();
+        fs::write(chats.join("abc-1.jsonl"), "").unwrap();
+        fs::write(pi.join("2025-10-09T08-53-20-000Z_abc-2.jsonl"), "").unwrap();
+        assert_eq!(qwen_transcript(&dir.join("qwen"), "abc-1"), Some(chats.join("abc-1.jsonl")));
+        assert_eq!(qwen_transcript(&dir.join("qwen"), "abc-2"), None);
+        assert_eq!(qwen_transcript(&dir.join("qwen"), "../abc-1"), None);
+        assert_eq!(pi_transcript(&dir.join("pi"), "abc-2"), Some(pi.join("2025-10-09T08-53-20-000Z_abc-2.jsonl")));
+        assert_eq!(pi_transcript(&dir.join("pi"), "abc-1"), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn codex_input_does_not_count_the_cached_tokens_twice() {
+        let dir = scratch("codex-cache");
+        let path = dir.join("rollout.jsonl");
+        let lines = [codex_context("gpt-5"), codex_total("2025-10-09T08:53:20Z", 100, 60, 10)];
+        fs::write(
+            &path,
+            format!(
+                "{}
+",
+                lines.join(
+                    "
+"
+                )
+            ),
+        )
+        .unwrap();
+        let mut tokens = Tokens::default();
+        tokens.advance(AgentKind::Codex, &path, NOON);
+        assert_eq!(tokens.total, Counts { input: 40, output: 10, cache_read: 60, cache_write: 0 });
         fs::remove_dir_all(dir).unwrap();
     }
 
