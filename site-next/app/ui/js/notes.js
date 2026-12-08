@@ -7,6 +7,20 @@ const SEEN_KEY = 'octo.notesSeen';
 
 export const NOTES = [
   {
+    version: '0.2.62',
+    date: '2026-12-08',
+    en: [
+      'A collapsed agent panel now closes all the way: the terminal takes the whole width, with only the button left to open it again.',
+      'That button has its own background, so it is easy to find over the terminal and over the open panel.',
+      'The dictation pill no longer cuts the Octo mark or the text while it transcribes.',
+    ],
+    'pt-BR': [
+      'O painel do agente recolhido agora fecha por inteiro: o terminal ocupa a largura toda, e só fica o botão para abrir de novo.',
+      'Esse botão ganhou fundo próprio, então é fácil de achar em cima do terminal e do painel aberto.',
+      'A pílula de ditado não corta mais a marca do Octo nem o texto enquanto transcreve.',
+    ],
+  },
+  {
     version: '0.2.61',
     date: '2026-12-08',
     en: [
