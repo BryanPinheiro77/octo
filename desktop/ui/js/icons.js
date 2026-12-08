@@ -1,43 +1,47 @@
-export const ICON_OVERVIEW = `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="1" y="1" width="5" height="12" rx="1.5" stroke="currentColor" stroke-width="1.4"/><rect x="8" y="1" width="5" height="7" rx="1.5" stroke="currentColor" stroke-width="1.4"/></svg>`;
+const ICON_ATTRS = 'aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"';
+const lucide = (name, size, strokeWidth, shapes) => `<svg class="lai lai-${name}" ${ICON_ATTRS} width="${size}" height="${size}" stroke-width="${strokeWidth}">${shapes}</svg>`;
+const lucideStatic = (size, strokeWidth, shapes) => `<svg ${ICON_ATTRS} width="${size}" height="${size}" stroke-width="${strokeWidth}">${shapes}</svg>`;
+
+export const ICON_OVERVIEW = lucide('layout-grid', 14, 2, '<rect class="e0" x="3" y="3" width="7" height="7" rx="1"/><rect class="e1" x="14" y="3" width="7" height="7" rx="1"/><rect class="e2" x="14" y="14" width="7" height="7" rx="1"/><rect class="e3" x="3" y="14" width="7" height="7" rx="1"/>');
 
 export const ICON_OCTO = `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="2.6"/></svg>`;
 
-export const ICON_CHAT = `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2 3.2A1.2 1.2 0 0 1 3.2 2h7.6A1.2 1.2 0 0 1 12 3.2v5.6A1.2 1.2 0 0 1 10.8 10H6l-3 2.4V10A1.2 1.2 0 0 1 2 8.8z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
+export const ICON_CHAT = lucide('message-square', 14, 2, '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>');
 
-export const ICON_DECISIONS = `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2 8.5h2.8l1 1.8h2.4l1-1.8H12M2 8.5L3.6 3h6.8L12 8.5V11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
+export const ICON_DECISIONS = lucide('archive', 14, 2, '<rect class="e0" x="2" y="3" width="20" height="5" rx="1"/><path class="e1" d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path class="e2" d="M10 12h4"/>');
 
-export const ICON_ACTIVITY = `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M1.5 7h2.3l1.6-4 2.6 8 1.7-4h2.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+export const ICON_ACTIVITY = lucide('activity', 14, 2, '<path class="e0" d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" pathLength="1"/>');
 
-export const ICON_PROJECTS = `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M1.8 4a1 1 0 0 1 1-1h2.6l1.2 1.4h4.6a1 1 0 0 1 1 1V10.5a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>`;
+export const ICON_PROJECTS = lucideStatic(14, 2, '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>');
 
-export const ICON_CHEVRON_DOWN = `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 3.5l3 3 3-3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+export const ICON_CHEVRON_DOWN = lucide('chevron-down', 10, 3.2, '<path class="e0" d="m6 9 6 6 6-6"/>');
 
-export const ICON_CHEVRON_RIGHT = `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M3.5 2l3 3-3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+export const ICON_CHEVRON_RIGHT = lucide('chevron-right', 10, 3.2, '<path class="e0" d="m9 18 6-6-6-6"/>');
 
-export const ICON_PLUS = `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M5 1.5v7M1.5 5h7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`;
+export const ICON_PLUS = lucide('plus', 10, 3.2, '<path d="M5 12h14"/><path d="M12 5v14"/>');
 
-export const ICON_BRANCH = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><circle cx="3" cy="2.5" r="1.4" stroke="currentColor" stroke-width="1.1"/><circle cx="3" cy="9.5" r="1.4" stroke="currentColor" stroke-width="1.1"/><circle cx="9" cy="4" r="1.4" stroke="currentColor" stroke-width="1.1"/><path d="M3 3.9v4.2M9 5.4c0 2-2.2 2.2-4.8 3.3" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>`;
+export const ICON_BRANCH = lucide('git-branch', 12, 2.2, '<circle class="e0" cx="18" cy="6" r="3" pathLength="1"/><line class="e1" x1="6" x2="6" y1="3" y2="15" pathLength="1"/><circle class="e2" cx="6" cy="18" r="3" pathLength="1"/><path class="e3" d="M18 9a9 9 0 0 1-9 9" pathLength="1"/>');
 
-export const ICON_SHIELD = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M6 1l4 1.5v3.2c0 2.5-1.7 4.3-4 5.3-2.3-1-4-2.8-4-5.3V2.5L6 1z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>`;
+export const ICON_SHIELD = lucideStatic(12, 2.2, '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>');
 
-export const ICON_REMOTE = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><circle cx="6" cy="6" r="1.2" fill="currentColor"/><path d="M3.9 3.9a3 3 0 0 0 0 4.2M8.1 3.9a3 3 0 0 1 0 4.2M2.2 2.2a5.4 5.4 0 0 0 0 7.6M9.8 2.2a5.4 5.4 0 0 1 0 7.6" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>`;
+export const ICON_REMOTE = lucide('radio', 12, 2.2, '<path class="e0" d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path class="e1" d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path class="e3" d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path class="e4" d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>');
 
-export const ICON_OPTIONS = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 3h8M2 6h8M2 9h8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>`;
-export const ICON_SORT = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 3h8M2 6h5M2 9h2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>`;
+export const ICON_OPTIONS = lucide('menu', 12, 2.2, '<line class="e0" x1="4" x2="20" y1="6" y2="6"/><line class="e1" x1="4" x2="20" y1="12" y2="12"/><line class="e2" x1="4" x2="20" y1="18" y2="18"/>');
+export const ICON_SORT = lucide('align-left', 12, 2.2, '<line x1="3" x2="21" y1="6" y2="6"/><line class="e1" x1="3" x2="15" y1="12" y2="12"/><line class="e2" x1="3" x2="17" y1="18" y2="18"/>');
 
-export const ICON_ATTACH = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M7.4 3.4L4.1 6.7a1 1 0 0 0 1.4 1.4l3.4-3.4a2 2 0 0 0-2.8-2.8L2.6 5.4a3 3 0 0 0 4.2 4.2l3-3" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+export const ICON_ATTACH = lucide('attach-file', 12, 2.2, '<path class="e0" d="M6 7.90909V16C6 19.3137 8.68629 22 12 22V22C15.3137 22 18 19.3137 18 16V6C18 3.79086 16.2091 2 14 2V2C11.7909 2 10 3.79086 10 6V15.1818C10 16.2864 10.8954 17.1818 12 17.1818V17.1818C13.1046 17.1818 14 16.2864 14 15.1818V8" pathLength="1"/>');
 
-export const ICON_STOP = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><rect x="2.5" y="2.5" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.3"/></svg>`;
+export const ICON_STOP = lucideStatic(12, 2.2, '<rect width="18" height="18" x="3" y="3" rx="2"/>');
 
-export const ICON_TRASH = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2 3.5h8M4.5 3.5V2.2h3v1.3M3.2 3.5l.5 6.3h4.6l.5-6.3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+export const ICON_TRASH = lucide('delete', 12, 2.2, '<g class="e0"><path d="M3 6h18"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></g><path class="e3" d="M19 8v12c0 1-1 2-2 2H7c-1 0-2-1-2-2V8"/><line class="e4" x1="10" x2="10" y1="11" y2="17"/><line class="e5" x1="14" x2="14" y1="11" y2="17"/>');
 
-export const ICON_HELP = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6.3" stroke="currentColor" stroke-width="1.3"/><path d="M6.2 6.3a1.9 1.9 0 0 1 3.7.5c0 1.3-1.9 1.6-1.9 2.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="11.6" r="0.8" fill="currentColor"/></svg>`;
+export const ICON_HELP = lucide('circle-help', 15, 2, '<circle cx="12" cy="12" r="10"/><g class="e1"><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></g>');
 
-export const ICON_SETTINGS = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6.62 3.19L6.85 1.5L9.15 1.5L9.38 3.19A5 5 0 0 1 10.42 3.63L11.79 2.59L13.41 4.21L12.37 5.58A5 5 0 0 1 12.81 6.62L14.5 6.85L14.5 9.15L12.81 9.38A5 5 0 0 1 12.37 10.42L13.41 11.79L11.79 13.41L10.42 12.37A5 5 0 0 1 9.38 12.81L9.15 14.5L6.85 14.5L6.62 12.81A5 5 0 0 1 5.58 12.37L4.21 13.41L2.59 11.79L3.63 10.42A5 5 0 0 1 3.19 9.38L1.5 9.15L1.5 6.85L3.19 6.62A5 5 0 0 1 3.63 5.58L2.59 4.21L4.21 2.59L5.58 3.63A5 5 0 0 1 6.62 3.19Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.3"/></svg>`;
+export const ICON_SETTINGS = lucide('settings', 15, 2, '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>');
 
-export const ICON_PAIR = `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="3.4" y="1" width="7.2" height="12" rx="1.8" stroke="currentColor" stroke-width="1.3"/><path d="M6.1 10.6h1.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>`;
+export const ICON_PAIR = lucideStatic(14, 2, '<rect x="6" y="2" width="12" height="20" rx="2" ry="2"/><path d="M12 18h.01"/>');
 
-export const ICON_EXPAND = `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M7 1.5h3.5V5M5 10.5H1.5V7M10.5 1.5L6.8 5.2M1.5 10.5l3.7-3.7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+export const ICON_EXPAND = lucide('maximize-2', 12, 2.2, '<path class="e0" d="M3 16.2V21m0 0h4.8M3 21l6-6"/><path class="e1" d="M21 7.8V3m0 0h-4.8M21 3l-6 6"/>');
 
 export const PROVIDER_ICONS = {
   claude: `<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z" fill="#D97757" fill-rule="nonzero"></path></svg>`,
@@ -58,34 +62,32 @@ export function providerIcon(kind) {
   return PROVIDER_ICONS[kind].replace(/\b(id="|url\(#)([^")]+)/g, `$1$2-${iconCopies}`);
 }
 
-const tabler = (paths) => `<svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
-export const ICON_FOLDER = tabler('<path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2" />');
-export const ICON_BOOKMARK = tabler('<path d="M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4z" />');
-export const ICON_REFRESH = tabler('<path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" /><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" />');
-export const ICON_CLOSE = tabler('<path d="M18 6l-12 12" /><path d="M6 6l12 12" />');
-export const ICON_SEARCH = tabler('<path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" /><path d="M21 21l-6 -6" />');
-export const ICON_HOME = tabler('<path d="M5 12l-2 0l9 -9l9 9l-2 0" /><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-7" /><path d="M9 21v-6a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v6" />');
-export const ICON_CLOCK = tabler('<path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0" /><path d="M12 7v5l3 3" />');
-export const ICON_FOLDER_PLUS = tabler('<path d="M12 19h-7a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v3.5" /><path d="M16 19h6" /><path d="M19 16v6" />');
-export const ICON_FOLDER_UP = tabler('<path d="M18 18h-6a3 3 0 0 1 -3 -3v-10l-4 4m8 0l-4 -4" />');
-export const ICON_ALERT = tabler('<path d="M12 9v4" /><path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0z" /><path d="M12 16h.01" />');
-export const ICON_DESKTOP = tabler('<path d="M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10z" /><path d="M7 20h10" /><path d="M9 16v4" /><path d="M15 16v4" />');
-export const ICON_DOCUMENT = tabler('<path d="M14 3v4a1 1 0 0 0 1 1h4" /><path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z" /><path d="M9 13l6 0" /><path d="M9 17l6 0" />');
-export const ICON_DOWNLOAD = tabler('<path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" /><path d="M7 11l5 5l5 -5" /><path d="M12 4l0 12" />');
-export const ICON_CODE = tabler('<path d="M7 8l-4 4l4 4" /><path d="M17 8l4 4l-4 4" /><path d="M14 4l-4 16" />');
-export const ICON_DRIVE = tabler('<path d="M3 7a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3z" /><path d="M3 15a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v2a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3z" /><path d="M7 8v.01" /><path d="M7 16v.01" />');
-export const ICON_BELL = tabler('<path d="M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6" /><path d="M9 17v1a3 3 0 0 0 6 0v-1" />');
-export const ICON_BELL_OFF = tabler('<path d="M9.346 5.353c.21 -.129 .428 -.246 .654 -.353a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3m-1 3h-13a4 4 0 0 0 2 -3v-3a6.996 6.996 0 0 1 1.273 -3.707" /><path d="M9 17v1a3 3 0 0 0 6 0v-1" /><path d="M3 3l18 18" />');
-export const ICON_TERMINAL = tabler('<path d="M5 7l5 5l-5 5" /><path d="M12 19l7 0" />');
-export const ICON_GIFT = tabler('<path d="M3 9a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1z" /><path d="M12 8l0 13" /><path d="M19 12v7a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-7" /><path d="M7.5 8a2.5 2.5 0 0 1 0 -5a4.8 8 0 0 1 4.5 5a4.8 8 0 0 1 4.5 -5a2.5 2.5 0 0 1 0 5" />');
-export const ICON_PIN = tabler('<path d="M15 4.5l-4 4l-4 1.5l-1.5 1.5l7 7l1.5 -1.5l1.5 -4l4 -4" /><path d="M9 15l-4.5 4.5" /><path d="M14.5 4l5.5 5.5" />');
-const PANEL_FRAME = '<path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z" />';
-export const ICON_SIDEBAR_COLLAPSE = tabler(`${PANEL_FRAME}<path d="M9 4v16" /><path d="M15 10l-2 2l2 2" />`);
-export const ICON_SIDEBAR_EXPAND = tabler(`${PANEL_FRAME}<path d="M9 4v16" /><path d="M14 10l2 2l-2 2" />`);
-export const ICON_DETAILS_COLLAPSE = tabler(`${PANEL_FRAME}<path d="M15 4v16" /><path d="M9 10l2 2l-2 2" />`);
-export const ICON_DETAILS_EXPAND = tabler(`${PANEL_FRAME}<path d="M15 4v16" /><path d="M10 10l-2 2l2 2" />`);
-export const ICON_EYE = tabler('<path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" />');
-export const ICON_CPU = tabler('<path d="M5 6a1 1 0 0 1 1 -1h12a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-12a1 1 0 0 1 -1 -1z" /><path d="M9 9h6v6h-6z" /><path d="M3 10h2" /><path d="M3 14h2" /><path d="M10 3v2" /><path d="M14 3v2" /><path d="M21 10h-2" /><path d="M21 14h-2" /><path d="M14 21v-2" /><path d="M10 21v-2" />');
-export const ICON_MEMORY = tabler('<path d="M3 7a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v9a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1z" /><path d="M7 10v3" /><path d="M12 10v3" /><path d="M17 10v3" /><path d="M6 17v3" /><path d="M10 17v3" /><path d="M14 17v3" /><path d="M18 17v3" />');
-export const ICON_COPY = tabler('<path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667z" /><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1" />');
-export const ICON_CHECK = tabler('<path d="M5 12l5 5l10 -10" />');
+export const ICON_FOLDER = lucideStatic(14, 2, '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>');
+export const ICON_BOOKMARK = lucide('bookmark', 14, 2, '<path class="e0" d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>');
+export const ICON_REFRESH = lucide('refresh-cw', 14, 2, '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>');
+export const ICON_CLOSE = lucide('x', 14, 2, '<path class="e0" d="M18 6 6 18" pathLength="1"/><path class="e1" d="m6 6 12 12" pathLength="1"/>');
+export const ICON_SEARCH = lucide('search', 14, 2, '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>');
+export const ICON_HOME = lucide('home', 14, 2, '<path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path class="e1" d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" pathLength="1"/>');
+export const ICON_CLOCK = lucide('clock', 14, 2, '<circle cx="12" cy="12" r="10"/><line class="e1" x1="12" x2="12" y1="12" y2="6"/><line class="e2" x1="12" x2="16" y1="12" y2="12"/>');
+export const ICON_FOLDER_PLUS = lucide('folder-plus', 14, 2, '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path class="e1" d="M12 10v6" pathLength="1"/><path class="e2" d="M9 13h6" pathLength="1"/>');
+export const ICON_FOLDER_UP = lucide('folder-up', 14, 2, '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><g class="e1"><path d="M12 10v6"/><path d="m9 13 3-3 3 3"/></g>');
+export const ICON_ALERT = lucideStatic(14, 2, '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>');
+export const ICON_DESKTOP = lucideStatic(14, 2, '<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>');
+export const ICON_DOCUMENT = lucide('file-text', 14, 2, '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path class="e2" d="M10 9H8" pathLength="1"/><path class="e3" d="M16 13H8" pathLength="1"/><path class="e4" d="M16 17H8" pathLength="1"/>');
+export const ICON_DOWNLOAD = lucide('download', 14, 2, '<path class="e0" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><g><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></g>');
+export const ICON_CODE = lucideStatic(14, 2, '<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>');
+export const ICON_DRIVE = lucide('server', 14, 2, '<g class="e0"><rect class="e1" x="2" y="2" width="20" height="8" rx="2" ry="2"/><line x1="6" x2="10" y1="6" y2="6"/></g><g><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" x2="10" y1="18" y2="18"/></g>');
+export const ICON_BELL = lucide('bell', 14, 2, '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>');
+export const ICON_BELL_OFF = lucideStatic(14, 2, '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742"/><path d="m2 2 20 20"/><path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05"/>');
+export const ICON_TERMINAL = lucide('terminal', 14, 2, '<polyline points="4 17 10 11 4 5"/><line class="e1" x1="12" x2="20" y1="19" y2="19"/>');
+export const ICON_GIFT = lucideStatic(14, 2, '<path d="M12 7v14"/><path d="M20 11v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8"/><path d="M7.5 7a1 1 0 0 1 0-5A4.8 8 0 0 1 12 7a4.8 8 0 0 1 4.5-5 1 1 0 0 1 0 5"/><rect x="3" y="7" width="18" height="4" rx="1"/>');
+export const ICON_PIN = lucideStatic(14, 2, '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>');
+export const ICON_SIDEBAR_COLLAPSE = lucide('panel-left-close', 14, 2, '<rect class="e0" x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/>');
+export const ICON_SIDEBAR_EXPAND = lucide('panel-left-open', 14, 2, '<rect class="e0" x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/>');
+export const ICON_DETAILS_COLLAPSE = lucideStatic(14, 2, '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/>');
+export const ICON_DETAILS_EXPAND = lucide('panel-right-open', 14, 2, '<rect class="e0" x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/><path d="m10 15-3-3 3-3"/>');
+export const ICON_EYE = lucide('eye', 14, 2, '<path class="e0" d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle class="e1" cx="12" cy="12" r="3"/>');
+export const ICON_CPU = lucide('cpu', 14, 2, '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path class="e2" d="M15 2v2"/><path class="e3" d="M15 20v2"/><path class="e4" d="M2 15h2"/><path class="e5" d="M2 9h2"/><path class="e6" d="M20 15h2"/><path class="e7" d="M20 9h2"/><path class="e8" d="M9 2v2"/><path class="e9" d="M9 20v2"/>');
+export const ICON_MEMORY = lucideStatic(14, 2, '<path d="M12 12v-2"/><path d="M12 18v-2"/><path d="M16 12v-2"/><path d="M16 18v-2"/><path d="M2 11h1.5"/><path d="M20 18v-2"/><path d="M20.5 11H22"/><path d="M4 18v-2"/><path d="M8 12v-2"/><path d="M8 18v-2"/><rect x="2" y="6" width="20" height="10" rx="2"/>');
+export const ICON_COPY = lucide('copy', 14, 2, '<rect class="e0" x="8" y="8" width="14" height="14" rx="2" ry="2"/><path class="e1" d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>');
+export const ICON_CHECK = lucide('check', 14, 2, '<path class="e0" d="M4 12 9 17L20 6" pathLength="1"/>');

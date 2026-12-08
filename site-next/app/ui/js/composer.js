@@ -5,7 +5,7 @@ import { closeMenu, menuShown, openMenu } from './dialogs.js';
 import { pickFolder } from './folders.js';
 import { MAX_ATTACHMENTS, fileName, kindColor, label, optionsTone, withAttachments } from './format.js';
 import { t } from './i18n.js';
-import { ICON_ATTACH, ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_OPTIONS, ICON_REMOTE, ICON_SHIELD } from './icons.js';
+import { ICON_ATTACH, ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_OPTIONS, ICON_REMOTE, ICON_SHIELD } from './icons.js';
 import { flash } from './motion.js';
 import { profileLine, profilesOf } from './profiles.js';
 import {
@@ -408,7 +408,7 @@ function renderAttachments() {
         'span',
         { class: 'attachment', title: path },
         h('span', { class: 'attachment-name' }, fileName(path)),
-        h('button', { class: 'attachment-remove', type: 'button', 'aria-label': t('Remove {name}', { name: fileName(path) }), onclick: () => detach(path) }, '×'),
+        h('button', { class: 'attachment-remove', type: 'button', 'aria-label': t('Remove {name}', { name: fileName(path) }), onclick: () => detach(path) }, svg(ICON_CLOSE)),
       ),
     ),
   );

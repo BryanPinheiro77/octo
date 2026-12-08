@@ -1,7 +1,7 @@
 import { $, h, storage, svg } from './dom.js';
 import { alive, versionAtLeast } from './format.js';
 import { t } from './i18n.js';
-import { ICON_TERMINAL } from './icons.js';
+import { ICON_CLOSE, ICON_TERMINAL } from './icons.js';
 import { motionMs } from './motion.js';
 import { findAgent, state } from './state.js';
 import { toast } from './toast.js';
@@ -54,7 +54,7 @@ function paint(card) {
     h('span', { class: 'agent-update-icon' }, svg(ICON_TERMINAL)),
     h('div', { class: 'agent-update-text' }, h('span', { class: 'agent-update-title' }, titleOf(card)), h('span', { class: 'agent-update-detail' }, detailOf(card))),
     actionOf(card),
-    h('button', { class: 'agent-update-close', type: 'button', 'aria-label': t('Dismiss'), title: t('Dismiss'), onclick: () => close(card, card.phase === 'available') }, '×'),
+    h('button', { class: 'agent-update-close', type: 'button', 'aria-label': t('Dismiss'), title: t('Dismiss'), onclick: () => close(card, card.phase === 'available') }, svg(ICON_CLOSE)),
   ];
   card.node.replaceChildren(...parts.filter(Boolean));
 }

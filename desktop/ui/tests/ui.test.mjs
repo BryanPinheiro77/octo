@@ -1431,9 +1431,9 @@ test('a right click never opens the menu of the webview, with its inspect, save 
 
 test('the settings button shows a gear, not the sun of the light theme', async () => {
   const { ICON_SETTINGS } = await import('../js/icons.js');
-  assert.equal(ICON_SETTINGS.match(/A5 5 0 0 1/g).length, 8, 'eight teeth around the gear');
-  assert.match(ICON_SETTINGS, /Z" stroke="currentColor"/, 'one closed outline');
-  assert.doesNotMatch(ICON_SETTINGS, /stroke-linecap="round"/, 'no loose rays, like the ones of a sun');
+  assert.match(ICON_SETTINGS, /class="lai lai-settings"/, 'the animated gear of lucide');
+  assert.match(ICON_SETTINGS, /<circle cx="12" cy="12" r="3"\/>/, 'a gear has a hub, a sun has rays');
+  assert.doesNotMatch(ICON_SETTINGS, /<line /, 'no loose rays, like the ones of a sun');
 });
 
 test('when the session on screen is gone the app moves to one that exists, even if default was deleted', () => {
@@ -1636,7 +1636,7 @@ test('the three options left the row of the task box for a small button right af
   assert.deepEqual(ids, ['profile', 'who', 'model', 'effort', 'where', 'options', 'attach', 'launch']);
   assert.match(html, /<button id="options" class="toggle options-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-pressed="false"><\/button>/);
   const { ICON_OPTIONS } = await import('../js/icons.js');
-  assert.match(ICON_OPTIONS, /d="M2 3h8M2 6h8M2 9h8"/, 'three horizontal bars');
+  assert.equal(ICON_OPTIONS.match(/<line /g).length, 3, 'three horizontal bars');
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   assert.match(css, /\.options-button \{ width: 30px; padding: 0; justify-content: center; flex-shrink: 0; \}/);
 });
@@ -1703,7 +1703,7 @@ test('the phone button shows a phone and a green outline while a phone is connec
   assert.equal(phoneConnected({ enabled: true, phase: 'connecting', phones: 1 }), false, 'the tunnel is down');
   assert.equal(phoneConnected({ enabled: true, phase: null, phones: 0 }), false);
   const { ICON_PAIR } = await import('../js/icons.js');
-  assert.match(ICON_PAIR, /<rect x="3\.4" y="1" width="7\.2" height="12" rx="1\.8"/, 'a phone, not a QR code');
+  assert.match(ICON_PAIR, /<rect x="6" y="2" width="12" height="20" rx="2" ry="2"\/>/, 'a phone, not a QR code');
   const pair = readFileSync(join(REPO, 'desktop/ui/js/pair.js'), 'utf8');
   assert.match(pair, /\$\('pair'\)\.classList\.toggle\('connected', phoneConnected\(pairing\)\)/);
   assert.match(pair, /function render\(pairing\) \{\n\s*markPhone\(pairing\);/, 'the open pairing dialog keeps the outline fresh too');
@@ -2372,8 +2372,8 @@ test('the bell shows off whenever no sound would play, and a click from off make
   assert.deepEqual(soundFlip({ ...on, notify: false, notify_sound: false }), on);
   assert.deepEqual(soundFlip({ ...on, notify_volume: 0 }), { ...on, notify_volume: RESTORED_VOLUME }, 'unmuting from zero makes a sound you can hear');
   const { ICON_BELL, ICON_BELL_OFF } = await import('../js/icons.js');
-  assert.match(ICON_BELL_OFF, /M3 3l18 18/, 'the crossed bell');
-  assert.doesNotMatch(ICON_BELL, /M3 3l18 18/);
+  assert.match(ICON_BELL_OFF, /m2 2 20 20/, 'the crossed bell');
+  assert.doesNotMatch(ICON_BELL, /m2 2 20 20/);
   const settings = readFileSync(join(REPO, 'desktop/ui/js/settings.js'), 'utf8');
   assert.match(settings, /button\.replaceChildren\(svg\(on \? ICON_BELL : ICON_BELL_OFF\)\);/);
   assert.match(settings, /button\.setAttribute\('aria-pressed', String\(on\)\);/);
@@ -3461,7 +3461,7 @@ test('Octo is a pinned tab with its own block in the sidebar, a view of its own 
     delete globalThis.window;
   }
   const { ICON_ACTIVITY, ICON_CHAT, ICON_DECISIONS, ICON_OCTO, ICON_PROJECTS } = await import('../js/icons.js');
-  for (const icon of [ICON_ACTIVITY, ICON_CHAT, ICON_DECISIONS, ICON_OCTO, ICON_PROJECTS]) assert.match(icon, /^<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">.*currentColor.*<\/svg>$/);
+  for (const icon of [ICON_ACTIVITY, ICON_CHAT, ICON_DECISIONS, ICON_OCTO, ICON_PROJECTS]) assert.match(icon, /^<svg [^>]*width="14" height="14"[^>]*>.*<\/svg>$/);
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   assert.match(css, /\.octo:not\(\[hidden\]\) \{ animation: view-in var\(--motion-slow\) var\(--ease-out\); \}/);
   assert.doesNotMatch(css, /:root\[data-sidebar="collapsed"\] \.orchestrator \{ display: none; \}/, 'the orchestrator stays in the collapsed sidebar');
@@ -5463,4 +5463,34 @@ test('a release builds while the tests run, and publishes only once they pass', 
   assert.match(job('test'), /needs: changes\n    if: needs\.changes\.outputs\.core == 'true'/);
   assert.match(job('changes'), /grep -qvE '\^\(desktop\|mobile\|site\|site-next\|relay\|docs\)\/'/, 'the core tests are skipped only when nothing outside these folders changed');
   assert.match(job('changes'), /! git cat-file -e "\$BASE\^\{commit\}"/, 'with no commit to compare with, everything is tested');
+});
+
+test('every icon of the interface comes from the animated set of lucide and nothing draws one by hand', async () => {
+  const icons = readFileSync(join(REPO, 'desktop/ui/js/icons.js'), 'utf8');
+  assert.doesNotMatch(icons, /tabler/);
+  for (const line of icons.split('\n').filter((entry) => /^export const ICON_/.test(entry) && !/ICON_OCTO =/.test(entry))) assert.match(line, /= lucide(Static)?\(/, line.slice(0, 40));
+  const offenders = [];
+  for (const file of readdirSync(join(REPO, 'desktop/ui/js'))) {
+    if (file === 'icons.js' || file === 'pair.js' || file === 'usageview.js') continue;
+    if (/<svg/.test(readFileSync(join(REPO, 'desktop/ui/js', file), 'utf8'))) offenders.push(file);
+  }
+  assert.deepEqual(offenders, [], 'only the QR code and the usage rings are drawn outside the set');
+  assert.ok(existsSync(join(REPO, 'desktop/ui/vendor/lucide-animated/LICENSE')), 'the icon set keeps its MIT notice');
+  assert.match(readFileSync(join(REPO, 'desktop/ui/vendor/lucide-animated/LICENSE'), 'utf8'), /Copyright \(c\) 2024-2026 pqoqubbw/);
+  for (const page of ['index.html', 'island.html']) assert.match(readFileSync(join(REPO, 'desktop/ui', page), 'utf8'), /<link rel="stylesheet" href="icons\.css">/, page);
+});
+
+test('each animated icon plays on hover and on focus of its button, and reduced motion keeps them still', () => {
+  const icons = readFileSync(join(REPO, 'desktop/ui/js/icons.js'), 'utf8');
+  const css = readFileSync(join(REPO, 'desktop/ui/icons.css'), 'utf8');
+  const names = [...new Set([...icons.matchAll(/= lucide\('([\w-]+)'/g)].map((match) => match[1]))];
+  assert.ok(names.length >= 30, 'the animated icons in use');
+  for (const name of names) {
+    assert.match(css, new RegExp(`\\.lai-${name}[ ,:{]`), `${name} has its animation`);
+    assert.match(css, new RegExp(`:is\\(button, a, \\[role="button"\\][^)]*\\):is\\(:hover, :focus-visible\\) \\.lai-${name}[ ,]`), `${name} plays on hover and focus of the button around it`);
+  }
+  const media = css.indexOf('@media (prefers-reduced-motion: no-preference) {');
+  assert.ok(media > 0, 'the animations only exist for people who accept motion');
+  assert.equal(css.indexOf('@keyframes'), css.indexOf('@keyframes', media), 'no keyframes outside that block');
+  assert.ok(css.indexOf('animation:', 0) > media && css.indexOf('transition:', 0) > media, 'nothing moves outside that block');
 });

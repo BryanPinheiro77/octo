@@ -1,0 +1,239 @@
+.lai { flex-shrink: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes lai-layout-grid-0 { 0%{transform:translateX(0)}40%,60%{transform:translateX(11px)}100%{transform:translateX(0)} }
+  @keyframes lai-layout-grid-1 { 0%{transform:translateY(0)}40%,60%{transform:translateY(11px)}100%{transform:translateY(0)} }
+  @keyframes lai-layout-grid-2 { 0%{transform:translateX(0)}40%,60%{transform:translateX(-11px)}100%{transform:translateX(0)} }
+  @keyframes lai-layout-grid-3 { 0%{transform:translateY(0)}40%,60%{transform:translateY(-11px)}100%{transform:translateY(0)} }
+  .lai-layout-grid .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-layout-grid .e0,
+  .lai-layout-grid:hover .e0 { animation: lai-layout-grid-0 .8s ease-in-out; }
+  .lai-layout-grid .e1 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-layout-grid .e1,
+  .lai-layout-grid:hover .e1 { animation: lai-layout-grid-1 .8s ease-in-out; }
+  .lai-layout-grid .e2 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-layout-grid .e2,
+  .lai-layout-grid:hover .e2 { animation: lai-layout-grid-2 .8s ease-in-out; }
+  .lai-layout-grid .e3 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-layout-grid .e3,
+  .lai-layout-grid:hover .e3 { animation: lai-layout-grid-3 .8s ease-in-out; }
+  @keyframes lai-message-square { 0%{transform:rotate(0) scale(1.05)}33%{transform:rotate(-7deg) scale(1.05)}66%{transform:rotate(7deg) scale(1.05)}100%{transform:rotate(0) scale(1.05)} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-message-square,
+  .lai-message-square:hover { animation: lai-message-square .5s ease-in-out forwards; }
+  .lai-archive .e0 { transform-box: fill-box; transform-origin: center; transition: transform .3s cubic-bezier(.3,1.25,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-archive .e0,
+  .lai-archive:hover .e0 { transform:translateY(-1.5px); }
+  .lai-archive .e1 { transform-box: fill-box; transform-origin: 50% 100%; transition: transform .3s cubic-bezier(.3,1.25,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-archive .e1,
+  .lai-archive:hover .e1 { transform:translateY(1px) scaleY(.846); }
+  .lai-archive .e2 { transform-box: fill-box; transform-origin: center; transition: transform .3s cubic-bezier(.3,1.25,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-archive .e2,
+  .lai-archive:hover .e2 { transform:translateY(3px); }
+  @keyframes lai-activity-0 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-activity .e0,
+  .lai-activity:hover .e0 { animation: lai-activity-0 .6s linear; }
+  @keyframes lai-chevron-down-0 { 0%{transform:translateY(0)}40%{transform:translateY(2px)}100%{transform:translateY(0)} }
+  .lai-chevron-down .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-chevron-down .e0,
+  .lai-chevron-down:hover .e0 { animation: lai-chevron-down-0 .5s ease-in-out; }
+  @keyframes lai-chevron-right-0 { 0%{transform:translateX(0)}40%{transform:translateX(2px)}100%{transform:translateX(0)} }
+  .lai-chevron-right .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-chevron-right .e0,
+  .lai-chevron-right:hover .e0 { animation: lai-chevron-right-0 .5s ease-in-out; }
+  .lai-plus { transform-origin: center; transition: transform .7s cubic-bezier(.34,1.4,.64,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-plus,
+  .lai-plus:hover { transform:rotate(180deg); }
+  @keyframes lai-git-branch-0 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  @keyframes lai-git-branch-1 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  @keyframes lai-git-branch-2 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  @keyframes lai-git-branch-3 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-git-branch .e0,
+  .lai-git-branch:hover .e0 { animation: lai-git-branch-0 .3s ease-in-out .1s backwards; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-git-branch .e1,
+  .lai-git-branch:hover .e1 { animation: lai-git-branch-1 .3s ease-in-out .4s backwards; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-git-branch .e2,
+  .lai-git-branch:hover .e2 { animation: lai-git-branch-2 .3s ease-in-out .7s backwards; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-git-branch .e3,
+  .lai-git-branch:hover .e3 { animation: lai-git-branch-3 .3s ease-in-out .4s backwards; }
+  @keyframes lai-radio-0 { 0%{opacity:1}35%{opacity:0}75%{opacity:1}100%{opacity:1} }
+  @keyframes lai-radio-1 { 0%{opacity:1}35%{opacity:0}65%{opacity:1}100%{opacity:1} }
+  @keyframes lai-radio-3 { 0%{opacity:1}35%{opacity:0}65%{opacity:1}100%{opacity:1} }
+  @keyframes lai-radio-4 { 0%{opacity:1}35%{opacity:0}75%{opacity:1}100%{opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-radio .e0,
+  .lai-radio:hover .e0 { animation: lai-radio-0 .9s ease-in-out; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-radio .e1,
+  .lai-radio:hover .e1 { animation: lai-radio-1 .9s ease-in-out; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-radio .e3,
+  .lai-radio:hover .e3 { animation: lai-radio-3 .9s ease-in-out; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-radio .e4,
+  .lai-radio:hover .e4 { animation: lai-radio-4 .9s ease-in-out; }
+  .lai-menu .e0 { transform-box: fill-box; transform-origin: center; transition: transform .4s cubic-bezier(.3,1.25,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-menu .e0,
+  .lai-menu:hover .e0 { transform:translateY(6px) rotate(45deg); }
+  .lai-menu .e1 { transition: opacity .4s ease-out; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-menu .e1,
+  .lai-menu:hover .e1 { opacity:0; }
+  .lai-menu .e2 { transform-box: fill-box; transform-origin: center; transition: transform .4s cubic-bezier(.3,1.25,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-menu .e2,
+  .lai-menu:hover .e2 { transform:translateY(-6px) rotate(-45deg); }
+  .lai-align-left .e1 { transform-box: fill-box; transform-origin: 0 50%; transition: transform .4s cubic-bezier(.3,1.25,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-align-left .e1,
+  .lai-align-left:hover .e1 { transform:scaleX(1.333); }
+  .lai-align-left .e2 { transform-box: fill-box; transform-origin: 0 50%; transition: transform .4s cubic-bezier(.3,1.25,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-align-left .e2,
+  .lai-align-left:hover .e2 { transform:scaleX(.643); }
+  @keyframes lai-attach-file-0 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-attach-file .e0,
+  .lai-attach-file:hover .e0 { animation: lai-attach-file-0 .4s ease-in-out .1s backwards; }
+  .lai-delete .e0 { transform-box: fill-box; transform-origin: center; transition: transform .25s cubic-bezier(.3,1.4,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-delete .e0,
+  .lai-delete:hover .e0 { transform:translateY(-1.1px); }
+  .lai-delete .e3 { transform-box: fill-box; transform-origin: center; transition: transform .25s cubic-bezier(.3,1.4,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-delete .e3,
+  .lai-delete:hover .e3 { transform:translateY(1px); }
+  .lai-delete .e4 { transform-box: fill-box; transform-origin: center; transition: transform .25s cubic-bezier(.3,1.4,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-delete .e4,
+  .lai-delete:hover .e4 { transform:translateY(0.5px); }
+  .lai-delete .e5 { transform-box: fill-box; transform-origin: center; transition: transform .25s cubic-bezier(.3,1.4,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-delete .e5,
+  .lai-delete:hover .e5 { transform:translateY(0.5px); }
+  @keyframes lai-circle-help-1 { 0%,100%{transform:rotate(0)}25%{transform:rotate(-10deg)}50%{transform:rotate(10deg)}75%{transform:rotate(-10deg)} }
+  .lai-circle-help .e1 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-circle-help .e1,
+  .lai-circle-help:hover .e1 { animation: lai-circle-help-1 .5s ease-in-out; }
+  .lai-settings { transform-origin: center; transition: transform .9s cubic-bezier(.34,1.4,.64,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-settings,
+  .lai-settings:hover { transform:rotate(180deg); }
+  .lai-maximize-2 .e0 { transform-box: fill-box; transform-origin: center; transition: transform .35s cubic-bezier(.3,1.2,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-maximize-2 .e0,
+  .lai-maximize-2:hover .e0 { transform:translate(-2px,2px); }
+  .lai-maximize-2 .e1 { transform-box: fill-box; transform-origin: center; transition: transform .35s cubic-bezier(.3,1.2,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-maximize-2 .e1,
+  .lai-maximize-2:hover .e1 { transform:translate(2px,-2px); }
+  @keyframes lai-bookmark-0 { 0%{transform:scale(1,1)}25%{transform:scale(.9,1.3)}50%{transform:scale(1.1,.9)}75%{transform:scale(.95,1.05)}100%{transform:scale(1,1)} }
+  .lai-bookmark .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-bookmark .e0,
+  .lai-bookmark:hover .e0 { animation: lai-bookmark-0 .6s ease-out; }
+  .lai-refresh-cw { transform-origin: center; transition: transform .4s cubic-bezier(.3,1.2,.5,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-refresh-cw,
+  .lai-refresh-cw:hover { transform:rotate(50deg); }
+  @keyframes lai-x-0 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  @keyframes lai-x-1 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-x .e0,
+  .lai-x:hover .e0 { animation: lai-x-0 .3s ease-in-out; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-x .e1,
+  .lai-x:hover .e1 { animation: lai-x-1 .3s ease-in-out .2s backwards; }
+  @keyframes lai-search { 0%{transform:translate(0,0)}33%{transform:translate(0,-4px)}66%{transform:translate(-3px,0)}100%{transform:translate(0,0)} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-search,
+  .lai-search:hover { animation: lai-search 1s ease-in-out; }
+  @keyframes lai-home-1 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-home .e1,
+  .lai-home:hover .e1 { animation: lai-home-1 .6s ease-in-out; }
+  .lai-clock .e1 { transform-box: fill-box; transform-origin: 0 100%; transition: transform .6s cubic-bezier(.4,0,.2,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-clock .e1,
+  .lai-clock:hover .e1 { transform:rotate(360deg); }
+  .lai-clock .e2 { transform-box: fill-box; transform-origin: 0 100%; transition: transform .5s ease-in-out; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-clock .e2,
+  .lai-clock:hover .e2 { transform:rotate(45deg); }
+  @keyframes lai-folder-plus-1 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  @keyframes lai-folder-plus-2 { 0%{stroke-dasharray:0 1;opacity:0}100%{stroke-dasharray:1 1;opacity:1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-folder-plus .e1,
+  .lai-folder-plus:hover .e1 { animation: lai-folder-plus-1 .4s ease-in-out .1s backwards; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-folder-plus .e2,
+  .lai-folder-plus:hover .e2 { animation: lai-folder-plus-2 .4s ease-in-out backwards; }
+  @keyframes lai-folder-up-1 { 0%{transform:translateY(0)}40%{transform:translateY(-2px)}100%{transform:translateY(0)} }
+  .lai-folder-up .e1 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-folder-up .e1,
+  .lai-folder-up:hover .e1 { animation: lai-folder-up-1 .5s ease-in-out; }
+  @keyframes lai-file-text-2 { 0%{stroke-dasharray:1 1}50%{stroke-dasharray:0 1}100%{stroke-dasharray:1 1} }
+  @keyframes lai-file-text-3 { 0%{stroke-dasharray:1 1}50%{stroke-dasharray:0 1}100%{stroke-dasharray:1 1} }
+  @keyframes lai-file-text-4 { 0%{stroke-dasharray:1 1}50%{stroke-dasharray:0 1}100%{stroke-dasharray:1 1} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-file-text .e2,
+  .lai-file-text:hover .e2 { animation: lai-file-text-2 .7s ease-in-out .3s; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-file-text .e3,
+  .lai-file-text:hover .e3 { animation: lai-file-text-3 .7s ease-in-out .5s; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-file-text .e4,
+  .lai-file-text:hover .e4 { animation: lai-file-text-4 .7s ease-in-out .7s; }
+  .lai-file-text { transform-origin: center; transition: transform .3s ease-out; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-file-text,
+  .lai-file-text:hover { transform:scale(1.05); }
+  .lai-download .e0 { transform-box: fill-box; transform-origin: center; transition: transform .4s cubic-bezier(.3,1.6,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-download .e0,
+  .lai-download:hover .e0 { transform:translateY(2px); }
+  @keyframes lai-server-0 { 0%{transform:translateY(0)}35%,65%{transform:translateY(12px)}100%{transform:translateY(0)} }
+  @keyframes lai-server-1 { 0%{transform:translateY(0)}35%,65%{transform:translateY(-12px)}100%{transform:translateY(0)} }
+  .lai-server .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-server .e0,
+  .lai-server:hover .e0 { animation: lai-server-0 .9s ease-in-out 2; }
+  .lai-server .e1 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-server .e1,
+  .lai-server:hover .e1 { animation: lai-server-1 .9s ease-in-out 2; }
+  @keyframes lai-bell { 0%,100%{transform:rotate(0)}25%{transform:rotate(-10deg)}50%{transform:rotate(10deg)}75%{transform:rotate(-10deg)} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-bell,
+  .lai-bell:hover { animation: lai-bell .5s ease-in-out; }
+  @keyframes lai-terminal-1 { 0%,100%{opacity:1}50%{opacity:0} }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-terminal .e1,
+  .lai-terminal:hover .e1 { animation: lai-terminal-1 .8s linear infinite; }
+  @keyframes lai-panel-left-close-0 { 0%{transform:translateX(0)}40%{transform:translateX(-1.5px)}100%{transform:translateX(0)} }
+  .lai-panel-left-close .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-panel-left-close .e0,
+  .lai-panel-left-close:hover .e0 { animation: lai-panel-left-close-0 .5s ease-in-out; }
+  @keyframes lai-panel-left-open-0 { 0%{transform:translateX(0)}40%{transform:translateX(1.5px)}100%{transform:translateX(0)} }
+  .lai-panel-left-open .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-panel-left-open .e0,
+  .lai-panel-left-open:hover .e0 { animation: lai-panel-left-open-0 .5s ease-in-out; }
+  @keyframes lai-panel-right-open-0 { 0%{transform:translateX(0)}40%{transform:translateX(-1.5px)}100%{transform:translateX(0)} }
+  .lai-panel-right-open .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-panel-right-open .e0,
+  .lai-panel-right-open:hover .e0 { animation: lai-panel-right-open-0 .5s ease-in-out; }
+  @keyframes lai-eye-0 { 0%,100%{transform:scaleY(1);opacity:1}50%{transform:scaleY(.1);opacity:.3} }
+  @keyframes lai-eye-1 { 0%,100%{transform:scale(1);opacity:1}50%{transform:scale(.3);opacity:.3} }
+  .lai-eye .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-eye .e0,
+  .lai-eye:hover .e0 { animation: lai-eye-0 .4s ease-in-out; }
+  .lai-eye .e1 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-eye .e1,
+  .lai-eye:hover .e1 { animation: lai-eye-1 .4s ease-in-out; }
+  @keyframes lai-cpu-2 { 0%,100%{transform:scaleY(1);opacity:1}50%{transform:scaleY(1.5);opacity:.8} }
+  @keyframes lai-cpu-3 { 0%,100%{transform:scaleY(1);opacity:1}50%{transform:scaleY(1.5);opacity:.8} }
+  @keyframes lai-cpu-4 { 0%,100%{transform:scaleX(1);opacity:1}50%{transform:scaleX(1.5);opacity:.8} }
+  @keyframes lai-cpu-5 { 0%,100%{transform:scaleX(1);opacity:1}50%{transform:scaleX(1.5);opacity:.8} }
+  @keyframes lai-cpu-6 { 0%,100%{transform:scaleX(1);opacity:1}50%{transform:scaleX(1.5);opacity:.8} }
+  @keyframes lai-cpu-7 { 0%,100%{transform:scaleX(1);opacity:1}50%{transform:scaleX(1.5);opacity:.8} }
+  @keyframes lai-cpu-8 { 0%,100%{transform:scaleY(1);opacity:1}50%{transform:scaleY(1.5);opacity:.8} }
+  @keyframes lai-cpu-9 { 0%,100%{transform:scaleY(1);opacity:1}50%{transform:scaleY(1.5);opacity:.8} }
+  .lai-cpu .e2 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-cpu .e2,
+  .lai-cpu:hover .e2 { animation: lai-cpu-2 .5s ease-in-out 2; }
+  .lai-cpu .e3 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-cpu .e3,
+  .lai-cpu:hover .e3 { animation: lai-cpu-3 .5s ease-in-out 2; }
+  .lai-cpu .e4 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-cpu .e4,
+  .lai-cpu:hover .e4 { animation: lai-cpu-4 .5s ease-in-out 2; }
+  .lai-cpu .e5 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-cpu .e5,
+  .lai-cpu:hover .e5 { animation: lai-cpu-5 .5s ease-in-out 2; }
+  .lai-cpu .e6 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-cpu .e6,
+  .lai-cpu:hover .e6 { animation: lai-cpu-6 .5s ease-in-out 2; }
+  .lai-cpu .e7 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-cpu .e7,
+  .lai-cpu:hover .e7 { animation: lai-cpu-7 .5s ease-in-out 2; }
+  .lai-cpu .e8 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-cpu .e8,
+  .lai-cpu:hover .e8 { animation: lai-cpu-8 .5s ease-in-out 2; }
+  .lai-cpu .e9 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-cpu .e9,
+  .lai-cpu:hover .e9 { animation: lai-cpu-9 .5s ease-in-out 2; }
+  .lai-copy .e0 { transform-box: fill-box; transform-origin: center; transition: transform .5s cubic-bezier(.3,1.3,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-copy .e0,
+  .lai-copy:hover .e0 { transform:translate(-3px,-3px); }
+  .lai-copy .e1 { transform-box: fill-box; transform-origin: center; transition: transform .5s cubic-bezier(.3,1.3,.6,1); }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-copy .e1,
+  .lai-copy:hover .e1 { transform:translate(3px,3px); }
+  @keyframes lai-check-0 { 0%{transform:scale(.5);stroke-dasharray:0 1;opacity:0}25%{opacity:1}100%{transform:scale(1);stroke-dasharray:1 1;opacity:1} }
+  .lai-check .e0 { transform-box: fill-box; transform-origin: center; }
+  :is(button, a, [role="button"], [role="menuitem"], [role="tab"], [role="option"]):is(:hover, :focus-visible) .lai-check .e0,
+  .lai-check:hover .e0 { animation: lai-check-0 .4s ease-in-out; }
+}

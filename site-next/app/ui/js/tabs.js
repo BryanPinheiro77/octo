@@ -9,7 +9,7 @@ import { agentMuteItems } from './mutemenu.js';
 import { initTabDrag } from './drag.js';
 import { OVERVIEW_TAB, glyph, moveTab, tabRange } from './format.js';
 import { t } from './i18n.js';
-import { ICON_CHEVRON_DOWN, ICON_OVERVIEW, ICON_PIN } from './icons.js';
+import { ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_OVERVIEW, ICON_PIN } from './icons.js';
 import { agents, findAgent, now, pinTab, saveTabs, state } from './state.js';
 
 let actions = null;
@@ -75,7 +75,7 @@ function closer(id, name) {
         actions.close(id);
       },
     },
-    '×',
+    svg(ICON_CLOSE),
   );
 }
 

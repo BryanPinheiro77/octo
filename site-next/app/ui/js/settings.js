@@ -4,7 +4,7 @@ import { closeDialog, closeMenu, confirm, menuItem, menuShown, openDialog, openM
 import { clampWarn } from './handoff.js';
 import { alive, installKind, joinArgs, kindColor, label, soundFlip, soundOn, splitArgs, volumeChanges } from './format.js';
 import { LANGUAGES, language, setLanguage, t } from './i18n.js';
-import { ICON_BELL, ICON_BELL_OFF, ICON_CHECK, ICON_COPY } from './icons.js';
+import { ICON_BELL, ICON_BELL_OFF, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_COPY } from './icons.js';
 import { choose, hideTip, motion, reducedMotion, rise, settle, slideThumb } from './motion.js';
 import { NOTES, noteBlock } from './notes.js';
 import { profilesSection, profilesSignature } from './profilesview.js';
@@ -277,7 +277,7 @@ function selectField(value, options, onPick, placeholder, label) {
     'button',
     { class: `select ${current ? '' : 't-muted'}`, type: 'button', 'aria-haspopup': 'menu', 'aria-label': label },
     h('span', { class: 'select-value' }, current ? current[1] : placeholder),
-    h('span', { class: 'select-caret', 'aria-hidden': 'true' }, '▾'),
+    h('span', { class: 'select-caret', 'aria-hidden': 'true' }, svg(ICON_CHEVRON_DOWN)),
   );
   button.onclick = (event) => {
     event.stopPropagation();
