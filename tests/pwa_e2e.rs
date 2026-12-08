@@ -204,6 +204,43 @@ fn a_server_without_a_window_serves_its_agents_on_loopback_until_whoever_started
     assert!(ended.is_some_and(|status| status.success()), "the server leaves when its input closes");
 }
 
+#[test]
+fn the_public_serve_command_keeps_running_without_input_and_never_prints_the_key() {
+    use std::process::{Command, Stdio};
+
+    let dir = std::env::temp_dir().join(format!(
+        "orkai-keep-e2e-{}-{}-{}",
+        std::process::id(),
+        orkai::util::now_ms(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let mut server = Command::new(env!("CARGO_BIN_EXE_orkai"))
+        .args(["serve", "--port", &port.to_string()])
+        .env(orkai::paths::HOME_ENV, dir.join("home"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while TcpStream::connect(("127.0.0.1", port)).is_err() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let secret = orkai::pwa::bridge::load_secret(&Home::at(dir.join("home"))).unwrap();
+    let mut phone = Phone::pair(port, &secret);
+    phone.until(|message| matches!(message, BridgeMsg::Welcome { .. }).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    let alive = server.try_wait().unwrap().is_none();
+    let _ = server.kill();
+    let mut printed = String::new();
+    let _ = server.stdout.take().unwrap().read_to_string(&mut printed);
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(alive, "the server stays up when its input is closed");
+    assert!(printed.is_empty(), "nothing is printed, so a service log never holds the key: {printed}");
+}
+
 fn socket(port: u16) -> WebSocket<TcpStream> {
     let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(TIMEOUT)).unwrap();

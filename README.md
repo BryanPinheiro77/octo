@@ -469,6 +469,7 @@ orkai sessions · orkai home
 orkai trust [-C folder]          lets agents in the repository's worktrees run its .orkai.json test
 orkai update                     downloads and installs the newest build
 orkai mcp                        serves orkai to an agent over MCP (see below)
+orkai serve                      runs the server until stopped, with no desktop (see Run Octo on a server)
 orkai pwa [--tunnel cloudflare|tailscale]   turns on the orkai PWA and prints the QR code
 orkai pwa --stop · orkai pwa --new-code     turns it off · forgets the paired phones
 ```
@@ -488,8 +489,41 @@ octo --device build-01 attach 3
 ```
 
 Folders are written as they are on the device (`/path`, `~/path` or `C:\path`). `settings`, `agents`, `defender`,
-`commit`, `device`, and `ls`, `new`, `wait`, `kill`, `rm`, `recover`, `logs`, `home`, `trust`, `update`, `pwa` and
-`mcp` cannot run on a device yet and say so. A server that asks for its ssh password needs `octo device unlock` first.
+`commit`, `device`, and `ls`, `new`, `wait`, `kill`, `rm`, `recover`, `logs`, `home`, `trust`, `update`, `pwa`,
+`serve` and `mcp` cannot run on a device yet and say so. A server that asks for its ssh password needs `octo device unlock` first.
+
+## Run Octo on a server
+
+One line installs the Octo CLI on a Linux server (x86_64 or aarch64) and keeps Octo running 24/7 there, so routines,
+queues and agents carry on with no desktop open:
+
+```sh
+curl -fsSL https://octo.marujo.dev/install.sh | sh
+```
+
+The script downloads the latest release, checks its SHA-256 against the published `SHA256SUMS` (it installs nothing if
+they differ), puts `octo` in `~/.local/bin` (`/usr/local/bin` as root) and, on systemd, sets up a service that runs
+`octo serve` and restarts it on failure (a user service kept alive after logout with `loginctl enable-linger`, or a
+system service as root). Without systemd it installs the program and prints how to run `octo serve` in the background.
+`--no-service` installs only the program and `OCTO_VERSION=0.2.62` pins a version. A Mac uses the Octo app instead.
+
+- **Pair the phone:** on the server, run `octo pwa` and scan the QR code.
+- **Pair a desktop:** in the Octo app (or any `octo`), run `octo device add-server <address> --user <user>`; Octo reaches
+  the server over ssh and installs its own copy there. A server that already shows a pairing link can also be added
+  with `octo device add <link>`.
+- **Several servers:** add each one and drive any of them from your computer with `--device`:
+
+```sh
+octo device add-server vps-1.example.com --user deploy
+octo device add-server vps-2.example.com --user deploy
+octo device list
+octo --device vps-1 start -k claude -C /srv/app "fix the failing test"
+octo --device vps-2 state --json
+```
+
+- **Upgrade:** run the same line again; it replaces the program and restarts the service.
+- **Uninstall:** `curl -fsSL https://octo.marujo.dev/install.sh | sh -s -- --uninstall` removes the service and the
+  program and keeps your data in `~/.octo`.
 
 ## Agents that start agents (`orkai mcp`)
 

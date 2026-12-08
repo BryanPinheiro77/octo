@@ -26,24 +26,33 @@ pub fn parse_ready(line: &str) -> Option<(u16, Secret)> {
     parts.next().is_none().then_some((port, secret))
 }
 
-pub fn run(home: &Home, port: u16) -> io::Result<()> {
+fn start(home: &Home, port: u16) -> io::Result<(Server, Secret)> {
     let hub = Hub::open_serving(home)?;
     let secret = bridge::load_secret(home)?;
-    let server = match Server::bind(port, Arc::clone(&hub), secret) {
-        Ok(server) => server,
+    match Server::bind(port, Arc::clone(&hub), secret) {
+        Ok(server) => Ok((server, secret)),
         Err(err) => {
             if err.kind() == io::ErrorKind::AddrInUse {
                 println!("{FAILED} {PORT_TAKEN}");
             }
-            return Err(err);
+            Err(err)
         }
-    };
+    }
+}
+
+pub fn run(home: &Home, port: u16) -> io::Result<()> {
+    let (server, secret) = start(home, port)?;
     println!("{}", ready_line(server.port(), &secret));
     io::stdout().flush()?;
     thread::Builder::new().name("orkai-serve-accept".into()).spawn(move || server.serve())?;
     let mut ignored = [0u8; 256];
     let mut stdin = io::stdin().lock();
     while stdin.read(&mut ignored).is_ok_and(|read| read > 0) {}
+    Ok(())
+}
+
+pub fn keep(home: &Home, port: u16) -> io::Result<()> {
+    start(home, port)?.0.serve();
     Ok(())
 }
 

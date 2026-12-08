@@ -472,6 +472,7 @@ orkai sessions · orkai home
 orkai trust [-C pasta]           deixa os agentes nas worktrees do repositório rodarem o test do .orkai.json
 orkai update                     baixa e instala a build mais nova
 orkai mcp                        serve o orkai a um agente por MCP (veja abaixo)
+orkai serve                      roda o servidor até parar, sem desktop (veja Rodar o Octo em um servidor)
 orkai pwa [--tunnel cloudflare|tailscale]   liga o orkai PWA e imprime o QR code
 orkai pwa --stop · orkai pwa --new-code     desliga · esquece os celulares pareados
 ```
@@ -492,8 +493,41 @@ octo --device build-01 attach 3
 
 As pastas são escritas como no dispositivo (`/caminho`, `~/caminho` ou `C:\caminho`). `settings`, `agents`,
 `defender`, `commit`, `device`, e `ls`, `new`, `wait`, `kill`, `rm`, `recover`, `logs`, `home`, `trust`, `update`,
-`pwa` e `mcp` ainda não rodam em um dispositivo e avisam. Um servidor que pede a senha do ssh precisa antes de
+`pwa`, `serve` e `mcp` ainda não rodam em um dispositivo e avisam. Um servidor que pede a senha do ssh precisa antes de
 `octo device unlock`.
+
+## Rodar o Octo em um servidor
+
+Uma linha instala a CLI do Octo em um servidor Linux (x86_64 ou aarch64) e mantém o Octo rodando 24/7 nele, para que
+rotinas, filas e agentes sigam andando sem nenhum desktop aberto:
+
+```sh
+curl -fsSL https://octo.marujo.dev/install.sh | sh
+```
+
+O script baixa a última versão, confere o SHA-256 com o `SHA256SUMS` publicado (não instala nada se forem diferentes),
+põe o `octo` em `~/.local/bin` (`/usr/local/bin` como root) e, no systemd, cria um serviço que roda `octo serve` e o
+reinicia se falhar (um serviço de usuário mantido após o logout com `loginctl enable-linger`, ou um serviço de sistema
+como root). Sem systemd, instala o programa e mostra como rodar `octo serve` em segundo plano. `--no-service` instala
+só o programa e `OCTO_VERSION=0.2.62` fixa uma versão. No Mac, use o app Octo.
+
+- **Parear o celular:** no servidor, rode `octo pwa` e leia o QR code.
+- **Parear um desktop:** no app Octo (ou em qualquer `octo`), rode `octo device add-server <endereço> --user <usuário>`;
+  o Octo chega no servidor por ssh e instala a própria cópia lá. Um servidor que já mostra um link de pareamento também
+  entra com `octo device add <link>`.
+- **Vários servidores:** adicione cada um e comande qualquer um deles do seu computador com `--device`:
+
+```sh
+octo device add-server vps-1.example.com --user deploy
+octo device add-server vps-2.example.com --user deploy
+octo device list
+octo --device vps-1 start -k claude -C /srv/app "conserte o teste que falha"
+octo --device vps-2 state --json
+```
+
+- **Atualizar:** rode a mesma linha de novo; ela troca o programa e reinicia o serviço.
+- **Desinstalar:** `curl -fsSL https://octo.marujo.dev/install.sh | sh -s -- --uninstall` remove o serviço e o programa
+  e mantém seus dados em `~/.octo`.
 
 ## Agentes que iniciam agentes (`orkai mcp`)
 

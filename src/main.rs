@@ -115,6 +115,13 @@ enum Command {
     Update,
     #[command(about = "Serve orkai to an agent over MCP (stdio), so it can start and follow other agents")]
     Mcp,
+    #[command(
+        about = "Run the Octo server until stopped: routines, queues and agents with no desktop (what a service keeps up)"
+    )]
+    Serve {
+        #[arg(long, default_value_t = 0, help = "Local port of the server (0 picks a free one)")]
+        port: u16,
+    },
     #[command(flatten)]
     Remote(Remote),
     #[command(flatten)]
@@ -152,6 +159,7 @@ fn run_on_device(command: Option<Command>, home: &Home, device: &str, json: bool
         Some(Command::Pwa { .. }) => Err(cannot_run_on_a_device("pwa")),
         Some(Command::Update) => Err(cannot_run_on_a_device("update")),
         Some(Command::Mcp) => Err(cannot_run_on_a_device("mcp")),
+        Some(Command::Serve { .. }) => Err(cannot_run_on_a_device("serve")),
         Some(Command::Internal(_)) => Err(cannot_run_on_a_device("internal commands")),
         None => Err(cannot_run_on_a_device("the interactive terminal")),
     }
@@ -212,6 +220,8 @@ fn run(command: Option<Command>, json: bool, device: Option<String>) -> std::io:
         Some(Command::Trust { cwd }) => cli::trust(&store, cwd),
         Some(Command::Update) => update::update_now(json),
         Some(Command::Mcp) => mcp::run(launcher(store)?),
+        Some(Command::Serve { .. }) if json => Err(cli::json_unsupported("serve")),
+        Some(Command::Serve { port }) => orkai::pwa::serve::keep(store.home(), port),
         Some(Command::Pwa { tunnel, stop, new_code }) => {
             let action = match (stop, new_code) {
                 (true, _) => PwaAction::Stop,
