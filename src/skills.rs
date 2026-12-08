@@ -115,7 +115,7 @@ fn own_skills(kind: AgentKind, cwd: &Path) -> SkillFiles {
         AgentKind::Kimi => kimi_skills(kimi_home().as_deref(), user_home().as_deref(), cwd),
         AgentKind::Pi => pi_skills(pi_agent_dir().as_deref(), user_home().as_deref(), cwd),
         AgentKind::Cursor => cursor_skills(cursor_home().as_deref(), user_home().as_deref(), cwd),
-        AgentKind::Terminal => SkillFiles::new(),
+        AgentKind::Kiro | AgentKind::Terminal => SkillFiles::new(),
     }
 }
 

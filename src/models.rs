@@ -122,6 +122,7 @@ pub fn available(kind: AgentKind) -> Vec<Model> {
         | AgentKind::Kimi
         | AgentKind::Pi
         | AgentKind::Cursor
+        | AgentKind::Kiro
         | AgentKind::Terminal => Vec::new(),
     }
 }

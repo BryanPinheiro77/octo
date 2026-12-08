@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>Orquestre vários agentes de IA em vários projetos, de um terminal só.</b><br>
-  Claude Code, Codex, Kilo, OpenCode, Antigravity, Grok, Qwen Code, Kimi Code, Pi, Cursor e terminais comuns lado a lado, organizados em sessões.<br>
+  Claude Code, Codex, Kilo, OpenCode, Antigravity, Grok, Qwen Code, Kimi Code, Pi, Cursor, Kiro e terminais comuns lado a lado, organizados em sessões.<br>
   Binário único, nativo e sem runtime, para Windows, Linux e macOS.
 </p>
 
@@ -67,7 +67,7 @@ https://github.com/user-attachments/assets/1e8cbd53-b2b6-4318-97d8-74d33790c49c
 ## Destaques
 
 - **Todos os agentes numa tela.** Claude Code, Codex, Kilo, OpenCode, Antigravity, Grok, Qwen Code, Kimi
-  Code, Pi, Cursor e terminais agrupados por pasta, com estado, tempo, tipo, a frase do que cada um está fazendo e os
+  Code, Pi, Cursor, Kiro e terminais agrupados por pasta, com estado, tempo, tipo, a frase do que cada um está fazendo e os
   subagents que o Claude Code e o Codex disparam.
 - **Estado exato, na hora.** Hooks, plugins e os protocolos de cada agente dizem quando ele está
   trabalhando, esperando você ou terminou, sem depender do texto da tela (veja
@@ -103,6 +103,7 @@ https://github.com/user-attachments/assets/1e8cbd53-b2b6-4318-97d8-74d33790c49c
 | `kimi` | Kimi Code | `kimi` | tela | 5h, semana ou mês | `--session <id>` |
 | `pi` | Pi | `pi` | OSC 7501 | sem API de uso | `--session-id <id>` |
 | `cursor` | Cursor CLI | `cursor-agent` | tela e título da janela | sem API de uso | `--resume <id>` |
+| `kiro` | Kiro CLI | `kiro-cli` | tela | sem API de uso | `chat --resume` (última conversa da pasta) |
 | `terminal` | PowerShell, bash… | `shell` | atividade da saída | — | reexecuta o comando |
 
 - **Lançamento.** A tarefa entra no agente assim que ele fica pronto. No OpenCode e no Kilo ela vai pelo
@@ -146,7 +147,7 @@ Builds locais aparecem como `dev` e não se atualizam sozinhas.
 
 > [!IMPORTANT]
 > Para usar um agente de IA, o programa dele precisa estar no `PATH`: `claude`, `codex`, `kilo`, `opencode`,
-> `agy`, `grok`, `qwen`, `kimi` ou `pi` (ou aponte o caminho em [Configuração](#configuração)).
+> `agy`, `grok`, `qwen`, `kimi`, `pi`, `cursor-agent` ou `kiro-cli` (ou aponte o caminho em [Configuração](#configuração)).
 
 ## Primeiros passos
 
@@ -401,6 +402,7 @@ aprovação. Use só em pastas e máquinas em que você confia nisso. Terminais 
 | Kimi Code | `--auto` (o `--yolo` do Kimi ainda pergunta nas ações arriscadas) |
 | Pi | `--approve` (o Pi nunca pergunta antes de usar uma ferramenta; isto confia nas configurações e extensões `.pi` da pasta) |
 | Cursor | `--force` (o Cursor roda todo comando que não foi mandado negar) |
+| Kiro | `--trust-all-tools` (o Kiro roda toda ferramenta sem perguntar; a tela de confiança da pasta continua sendo sua) |
 
 - O modo fica gravado no agente: `ctrl+r`, `/restart` e `orkai recover` retomam a conversa ainda em bypass.
 - Se os args do agente no `config.json` já escolhem um modo de permissão (como `-a on-request` no Codex ou
@@ -459,7 +461,7 @@ como qualquer outro arquivo seu.
 
 ```text
 orkai ls [-s sessão] [--json]    lista agentes com o estado ao vivo
-orkai new -k <agente> -C <pasta> [--worktree] <tarefa...>   (claude, codex, kilo, opencode, agy, grok, qwen, kimi, pi, terminal)
+orkai new -k <agente> -C <pasta> [--worktree] <tarefa...>   (claude, codex, kilo, opencode, agy, grok, qwen, kimi, pi, cursor, kiro, terminal)
 orkai send <id> <texto...>       digita no agente e aperta enter
 orkai wait <id> [--timeout s]    espera o agente terminar o turno, precisar de você ou encerrar
 orkai attach <id>                usa o terminal atual direto no agente (ctrl+] solta)
@@ -679,6 +681,8 @@ A variável `ORKAI_HOME` muda esse local.
   "pi_args": [],
   "cursor_command": "cursor-agent",
   "cursor_args": [],
+  "kiro_command": "kiro-cli",
+  "kiro_args": [],
   "notify": true,
   "notify_sound": true,
   "notify_volume": 100,

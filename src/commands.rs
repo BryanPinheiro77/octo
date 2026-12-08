@@ -55,7 +55,7 @@ pub struct StartArgs {
         long,
         default_value = "claude",
         value_parser = agent_kind,
-        help = "claude, codex, kilo, opencode, agy, grok, qwen, kimi or terminal"
+        help = "claude, codex, kilo, opencode, agy, grok, qwen, kimi, pi, cursor, kiro or terminal"
     )]
     kind: AgentKind,
     #[arg(short, long, default_value = DEFAULT_SESSION)]

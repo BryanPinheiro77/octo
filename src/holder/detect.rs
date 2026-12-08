@@ -76,6 +76,8 @@ const CURSOR_BUSY_TITLES: &[&str] = &["Working", "Planning", "Running shell comm
 const CURSOR_WAITING_TITLES: &[&str] = &["Waiting for you", "Waiting for confirmation"];
 const CURSOR_OTHER_TITLES: &[&str] =
     &["Ready", "Queued", "Reviewing changes", "Loading conversation", "Reconnecting", "Moving to cloud"];
+const KIRO_BUSY_MARKERS: &[&str] = &["thinking…", "thinking..."];
+const KIRO_WAITING_MARKERS: &[&str] = &["trust this workspace?", "always deny"];
 const QWEN_BUSY_GLYPH: char = '◐';
 const QWEN_WAITING_GLYPH: char = '✳';
 const GROK_ATTENTION: &str = "Action Required";
@@ -110,6 +112,7 @@ fn busy_markers(kind: AgentKind) -> &'static [&'static str] {
         AgentKind::Grok => GROK_BUSY_MARKERS,
         AgentKind::Kimi => KIMI_BUSY_MARKERS,
         AgentKind::Cursor => CURSOR_BUSY_MARKERS,
+        AgentKind::Kiro => KIRO_BUSY_MARKERS,
         _ => &[],
     }
 }
@@ -124,6 +127,7 @@ fn waiting_markers(kind: AgentKind) -> &'static [&'static str] {
         AgentKind::Kimi => KIMI_WAITING_MARKERS,
         AgentKind::Pi => PI_WAITING_MARKERS,
         AgentKind::Cursor => CURSOR_WAITING_MARKERS,
+        AgentKind::Kiro => KIRO_WAITING_MARKERS,
         _ => &[],
     }
 }
@@ -241,6 +245,7 @@ fn generic_titles(kind: AgentKind) -> &'static [&'static str] {
         AgentKind::Kimi => &["kimi code", "kimi"],
         AgentKind::Pi => &["pi", "π"],
         AgentKind::Cursor => &["cursor agent", "cursor"],
+        AgentKind::Kiro => &["kiro cli", "kiro-cli", "kiro"],
         AgentKind::Terminal => &[],
     }
 }
@@ -749,6 +754,24 @@ mod tests {
         assert_eq!(activity_from_title(AgentKind::Cursor, "Docs - API - ✅ Ready"), Some("Docs - API".into()));
         assert_eq!(activity_from_title(AgentKind::Cursor, "Cursor Agent - ✅ Ready"), None, "no name of its own");
         assert_eq!(activity_from_title(AgentKind::Cursor, "Cursor Agent"), None);
+    }
+
+    #[test]
+    fn kiro_waits_on_its_workspace_trust_screen_and_on_its_approval_menu() {
+        for question in [
+            "Trust this workspace?\n  > Trust, continue\n    Don't trust, exit",
+            "Allow  Always allow  Deny  Always deny",
+        ] {
+            assert_eq!(
+                analyze(AgentKind::Kiro, "", question),
+                Signals { waiting: true, ..Signals::default() },
+                "{question}"
+            );
+        }
+        assert!(analyze(AgentKind::Kiro, "", "Thinking...").busy);
+        assert_eq!(analyze(AgentKind::Kiro, "", "> ask a question or describe a task"), Signals::default());
+        assert_eq!(activity_from_title(AgentKind::Kiro, "Kiro CLI"), None);
+        assert_eq!(activity_from_title(AgentKind::Kiro, "Fix login"), Some("Fix login".into()));
     }
 
     #[test]

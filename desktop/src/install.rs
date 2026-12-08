@@ -64,6 +64,8 @@ pub const fn command(kind: AgentKind, os: Os) -> Option<&'static str> {
         (AgentKind::Pi, Os::Mac | Os::Linux) => Some("curl -fsSL https://pi.dev/install.sh | sh"),
         (AgentKind::Cursor, Os::Windows) => Some("irm \"https://cursor.com/install?win32=true\" | iex"),
         (AgentKind::Cursor, Os::Mac | Os::Linux) => Some("curl https://cursor.com/install -fsS | bash"),
+        (AgentKind::Kiro, Os::Windows) => Some("irm https://cli.kiro.dev/install.ps1 | iex"),
+        (AgentKind::Kiro, Os::Mac | Os::Linux) => Some("curl -fsSL https://cli.kiro.dev/install | bash"),
         (AgentKind::Terminal, _) => None,
     }
 }
@@ -273,6 +275,11 @@ mod tests {
                 AgentKind::Cursor,
                 "irm \"https://cursor.com/install?win32=true\" | iex",
                 "curl https://cursor.com/install -fsS | bash",
+            ),
+            (
+                AgentKind::Kiro,
+                "irm https://cli.kiro.dev/install.ps1 | iex",
+                "curl -fsSL https://cli.kiro.dev/install | bash",
             ),
         ];
         assert_eq!(expected.len(), ai_kinds().count());

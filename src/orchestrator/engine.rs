@@ -52,6 +52,7 @@ const ANTIGRAVITY_ARGS: [&str; 7] = [
 const PI_ARGS: [&str; 7] =
     ["-p", "--no-session", "--no-tools", "--no-context-files", "--no-skills", "--no-prompt-templates", "--offline"];
 const CURSOR_ARGS: [&str; 6] = ["-p", "--output-format", "json", "--mode", "ask", "--trust"];
+const KIRO_ARGS: [&str; 3] = ["chat", "--no-interactive", "--v3"];
 const RUN_ARGS: [&str; 3] = ["run", "--format", "json"];
 const QWEN_ARGS: [&str; 4] = ["-o", "json", "--chat-recording", "false"];
 const GROK_ARGS: [&str; 3] = ["--no-auto-update", "--output-format", "plain"];
@@ -102,6 +103,7 @@ pub fn engine_args(kind: AgentKind, model: Option<&str>) -> Option<Vec<String>> 
         AgentKind::Kimi => Some(with_model(model, owned(&KIMI_ARGS))),
         AgentKind::Pi => Some(with_model(model, owned(&PI_ARGS))),
         AgentKind::Cursor => Some(with_model(model, owned(&CURSOR_ARGS))),
+        AgentKind::Kiro => Some(with_model(model, owned(&KIRO_ARGS))),
         AgentKind::Terminal => None,
     }
 }
@@ -169,7 +171,11 @@ pub fn command_line(config: &Config, kind: AgentKind, model: Option<&str>) -> Re
         return Err(format!("{} cannot be Octo's engine", kind.label()));
     };
     let own = if model.is_some() { launch::without_model(own.to_vec(), kind) } else { own.to_vec() };
-    Ok((command.to_string(), own.into_iter().chain(headless).collect()))
+    let args = match kind {
+        AgentKind::Kiro => headless.into_iter().chain(own).collect(),
+        _ => own.into_iter().chain(headless).collect(),
+    };
+    Ok((command.to_string(), args))
 }
 
 #[derive(Deserialize)]
@@ -581,6 +587,7 @@ mod tests {
             engine_args(AgentKind::Cursor, None).unwrap(),
             ["-p", "--output-format", "json", "--mode", "ask", "--trust"]
         );
+        assert_eq!(engine_args(AgentKind::Kiro, None).unwrap(), ["chat", "--no-interactive", "--v3"]);
         assert_eq!(engine_args(AgentKind::Kilo, None).unwrap(), ["run", "--format", "json"]);
         assert_eq!(engine_args(AgentKind::Opencode, None).unwrap(), ["run", "--format", "json"]);
         assert_eq!(engine_args(AgentKind::Qwen, None).unwrap(), ["-o", "json", "--chat-recording", "false"]);
@@ -617,6 +624,7 @@ mod tests {
             AgentKind::Qwen,
             AgentKind::Pi,
             AgentKind::Cursor,
+            AgentKind::Kiro,
         ] {
             assert_eq!(delivery(kind), Delivery::Stdin, "{kind:?}");
             assert_eq!(engine_input(kind, prompt), prompt.as_bytes(), "{kind:?}");
@@ -739,6 +747,26 @@ mod tests {
         assert_eq!(
             answer_of(AgentKind::Pi, &said("", "No models available.\n")),
             Err("pi: No models available.".to_string())
+        );
+    }
+
+    #[test]
+    fn kiro_prints_only_the_answer_and_its_chat_subcommand_comes_before_its_own_arguments() {
+        assert_eq!(answer_of(AgentKind::Kiro, &said("pong\n", "")), Ok("pong\n".to_string()));
+        assert_eq!(
+            answer_of(AgentKind::Kiro, &said("", "error: not logged in\n")),
+            Err("kiro: error: not logged in".to_string())
+        );
+        let config = Config {
+            kiro_args: vec!["--model".into(), "auto".into(), "--agent".into(), "x".into()],
+            ..Config::default()
+        };
+        let (command, args) = command_line(&config, AgentKind::Kiro, Some("claude-sonnet-4.5")).unwrap();
+        assert_eq!(command, "kiro-cli");
+        assert_eq!(
+            args,
+            ["chat", "--no-interactive", "--v3", "--model", "claude-sonnet-4.5", "--agent", "x"],
+            "the chosen model replaces the configured one and no tool is trusted"
         );
     }
 

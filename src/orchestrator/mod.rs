@@ -16,7 +16,7 @@ pub use engine::{CliEngine, Engine};
 pub use runner::Orchestrator;
 pub use settings::{ProjectChange, Settings, SettingsChange};
 
-pub const ENGINES: [AgentKind; 10] = [
+pub const ENGINES: [AgentKind; 11] = [
     AgentKind::Claude,
     AgentKind::Codex,
     AgentKind::Kilo,
@@ -27,6 +27,7 @@ pub const ENGINES: [AgentKind; 10] = [
     AgentKind::Kimi,
     AgentKind::Pi,
     AgentKind::Cursor,
+    AgentKind::Kiro,
 ];
 pub const MAX_ENGINE_PROCESSES: usize = 2;
 pub const MAX_DECISIONS: usize = 256;

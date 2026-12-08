@@ -5,7 +5,7 @@ export const SIDE_SESSION = 'api-v2';
 export const THEME = 'gray';
 export const VIEWS = ['board', 'list', 'grid', 'chat'];
 export const AGENT_STATES = ['paused', 'working', 'done', 'idle', 'exited'];
-export const KINDS = ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'qwen', 'kimi', 'pi', 'cursor', 'terminal'];
+export const KINDS = ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'qwen', 'kimi', 'pi', 'cursor', 'kiro', 'terminal'];
 export const HOLD_MS = 20000;
 export const REPLY_MS = 1400;
 export const START_MS = 1500;
@@ -730,6 +730,8 @@ const CONFIG = {
   pi_args: [],
   cursor_command: 'cursor-agent',
   cursor_args: [],
+  kiro_command: 'kiro-cli',
+  kiro_args: [],
   notify: false,
   notify_sound: false,
   notify_volume: 0,

@@ -42,6 +42,7 @@ const NAMES: Record<AgentKind, string> = {
   qwen: 'Qwen',
   kimi: 'Kimi',
   cursor: 'Cursor',
+  kiro: 'Kiro',
 };
 const TESTS: Record<TestState, Mark> = {
   passed: { text: '✓ tests', tone: 'green' },

@@ -81,7 +81,7 @@ test('the page wears the black theme of the app, and Kai keeps his pink', () => 
   for (const [site, desktop] of Object.entries(pairs)) assert.equal(rootToken(css, site), rootToken(desktopCss, desktop), `--${site}`);
   assert.equal(rootToken(css, 'kai'), themeToken('old', 'color-accent'));
   assert.equal(rootToken(css, 'kai-ink'), themeToken('old', 'color-accent-ink'));
-  for (const kind of ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'qwen', 'kimi', 'pi', 'cursor', 'terminal']) {
+  for (const kind of ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'qwen', 'kimi', 'pi', 'cursor', 'kiro', 'terminal']) {
     assert.equal(rootToken(css, `kind-${kind}`), rootToken(desktopCss, `kind-${kind}`), `--kind-${kind}`);
   }
 });
@@ -97,7 +97,7 @@ test('the downloads are the files of the README table', () => {
 test('every agent the README supports is named on the page', () => {
   const faqAgents = html.match(/Which agents are supported\?[\s\S]*?<p>([^<]+)<\/p>/)[1];
   assert.doesNotMatch(html, /marquee/);
-  for (const name of ['Claude Code', 'Codex', 'Cursor', 'OpenCode', 'Kilo', 'Antigravity', 'Grok Build', 'Qwen Code', 'Kimi Code', 'Pi']) {
+  for (const name of ['Claude Code', 'Codex', 'Cursor', 'OpenCode', 'Kilo', 'Antigravity', 'Grok Build', 'Qwen Code', 'Kimi Code', 'Pi', 'Kiro']) {
     assert.ok(readme.includes(name.replace(' Build', '')), `${name} left the README`);
     assert.ok(faqAgents.includes(name), `${name} is missing from the FAQ`);
   }

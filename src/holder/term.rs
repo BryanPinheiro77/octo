@@ -1044,6 +1044,35 @@ mod tests {
     }
 
     #[test]
+    fn the_task_of_kiro_waits_for_its_workspace_trust_screen_to_be_answered() {
+        let mut t = with_task(AgentKind::Kiro);
+        let trust: &[u8] = b"Trust this workspace? > Trust, continue  Don't trust, exit";
+        let mut steps =
+            vec![(1_000, Out(trust)), (60_000, Key(b"\r")), (60_100, Out(b"\x1b[2J\x1b[H")), (65_000, Out(PROMPT))];
+        let mut typed_at = None;
+        for now in (TICK_MS..=FINAL_TICK).step_by(TICK_MS as usize) {
+            let due = steps.iter().take_while(|step| step.0 <= now).count();
+            for (at, step) in steps.drain(..due) {
+                match step {
+                    Out(bytes) => {
+                        t.process(bytes, at);
+                    }
+                    Key(bytes) => t.note_input(bytes, at),
+                    Hook(_) => {}
+                }
+            }
+            t.evaluate(now);
+            if let Some(typed) = t.take_ready_input(now) {
+                typed_at.get_or_insert(now);
+                t.process(&typed, now);
+            }
+            t.take_submit(now);
+        }
+        let typed_at = typed_at.expect("the task is typed once the trust screen is answered");
+        assert!((65_000..70_000).contains(&typed_at), "typed at {typed_at}");
+    }
+
+    #[test]
     fn a_waiting_hook_while_the_agent_starts_goes_to_needs_you_and_keeps_the_launch_when_answered() {
         let script = Script {
             from_start: vec![

@@ -1,5 +1,5 @@
 use crate::holder::nested::{program_name, program_of};
-use crate::launch::{bypass_flag, chosen_session_args, resume_args};
+use crate::launch::{KIRO_CHAT, bypass_flag, chosen_session_args, resume_args};
 use crate::model::{AgentKind, SavedNested};
 
 const MAX_TYPED_CHARS: usize = 4_096;
@@ -145,7 +145,7 @@ fn options(kind: AgentKind) -> &'static Options {
         AgentKind::Qwen => &QWEN,
         AgentKind::Antigravity => &ANTIGRAVITY,
         AgentKind::Pi => &PI,
-        AgentKind::Grok | AgentKind::Kimi | AgentKind::Cursor | AgentKind::Terminal => &OTHER,
+        AgentKind::Grok | AgentKind::Kimi | AgentKind::Cursor | AgentKind::Kiro | AgentKind::Terminal => &OTHER,
     }
 }
 
@@ -221,7 +221,7 @@ fn session_args(kind: AgentKind, session: &str) -> Vec<String> {
         AgentKind::Kilo | AgentKind::Opencode | AgentKind::Antigravity | AgentKind::Kimi | AgentKind::Cursor => {
             resume_args(kind, session)
         }
-        AgentKind::Terminal => Vec::new(),
+        AgentKind::Kiro | AgentKind::Terminal => Vec::new(),
     }
 }
 
@@ -284,6 +284,10 @@ pub fn command(saved: &SavedNested, session: Option<&str>, shell: &str) -> Optio
     let shell = shell_of(shell);
     let resume = session.map(|session| session_args(kind, session)).unwrap_or_default();
     let (program, args) = split_program(&saved.command);
+    let (program, args) = match (kind, args.first()) {
+        (AgentKind::Kiro, Some(subcommand)) if subcommand == KIRO_CHAT => saved.command.split_at(program.len() + 1),
+        _ => (program, args),
+    };
     let replayed: Vec<String> = program
         .iter()
         .cloned()
@@ -391,6 +395,18 @@ mod tests {
         ] {
             assert_eq!(resumed(kind, &[program, "--search", "-m", "gpt-6"], "bash"), expected, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn kiro_comes_back_on_its_chat_subcommand() {
+        let typed = super::command(
+            &saved(AgentKind::Kiro, &["kiro-cli", "chat", "--v3", "--trust-all-tools", "fix it"]),
+            None,
+            "bash",
+        );
+        assert_eq!(typed.as_deref(), Some("kiro-cli chat --v3 --trust-all-tools"));
+        let bare = super::command(&saved(AgentKind::Kiro, &["kiro-cli"]), None, "bash");
+        assert_eq!(bare.as_deref(), Some("kiro-cli"));
     }
 
     #[test]

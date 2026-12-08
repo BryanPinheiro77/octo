@@ -81,6 +81,8 @@ describe('the provider of an agent', () => {
     expect(providerXml('terminal')).toBeNull();
     expect(providerXml('toString')).toBeNull();
     expect(model.kindMark('pi')).toBe('π');
+    expect(providerXml('kiro')).toBeNull();
+    expect(model.kindMark('kiro')).toBe('K');
   });
 });
 

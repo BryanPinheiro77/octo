@@ -232,6 +232,7 @@ impl SubagentWatcher {
                 | AgentKind::Kimi
                 | AgentKind::Pi
                 | AgentKind::Cursor
+                | AgentKind::Kiro
                 | AgentKind::Terminal => Vec::new(),
             };
             if subagents.is_empty() {
@@ -266,6 +267,7 @@ impl SubagentWatcher {
                 | AgentKind::Kimi
                 | AgentKind::Pi
                 | AgentKind::Cursor
+                | AgentKind::Kiro
                 | AgentKind::Terminal => None,
             };
             if let Some(model) = model {

@@ -49,7 +49,7 @@ test('usage turns yellow and red at the same percentages as the TUI', () => {
 
 test('every agent kind keeps the color it has in the TUI', () => {
   const theme = rust('src/tui/theme.rs');
-  const names = { claude: 'CLAUDE', codex: 'CODEX', kilo: 'KILO', opencode: 'OPENCODE', antigravity: 'ANTIGRAVITY', grok: 'GROK', qwen: 'QWEN', kimi: 'KIMI', pi: 'PI', cursor: 'CURSOR', terminal: 'TERMINAL' };
+  const names = { claude: 'CLAUDE', codex: 'CODEX', kilo: 'KILO', opencode: 'OPENCODE', antigravity: 'ANTIGRAVITY', grok: 'GROK', qwen: 'QWEN', kimi: 'KIMI', pi: 'PI', cursor: 'CURSOR', kiro: 'KIRO', terminal: 'TERMINAL' };
   for (const [kind, constant] of Object.entries(names)) {
     const [, r, g, b] = theme.match(new RegExp(`pub const ${constant}: Color = Color::Rgb\\((\\d+), (\\d+), (\\d+)\\)`));
     const hex = `#${[r, g, b].map((part) => Number(part).toString(16).padStart(2, '0')).join('')}`;
@@ -64,7 +64,7 @@ test('the dark theme keeps the colors of the TUI and the light theme redefines e
   const { BASE16 } = await import('../js/palette.js');
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   const [dark, light] = [css.split(':root {')[1].split('}')[0], css.split(':root[data-theme="light"] {')[1].split('}')[0]];
-  const kinds = ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'qwen', 'kimi', 'pi', 'cursor', 'terminal'];
+  const kinds = ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'qwen', 'kimi', 'pi', 'cursor', 'kiro', 'terminal'];
   for (const kind of kinds) {
     assert.ok(dark.includes(`--kind-${kind}: ${kindHex(kind)};`), kind);
     assert.ok(light.includes(`--kind-${kind}:`), kind);
@@ -1513,6 +1513,7 @@ test('a line of the sidebar shows the provider of its agent, with a mark for tho
   assert.equal(kindMark('qwen'), 'Q');
   assert.equal(kindMark('pi'), 'P');
   assert.equal(kindMark('cursor'), 'C');
+  assert.equal(kindMark('kiro'), 'K');
   const sidebar = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
   assert.match(sidebar, /icon \? svg\(icon\) : h\('span', \{ class: 'summary-mark', style: `color:\$\{kindColor\(kind\)\}` \}, kindMark\(kind\)\)/);
   assert.match(sidebar, /summaryIcon\(agent\.kind\)/);
@@ -2001,6 +2002,7 @@ test('a code agent behind its release shows a card that updates it, and a dismis
   const { agentName, dismissedFor } = await import('../js/agentupdates.js');
   assert.equal(agentName('pi'), 'Pi');
   assert.equal(agentName('cursor'), 'Cursor');
+  assert.equal(agentName('kiro'), 'Kiro');
   assert.equal(agentName('antigravity'), 'Antigravity', 'its name, not the agy command');
   assert.equal(dismissedFor({ pi: '1.5.0' }, { kind: 'pi', latest: '1.5.0' }), true);
   assert.equal(dismissedFor({ pi: '1.5.0' }, { kind: 'pi', latest: '1.6.0' }), false, 'a newer version asks again');
@@ -3279,7 +3281,7 @@ test('the engine of Octo is one the user has installed, and the secondary is nev
   assert.deepEqual(engineKinds(orchestratorView(null)), ENGINE_KINDS, 'the intro names the engines before the hub lists them');
   assert.deepEqual(secondaryChoices(both), ['codex']);
   assert.deepEqual(secondaryChoices(codexOnly), ['codex']);
-  assert.deepEqual(ENGINE_KINDS, ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'qwen', 'kimi', 'pi', 'cursor'], 'every code agent can think for Octo, never a terminal');
+  assert.deepEqual(ENGINE_KINDS, ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'qwen', 'kimi', 'pi', 'cursor', 'kiro'], 'every code agent can think for Octo, never a terminal');
   const every = orchestratorView(octoMessage({ primary: 'pi', secondary: 'antigravity', engines: ENGINE_KINDS.map((kind) => ({ kind, installed: ['antigravity', 'pi', 'cursor'].includes(kind) })) }));
   assert.deepEqual(installedEngines(every), ['antigravity', 'pi', 'cursor']);
   assert.equal(startChoice(every, 'cursor'), 'cursor', 'any installed code agent can be picked');
@@ -4821,7 +4823,7 @@ test('the profile editor builds the messages the core reads, leaves the effort o
   assert.deepEqual(profileKinds(undefined), []);
   const launch = rust('src/launch.rs');
   const rustKinds = [...launch.match(/pub fn takes_effort\(kind: AgentKind\) -> bool \{\n    matches!\(kind, ([^)]*)\)/)[1].matchAll(/AgentKind::(\w+)/g)].map((match) => match[1].toLowerCase());
-  for (const kind of ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'qwen', 'kimi', 'pi', 'cursor', 'terminal']) assert.equal(takesEffort(kind), rustKinds.includes(kind), kind);
+  for (const kind of ['claude', 'codex', 'kilo', 'opencode', 'antigravity', 'grok', 'qwen', 'kimi', 'pi', 'cursor', 'kiro', 'terminal']) assert.equal(takesEffort(kind), rustKinds.includes(kind), kind);
 });
 
 test('the profile list is read from the short summary of the overview and says what each profile sets', async () => {

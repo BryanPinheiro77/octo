@@ -141,7 +141,7 @@ fn tools() -> Value {
             "description": "Start another agent on a task, in its own terminal. It starts working right away; use wait_for_agent to know when it is done.",
             "inputSchema": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "What the agent should do, as you would type it to that agent" },
-                "agent": { "type": "string", "description": "claude, codex, kilo, opencode, agy, grok, qwen, kimi or terminal (a shell running the task as a command, only for a lead in bypass mode). Defaults to your own kind" },
+                "agent": { "type": "string", "description": "claude, codex, kilo, opencode, agy, grok, qwen, kimi, pi, cursor, kiro or terminal (a shell running the task as a command, only for a lead in bypass mode). Defaults to your own kind" },
                 "folder": { "type": "string", "description": "Folder to work in, absolute or relative to yours. Defaults to your folder" },
                 "worktree": { "type": "boolean", "description": "Work in a new git worktree and branch, so its changes stay apart from yours" },
                 "name": { "type": "string", "description": "Short name shown in orkai" }

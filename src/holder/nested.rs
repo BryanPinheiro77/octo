@@ -15,7 +15,7 @@ const MAX_COMMAND_BYTES: usize = 16 * 1024;
 const CLAUDE_SESSIONS_DIR: &str = "sessions";
 const QWEN_SESSIONS_DIR: &str = "sessions";
 const CLAUDE_BUSY_STATUS: &str = "busy";
-const PROGRAMS: [(&str, AgentKind); 11] = [
+const PROGRAMS: [(&str, AgentKind); 12] = [
     ("claude", AgentKind::Claude),
     ("codex", AgentKind::Codex),
     ("kilo", AgentKind::Kilo),
@@ -27,6 +27,7 @@ const PROGRAMS: [(&str, AgentKind); 11] = [
     ("kimi", AgentKind::Kimi),
     ("pi", AgentKind::Pi),
     ("cursor-agent", AgentKind::Cursor),
+    ("kiro-cli", AgentKind::Kiro),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -567,6 +568,7 @@ mod tests {
             ("kimi.exe", AgentKind::Kimi),
             ("/home/me/.local/bin/pi", AgentKind::Pi),
             ("/home/me/.local/bin/cursor-agent", AgentKind::Cursor),
+            ("kiro-cli.exe", AgentKind::Kiro),
         ] {
             assert_eq!(
                 detect(&[process(3, "pwsh.exe"), process(4, name)], None, None, 1).unwrap().kind,
@@ -744,6 +746,7 @@ mod tests {
         assert_eq!(program_of(AgentKind::Claude), Some("claude"));
         assert_eq!(program_of(AgentKind::Kilo), Some("kilo"));
         assert_eq!(program_of(AgentKind::Cursor), Some("cursor-agent"));
+        assert_eq!(program_of(AgentKind::Kiro), Some("kiro-cli"));
         assert_eq!(program_of(AgentKind::Terminal), None);
         for kind in AgentKind::ALL.into_iter().filter(|kind| kind.is_ai()) {
             assert!(program_of(kind).is_some(), "{kind:?}");

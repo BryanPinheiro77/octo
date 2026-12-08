@@ -681,7 +681,7 @@ mod tests {
         let found = locate(AgentKind::Claude, Path::new("/w"), "abc-1", 0, Some(&claude_home), None);
         assert_eq!(found, Some(project.join("abc-1.jsonl")));
         assert_eq!(locate(AgentKind::Claude, Path::new("/w"), "nope", 0, Some(&claude_home), None), None);
-        for kind in [AgentKind::Qwen, AgentKind::Pi, AgentKind::Cursor, AgentKind::Terminal] {
+        for kind in [AgentKind::Qwen, AgentKind::Pi, AgentKind::Cursor, AgentKind::Kiro, AgentKind::Terminal] {
             assert!(!supports(kind));
             assert_eq!(locate(kind, Path::new("/w"), "abc-1", 0, Some(&claude_home), Some(&claude_home)), None);
         }

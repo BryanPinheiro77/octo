@@ -840,6 +840,27 @@ fn an_agent_started_in_bypass_mode_gets_the_flag_and_keeps_it_when_recovered() {
     stop_after_seeing(&fx, record.id, size, "--dangerously-skip-permissions");
 }
 
+#[test]
+fn a_kiro_agent_starts_its_chat_in_v3_with_the_trust_flag_and_reopens_the_latest_chat_when_recovered() {
+    let fx = fixture("kiro-args");
+    let program = args_echoing_program(&fx.dir);
+    let config = Config { kiro_command: program.to_string_lossy().into_owned(), ..Config::default() };
+    let launcher = Launcher::new(fx.store.clone(), config, Path::new(env!("CARGO_BIN_EXE_orkai"))).unwrap();
+    let size = TermSize { rows: 24, cols: 200 };
+    let draft = NewAgent {
+        session: "default".into(),
+        name: "kiro".into(),
+        kind: AgentKind::Kiro,
+        cwd: fx.dir.join("work"),
+        task: String::new(),
+    };
+    let mut record = launcher.create(draft, size, false, true, false, ModelChoice::default()).unwrap();
+    stop_after_seeing(&fx, record.id, size, "orkai-args: chat --v3 --trust-all-tools");
+
+    launcher.start(&mut record, LaunchMode::Resume, size).unwrap();
+    stop_after_seeing(&fx, record.id, size, "orkai-args: chat --v3 --resume --trust-all-tools");
+}
+
 fn stop_after_seeing(fx: &Fixture, id: AgentId, size: TermSize, needle: &str) {
     let runtime = wait_for_runtime(&fx.store, id, TIMEOUT).unwrap();
     let (conn, rx) = open(&runtime);

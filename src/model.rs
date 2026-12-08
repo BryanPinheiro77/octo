@@ -24,11 +24,12 @@ pub enum AgentKind {
     Kimi,
     Pi,
     Cursor,
+    Kiro,
     Terminal,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 11] = [
+    pub const ALL: [AgentKind; 12] = [
         AgentKind::Claude,
         AgentKind::Codex,
         AgentKind::Kilo,
@@ -39,6 +40,7 @@ impl AgentKind {
         AgentKind::Kimi,
         AgentKind::Pi,
         AgentKind::Cursor,
+        AgentKind::Kiro,
         AgentKind::Terminal,
     ];
 
@@ -54,6 +56,7 @@ impl AgentKind {
             AgentKind::Kimi => "kimi",
             AgentKind::Pi => "pi",
             AgentKind::Cursor => "cursor",
+            AgentKind::Kiro => "kiro",
             AgentKind::Terminal => "terminal",
         }
     }
@@ -90,6 +93,7 @@ impl AgentKind {
             "kimi" => Some(AgentKind::Kimi),
             "pi" => Some(AgentKind::Pi),
             "cursor" | "cursor-agent" => Some(AgentKind::Cursor),
+            "kiro" | "kiro-cli" => Some(AgentKind::Kiro),
             "terminal" | "term" | "shell" => Some(AgentKind::Terminal),
             _ => None,
         }
@@ -453,7 +457,8 @@ mod tests {
         assert_eq!(AgentKind::Codex.next(), AgentKind::Kilo);
         assert_eq!(AgentKind::Kimi.next(), AgentKind::Pi);
         assert_eq!(AgentKind::Pi.next(), AgentKind::Cursor);
-        assert_eq!(AgentKind::Cursor.next(), AgentKind::Terminal);
+        assert_eq!(AgentKind::Cursor.next(), AgentKind::Kiro);
+        assert_eq!(AgentKind::Kiro.next(), AgentKind::Terminal);
         for kind in AgentKind::ALL {
             assert_eq!(kind.next().prev(), kind);
         }
@@ -475,7 +480,9 @@ mod tests {
         assert_eq!(AgentKind::parse("Pi"), Some(AgentKind::Pi));
         assert_eq!(AgentKind::parse("Cursor"), Some(AgentKind::Cursor));
         assert_eq!(AgentKind::parse("cursor-agent"), Some(AgentKind::Cursor));
-        assert_eq!(AgentKind::names(), "claude|codex|kilo|opencode|agy|grok|qwen|kimi|pi|cursor|terminal");
+        assert_eq!(AgentKind::parse("Kiro"), Some(AgentKind::Kiro));
+        assert_eq!(AgentKind::parse("kiro-cli"), Some(AgentKind::Kiro));
+        assert_eq!(AgentKind::names(), "claude|codex|kilo|opencode|agy|grok|qwen|kimi|pi|cursor|kiro|terminal");
     }
 
     #[test]

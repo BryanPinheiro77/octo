@@ -50,6 +50,9 @@ const NO_DAEMON_ON: &str = "1";
 const PROMPT_OPTION: &str = "--prompt";
 const MODEL_OPTION: &str = "--model";
 const MODEL_SHORT_OPTION: &str = "-m";
+pub(crate) const KIRO_CHAT: &str = "chat";
+const KIRO_V3_OPTION: &str = "--v3";
+const KIRO_RESUME_OPTION: &str = "--resume";
 const CLAUDE_EFFORT_OPTION: &str = "--effort";
 const CODEX_CONFIG_OPTIONS: &[&str] = &["-c", "--config"];
 const CODEX_EFFORT_KEY: &str = "model_reasoning_effort=";
@@ -621,7 +624,8 @@ fn model_options(kind: AgentKind) -> &'static [&'static str] {
         | AgentKind::Grok
         | AgentKind::Kimi
         | AgentKind::Pi
-        | AgentKind::Cursor => &[MODEL_OPTION],
+        | AgentKind::Cursor
+        | AgentKind::Kiro => &[MODEL_OPTION],
         AgentKind::Terminal => &[],
     }
 }
@@ -770,6 +774,7 @@ fn hook_launch(config: &Config, record: &AgentRecord, program: &Path, setup: &Ho
         | AgentKind::Kimi
         | AgentKind::Pi
         | AgentKind::Cursor
+        | AgentKind::Kiro
         | AgentKind::Terminal => HookLaunch::default(),
     }
 }
@@ -820,6 +825,7 @@ pub(crate) fn bypass_flag(kind: AgentKind) -> Option<&'static str> {
         AgentKind::Qwen => Some("--yolo"),
         AgentKind::Pi => Some("--approve"),
         AgentKind::Cursor => Some("--force"),
+        AgentKind::Kiro => Some("--trust-all-tools"),
         AgentKind::Terminal => None,
     }
 }
@@ -836,6 +842,7 @@ fn permission_options(kind: AgentKind) -> &'static [&'static str] {
         AgentKind::Kimi => &["--auto", "--yolo", "-y", "--yes", "--auto-approve"],
         AgentKind::Pi => &["--approve", "-a", "--no-approve", "-na"],
         AgentKind::Cursor => &["--force", "-f", "--yolo", "--auto-review"],
+        AgentKind::Kiro => &["--trust-all-tools", "--trust-tools"],
         AgentKind::Terminal => &[],
     }
 }
@@ -903,6 +910,18 @@ pub fn build_spec(
                     None
                 }
                 None => first_input(record),
+            };
+            (command, args, input)
+        }
+        AgentKind::Kiro => {
+            let (command, user_args) = agent_command(config, record.kind);
+            let mut args = vec![KIRO_CHAT.to_string(), KIRO_V3_OPTION.to_string()];
+            args.extend(user_args);
+            let input = if mode == LaunchMode::Resume {
+                args.push(KIRO_RESUME_OPTION.to_string());
+                None
+            } else {
+                first_input(record)
             };
             (command, args, input)
         }
@@ -994,7 +1013,7 @@ pub fn nested_session(saved: &SavedNested, homes: &Homes, discover: impl FnOnce(
         | AgentKind::Antigravity
         | AgentKind::Kimi
         | AgentKind::Cursor => known.or_else(discover).filter(|id| is_safe_session_id(id)),
-        AgentKind::Terminal => None,
+        AgentKind::Kiro | AgentKind::Terminal => None,
     }
 }
 
@@ -2163,7 +2182,8 @@ mod tests {
             qwen_command: command.clone(),
             kimi_command: command.clone(),
             pi_command: command.clone(),
-            cursor_command: command,
+            cursor_command: command.clone(),
+            kiro_command: command,
             ..config_with(program)
         }
     }
@@ -2324,7 +2344,43 @@ mod tests {
         );
         assert_eq!(nested_session(&nested(AgentKind::Kimi, None), &homes, || None), None);
         assert_eq!(nested_session(&nested(AgentKind::Codex, None), &homes, || Some("$(calc)".into())), None);
+        assert_eq!(
+            nested_session(&nested(AgentKind::Kiro, Some(SESSION)), &homes, found),
+            None,
+            "Kiro keeps no id Octo can read"
+        );
         assert_eq!(nested_session(&nested(AgentKind::Terminal, Some(SESSION)), &homes, found), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn kiro_opens_its_chat_in_v3_and_reopens_the_latest_chat_of_its_folder_when_resumed() {
+        let dir = temp_dir("kiro-spec");
+        let config =
+            Config { kiro_args: vec!["--agent".into(), "reviewer".into()], ..every_agent(&fake_program(&dir)) };
+        let mut kiro = record(AgentKind::Kiro, dir.clone(), "task");
+        let fresh = spec_for(&config, &mut kiro, LaunchMode::Fresh, &Homes::default());
+        assert_eq!(fresh.args, ["chat", "--v3", "--agent", "reviewer"]);
+        assert_eq!(fresh.initial_input.as_deref(), Some("task"), "the task is typed once Kiro is ready");
+        kiro.bypass = true;
+        kiro.model = Some("claude-sonnet-4.5".into());
+        let bypassed = spec_for(&config, &mut kiro, LaunchMode::Fresh, &Homes::default());
+        assert_eq!(
+            bypassed.args,
+            ["chat", "--v3", "--agent", "reviewer", "--trust-all-tools", "--model", "claude-sonnet-4.5"]
+        );
+        assert_eq!(launch_model(&bypassed).as_deref(), Some("claude-sonnet-4.5"));
+        let resumed = spec_for(&config, &mut kiro, LaunchMode::Resume, &Homes::default());
+        assert_eq!(
+            resumed.args,
+            ["chat", "--v3", "--agent", "reviewer", "--resume", "--trust-all-tools", "--model", "claude-sonnet-4.5"]
+        );
+        assert_eq!(resumed.initial_input, None, "the task is not typed again");
+
+        let chosen = Config { kiro_args: vec!["--trust-tools=fs_read".into()], ..every_agent(&fake_program(&dir)) };
+        let trusted = spec_for(&chosen, &mut kiro, LaunchMode::Fresh, &Homes::default());
+        assert_eq!(trusted.args[..3], ["chat", "--v3", "--trust-tools=fs_read"]);
+        assert!(!trusted.args.contains(&"--trust-all-tools".to_string()), "the trust the user chose is left alone");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2484,6 +2540,7 @@ mod tests {
             (AgentKind::Kimi, Some("--auto")),
             (AgentKind::Pi, Some("--approve")),
             (AgentKind::Cursor, Some("--force")),
+            (AgentKind::Kiro, Some("--trust-all-tools")),
             (AgentKind::Terminal, None),
         ];
         assert_eq!(cases.len(), AgentKind::ALL.len(), "every agent kind is covered");
@@ -2572,7 +2629,9 @@ mod tests {
         let both = "Only review.
 
 fix the login";
-        for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::Grok, AgentKind::Cursor, AgentKind::Pi] {
+        for kind in
+            [AgentKind::Claude, AgentKind::Codex, AgentKind::Grok, AgentKind::Cursor, AgentKind::Pi, AgentKind::Kiro]
+        {
             let mut r = record(kind, dir.clone(), "  fix the login ");
             r.profile = Some(profile("  Only review.  "));
             let fresh = spec_for(&config, &mut r, LaunchMode::Fresh, &Homes::default());

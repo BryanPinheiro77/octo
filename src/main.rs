@@ -42,7 +42,7 @@ enum Command {
             short,
             long,
             default_value = "claude",
-            help = "claude, codex, kilo, opencode, agy, grok, qwen, kimi or terminal"
+            help = "claude, codex, kilo, opencode, agy, grok, qwen, kimi, pi, cursor, kiro or terminal"
         )]
         kind: String,
         #[arg(short, long, default_value = DEFAULT_SESSION)]

@@ -4840,7 +4840,7 @@ mod tests {
     }
 
     fn config_without_agents() -> Config {
-        let commands = ["claude", "codex", "kilo", "opencode", "agy", "grok", "qwen", "kimi", "pi", "cursor"];
+        let commands = ["claude", "codex", "kilo", "opencode", "agy", "grok", "qwen", "kimi", "pi", "cursor", "kiro"];
         let fields: Vec<String> =
             commands.iter().map(|name| format!(r#""{name}_command":"orkai-no-such-program""#)).collect();
         serde_json::from_str(&format!("{{{},\"plan_auto_continue\":true}}", fields.join(","))).unwrap()

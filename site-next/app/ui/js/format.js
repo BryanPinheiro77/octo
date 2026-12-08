@@ -30,6 +30,7 @@ const KIND_COLORS = {
   kimi: '#ec80dc',
   pi: '#aadc5a',
   cursor: '#d6c4a0',
+  kiro: '#9662ff',
   terminal: '#5ad2d2',
 };
 

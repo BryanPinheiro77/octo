@@ -66,6 +66,7 @@ pub fn latest_source(kind: AgentKind, os: Os, arch: &str) -> Option<Latest> {
         AgentKind::Kimi => Some(Latest::Text("https://code.kimi.com/kimi-code/latest".into())),
         AgentKind::Pi => Some(Latest::Json("https://pi.dev/api/installer/releases/latest".into())),
         AgentKind::Cursor => Some(Latest::Text(CURSOR_INSTALLER.into())),
+        AgentKind::Kiro => None,
         AgentKind::Terminal => None,
     }
 }
@@ -224,7 +225,7 @@ mod tests {
     fn every_ai_agent_asks_the_same_place_its_installer_asks_and_only_over_https() {
         for os in OSES {
             for arch in ARCHES {
-                for kind in ai_kinds() {
+                for kind in ai_kinds().filter(|kind| *kind != AgentKind::Kiro) {
                     let source = latest_source(kind, os, arch).unwrap_or_else(|| panic!("{kind:?} on {os:?} {arch}"));
                     let (Latest::Text(url) | Latest::Json(url)) = source;
                     assert!(url.starts_with("https://"), "{url}");
@@ -250,6 +251,7 @@ mod tests {
         assert_eq!(antigravity(Os::Mac, "aarch64"), "darwin_arm64.json");
         assert_eq!(antigravity(Os::Linux, "x86_64"), "linux_amd64.json");
         assert_eq!(latest_source(AgentKind::Antigravity, Os::Linux, "riscv64"), None, "no build to compare with");
+        assert_eq!(latest_source(AgentKind::Kiro, OS, "x86_64"), None, "Kiro publishes no version to compare with");
     }
 
     #[test]
