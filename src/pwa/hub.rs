@@ -449,6 +449,7 @@ pub struct Hub {
     wake: Condvar,
     orchestrator: Option<Arc<Orchestrator>>,
     serving: bool,
+    serving_lock: Mutex<Option<relay::Presence>>,
     follower: Mutex<Follower>,
     mutes: Mutex<Remembered>,
     views: Mutex<RememberedViews>,
@@ -528,6 +529,7 @@ impl Hub {
             wake: Condvar::new(),
             orchestrator,
             serving,
+            serving_lock: Mutex::new(None),
             follower: Mutex::new(Follower::default()),
             jobs: Jobs::default(),
             runner,
@@ -555,8 +557,11 @@ impl Hub {
 
     pub fn open_serving(home: &Home) -> io::Result<Arc<Self>> {
         let (launcher, host) = Self::launcher_at(home)?;
+        let Ok(held) = relay::hold_serving(home) else { return Ok(Self::new(launcher, host)) };
         let engine = (!relay::desktop_present(home)).then(|| Arc::new(CliEngine::new(home)) as Arc<dyn Engine>);
-        Ok(Self::serving(launcher, host, engine))
+        let hub = Self::serving(launcher, host, engine);
+        *lock(&hub.serving_lock) = Some(held);
+        Ok(hub)
     }
 
     pub fn orchestrator(&self) -> Option<&Arc<Orchestrator>> {
@@ -6309,6 +6314,39 @@ mod tests {
         );
         thread::sleep(WATCH_EVERY * 3);
         assert!(hub.inner().watching, "and the watching goes on with nobody connected");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_serving_hubs_on_one_home_run_the_watch_loop_and_hold_the_role_in_one_of_them_and_both_serve() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-twice-{}-{}", std::process::id(), now_ms()));
+        let (store, _record) = record_of(&dir, 1, 1);
+        let home = store.home();
+        let first = Hub::open_serving(home).unwrap();
+        let second = Hub::open_serving(home).unwrap();
+        for hub in [&first, &second] {
+            lock(&hub.tools).kinds = vec![AgentKind::Claude];
+        }
+        assert!(first.inner().watching && first.orchestrator().is_some(), "the first one watches and holds the role");
+        assert!(!second.inner().watching && second.orchestrator().is_none(), "the second one does neither");
+
+        first.save_routine(&nightly(&dir, AgentKind::Claude)).unwrap();
+        let id = first.routines().routines()[0].id;
+        make_due(home, id);
+        for hub in [&first, &second] {
+            hub.inner().routines_at = None;
+            hub.nudge();
+        }
+        assert!(
+            wait_until(30, || first.routines().find(id).is_some_and(|routine| !routine.history.is_empty())),
+            "the routine was fired"
+        );
+        thread::sleep(WATCH_EVERY * 3);
+        assert_eq!(second.routines().find(id).unwrap().history.len(), 1, "once, not once per hub");
+
+        let (tx, _window) = std::sync::mpsc::channel();
+        second.join(tx);
+        assert_eq!(second.phones(), 1, "the second hub still serves its link");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

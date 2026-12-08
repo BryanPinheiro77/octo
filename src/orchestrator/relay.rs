@@ -23,6 +23,7 @@ pub const OFFLINE: &str = "Open Octo on the computer to use the orchestrator";
 const VIEW_FILE: &str = "view.json";
 const INBOX_DIR: &str = "inbox";
 const PRESENCE_FILE: &str = "desktop.lock";
+const SERVING_FILE: &str = "serving.lock";
 const LOCK_RETRY: Duration = Duration::from_millis(5);
 const COMMAND_SUFFIX: &str = ".json";
 #[cfg(windows)]
@@ -40,6 +41,10 @@ pub fn inbox_dir(home: &Home) -> PathBuf {
 
 pub fn presence_file(home: &Home) -> PathBuf {
     home.orchestrator_dir().join(PRESENCE_FILE)
+}
+
+pub fn serving_file(home: &Home) -> PathBuf {
+    home.orchestrator_dir().join(SERVING_FILE)
 }
 
 pub struct Presence {
@@ -101,6 +106,11 @@ fn is_busy(err: &io::Error) -> bool {
 pub fn hold(home: &Home) -> io::Result<Presence> {
     create_private_dir(&home.orchestrator_dir())?;
     lock_file(&presence_file(home))
+}
+
+pub fn hold_serving(home: &Home) -> io::Result<Presence> {
+    create_private_dir(&home.orchestrator_dir())?;
+    lock_file(&serving_file(home))
 }
 
 pub fn lock_for(path: &Path, wait: Duration) -> io::Result<Presence> {
@@ -259,6 +269,18 @@ mod tests {
         let again = hold(&home).unwrap();
         assert!(desktop_present(&home));
         drop(again);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_one_serving_process_holds_the_watch_loop_of_a_home_and_the_next_takes_over_when_it_is_gone() {
+        let (dir, home) = temp_home("serving");
+        let held = hold_serving(&home).unwrap();
+        assert!(hold_serving(&home).is_err(), "only one serving process holds it");
+        assert!(!desktop_present(&home), "and it is not the lock of the desktop");
+        drop(held);
+        let next = hold_serving(&home).unwrap();
+        drop(next);
         fs::remove_dir_all(dir).unwrap();
     }
 
