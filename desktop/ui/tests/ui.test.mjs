@@ -5409,3 +5409,18 @@ test('the transcription settings show the microphone level, keycaps and copy but
   const demo = rust('site-next/app/demo.js');
   for (const command of ['transcribe_meter', 'transcribe_pill_fit', 'transcribe_pill_drag']) assert.ok(demo.includes(`${command}:`), command);
 });
+
+test('a release builds while the tests run, and publishes only once they pass', () => {
+  const workflow = readFileSync(join(REPO, '.github/workflows/ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const job = (name) => workflow.match(new RegExp(`\n  ${name}:\n[\\s\\S]*?(?=\n  [\\w-]+:\n|$)`))[0];
+  for (const build of ['desktop-build', 'server-build']) {
+    assert.match(job(build), /\n    needs: version\n/, `${build} does not wait for the tests`);
+  }
+  const publish = job('publish');
+  assert.match(publish, /needs: \[test, desktop, version, desktop-build, server-build\]/);
+  assert.match(publish, /needs\.version\.outputs\.publish == 'true' && needs\.test\.result != 'failure' && needs\.desktop\.result == 'success'/, 'nothing is published before the tests pass');
+  assert.match(job('desktop-build'), /cargo build --release --locked -p orkai-desktop "\$\{targets\[@\]\}"/, 'both Mac slices build in one cargo run, side by side');
+  assert.match(job('test'), /needs: changes\n    if: needs\.changes\.outputs\.core == 'true'/);
+  assert.match(job('changes'), /grep -qvE '\^\(desktop\|mobile\|site\|site-next\|relay\|docs\)\/'/, 'the core tests are skipped only when nothing outside these folders changed');
+  assert.match(job('changes'), /! git cat-file -e "\$BASE\^\{commit\}"/, 'with no commit to compare with, everything is tested');
+});

@@ -10,8 +10,38 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: find what changed
+    runs-on: ubuntu-latest
+    outputs:
+      core: ${{ steps.diff.outputs.core }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check whether the Octo core changed
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2> /dev/null; then
+            echo "no earlier commit to compare with, so everything is tested"
+            echo "core=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only "$BASE" "$GITHUB_SHA" > "$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
+          if grep -qvE '^(desktop|mobile|site|site-next|relay|docs)/' "$RUNNER_TEMP/changed"; then
+            echo "core=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "only the app, the phone, the sites or the docs changed, so the core tests are skipped"
+            echo "core=false" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
     name: test ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -147,8 +177,8 @@ jobs:
 
   desktop-build:
     name: build Octo for ${{ matrix.target }}
-    if: ${{ !cancelled() && needs.desktop.result == 'success' && (needs.version.outputs.publish == 'true' || github.event_name == 'workflow_dispatch') }}
-    needs: [desktop, version]
+    if: ${{ !cancelled() && (needs.version.outputs.publish == 'true' || github.event_name == 'workflow_dispatch') }}
+    needs: version
     strategy:
       fail-fast: true
       matrix:
@@ -194,10 +224,12 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           slices=()
+          targets=()
           for toolchain in ${TOOLCHAINS//,/ }; do
-            cargo build --release --locked -p orkai-desktop --target "$toolchain"
+            targets+=(--target "$toolchain")
             slices+=("target/$toolchain/release/octo")
           done
+          cargo build --release --locked -p orkai-desktop "${targets[@]}"
           mkdir -p "target/$TARGET/release"
           lipo -create "${slices[@]}" -output "target/$TARGET/release/octo"
           lipo "target/$TARGET/release/octo" -verify_arch arm64 x86_64
@@ -414,8 +446,8 @@ jobs:
 
   server-build:
     name: build the Octo server for ${{ matrix.target }}
-    if: ${{ !cancelled() && needs.desktop.result == 'success' && (needs.version.outputs.publish == 'true' || github.event_name == 'workflow_dispatch') }}
-    needs: [desktop, version]
+    if: ${{ !cancelled() && (needs.version.outputs.publish == 'true' || github.event_name == 'workflow_dispatch') }}
+    needs: version
     strategy:
       fail-fast: true
       matrix:
@@ -467,7 +499,8 @@ jobs:
 
   publish:
     name: publish ${{ needs.version.outputs.tag }}
-    needs: [test, version, desktop-build, server-build]
+    needs: [test, desktop, version, desktop-build, server-build]
+    if: ${{ !cancelled() && needs.version.outputs.publish == 'true' && needs.test.result != 'failure' && needs.desktop.result == 'success' && needs.desktop-build.result == 'success' && needs.server-build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
