@@ -7,9 +7,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::chat::claude_transcript;
-use crate::launch::{is_safe_session_id, pi_sessions_dir, qwen_runtime_dir, recent_codex_rollouts};
+use crate::launch::{
+    antigravity_home, is_safe_session_id, kilo_data_dir, opencode_data_dir, pi_sessions_dir, qwen_runtime_dir,
+    recent_codex_rollouts,
+};
 use crate::model::{AgentId, AgentKind};
 use crate::util::{day_of, rfc3339_to_ms};
+
+mod database;
 
 pub const BUCKET_MS: u64 = 30 * 60 * 1_000;
 pub const SESSION_WINDOW_MS: u64 = 5 * 60 * 60 * 1_000;
@@ -31,6 +36,10 @@ const QWEN_SESSION_SUFFIX: &str = ".jsonl";
 const QWEN_PROJECTS: &str = "projects";
 const QWEN_CHATS: &str = "chats";
 const PI_SESSION_SUFFIX: &str = ".jsonl";
+const OPENCODE_DATABASE: &str = "opencode.db";
+const KILO_DATABASE: &str = "kilo.db";
+const ANTIGRAVITY_CONVERSATIONS: &str = "conversations";
+const ANTIGRAVITY_DATABASE_SUFFIX: &str = ".db";
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
@@ -99,6 +108,7 @@ struct Carry {
     model: String,
     seen: Counts,
     recent: Vec<Message>,
+    session: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -167,7 +177,15 @@ pub struct TokenView {
 }
 
 pub fn supports(kind: AgentKind) -> bool {
+    has_text_log(kind) || reads_database(kind)
+}
+
+pub fn has_text_log(kind: AgentKind) -> bool {
     matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Qwen | AgentKind::Pi)
+}
+
+fn reads_database(kind: AgentKind) -> bool {
+    matches!(kind, AgentKind::Opencode | AgentKind::Kilo | AgentKind::Antigravity)
 }
 
 pub fn reports_tokens(kind: AgentKind) -> bool {
@@ -201,6 +219,18 @@ pub fn pi_transcript(pi_sessions: &Path, session: &str) -> Option<PathBuf> {
     })
 }
 
+pub fn sessions_database(data_dir: &Path, file: &str) -> Option<PathBuf> {
+    Some(data_dir.join(file)).filter(|path| path.is_file())
+}
+
+pub fn antigravity_database(agy_home: &Path, session: &str) -> Option<PathBuf> {
+    if !is_safe_session_id(session) {
+        return None;
+    }
+    let path = agy_home.join(ANTIGRAVITY_CONVERSATIONS).join(format!("{session}{ANTIGRAVITY_DATABASE_SUFFIX}"));
+    path.is_file().then_some(path)
+}
+
 pub fn locate(
     kind: AgentKind,
     cwd: &Path,
@@ -219,6 +249,9 @@ pub fn locate(
         }
         AgentKind::Qwen => qwen_transcript(&qwen_runtime_dir()?, session),
         AgentKind::Pi => pi_transcript(&pi_sessions_dir()?, session),
+        AgentKind::Opencode => sessions_database(&opencode_data_dir()?, OPENCODE_DATABASE),
+        AgentKind::Kilo => sessions_database(&kilo_data_dir()?, KILO_DATABASE),
+        AgentKind::Antigravity => antigravity_database(&antigravity_home()?, session),
         _ => None,
     }
 }
@@ -271,10 +304,24 @@ impl Tokens {
     }
 
     pub fn advance(&mut self, kind: AgentKind, path: &Path, now: u64) -> bool {
-        self.advance_recording(kind, path, now, &mut Vec::new())
+        self.advance_session(kind, path, "", now, &mut Vec::new())
     }
 
     pub fn advance_recording(&mut self, kind: AgentKind, path: &Path, now: u64, out: &mut Vec<Spent>) -> bool {
+        self.advance_session(kind, path, "", now, out)
+    }
+
+    pub fn advance_session(
+        &mut self,
+        kind: AgentKind,
+        path: &Path,
+        session: &str,
+        now: u64,
+        out: &mut Vec<Spent>,
+    ) -> bool {
+        if reads_database(kind) {
+            return self.advance_database(kind, path, session, now, out);
+        }
         let before = (self.offset, self.file.clone());
         let name = path.to_string_lossy().into_owned();
         if self.file.as_deref() != Some(name.as_str()) {
@@ -324,9 +371,13 @@ impl Tokens {
             }
             self.offset += (end + 1) as u64;
         }
+        self.drop_old_buckets(now);
+        before != (self.offset, self.file.clone())
+    }
+
+    fn drop_old_buckets(&mut self, now: u64) {
         let floor = (now / BUCKET_MS).saturating_sub(RETAIN_BUCKETS);
         self.buckets = self.buckets.split_off(&floor);
-        before != (self.offset, self.file.clone())
     }
 
     fn claude_line(&mut self, line: &str, now: u64, out: &mut Vec<Spent>) {
@@ -795,16 +846,7 @@ mod tests {
         let found = locate(AgentKind::Claude, Path::new("/w"), "abc-1", 0, Some(&claude_home), None);
         assert_eq!(found, Some(project.join("abc-1.jsonl")));
         assert_eq!(locate(AgentKind::Claude, Path::new("/w"), "nope", 0, Some(&claude_home), None), None);
-        for kind in [
-            AgentKind::Kilo,
-            AgentKind::Opencode,
-            AgentKind::Antigravity,
-            AgentKind::Grok,
-            AgentKind::Kimi,
-            AgentKind::Cursor,
-            AgentKind::Kiro,
-            AgentKind::Terminal,
-        ] {
+        for kind in [AgentKind::Grok, AgentKind::Kimi, AgentKind::Cursor, AgentKind::Kiro, AgentKind::Terminal] {
             assert!(!supports(kind) && !reports_tokens(kind));
             assert_eq!(locate(kind, Path::new("/w"), "abc-1", 0, Some(&claude_home), Some(&claude_home)), None);
         }

@@ -1495,7 +1495,7 @@ fn search_target(
     homes: (Option<&std::path::Path>, Option<&std::path::Path>),
     stop: &dyn Fn() -> bool,
 ) -> Target {
-    let log = match (&record.conversation_id, tokens::supports(record.kind)) {
+    let log = match (&record.conversation_id, tokens::has_text_log(record.kind)) {
         (Some(session), true) => tokens::known_file(&record.tokens, session).or_else(|| {
             (!stop())
                 .then(|| tokens::locate(record.kind, &record.cwd, session, record.created_at_ms, homes.0, homes.1))

@@ -1972,7 +1972,7 @@ impl Hub {
                 }
                 let before = next.state();
                 let mut usages = Vec::new();
-                if next.advance_recording(record.kind, &path, now_ms(), &mut usages) {
+                if next.advance_session(record.kind, &path, session, now_ms(), &mut usages) {
                     let changed = next.state() != before || !hub.store.has_token_state(id);
                     read.push((id, next, changed, usages, hub.spend_who(&record)));
                 }

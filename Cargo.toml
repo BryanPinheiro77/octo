@@ -34,6 +34,7 @@ portable-pty = "0.9"
 qrcode = { version = "0.14", default-features = false }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
 ring = "0.17"
+rusqlite = { version = "0.43", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
