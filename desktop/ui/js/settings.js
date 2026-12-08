@@ -1,10 +1,10 @@
 import { ACCENT_DEFAULT, ACCENT_PRESETS, HUE_MAX, hexToRgb, hueOf, normalizeHex, rgbToHex, withHue } from './accent.js';
 import { $, floating, h, storage, svg } from './dom.js';
-import { confirm } from './dialogs.js';
+import { closeDialog, closeMenu, confirm, menuItem, menuShown, openDialog, openMenu } from './dialogs.js';
 import { clampWarn } from './handoff.js';
 import { alive, installKind, joinArgs, kindColor, label, soundFlip, soundOn, splitArgs, volumeChanges } from './format.js';
 import { LANGUAGES, language, setLanguage, t } from './i18n.js';
-import { ICON_BELL, ICON_BELL_OFF } from './icons.js';
+import { ICON_BELL, ICON_BELL_OFF, ICON_CHECK, ICON_COPY } from './icons.js';
 import { choose, hideTip, motion, reducedMotion, rise, settle, slideThumb } from './motion.js';
 import { NOTES, noteBlock } from './notes.js';
 import { profilesSection, profilesSignature } from './profilesview.js';
@@ -13,7 +13,7 @@ import { agents, state } from './state.js';
 import { ACCENT_KEY, DEFAULT_THEME, KAI_KEY, KAI_ON, OLD_THEME, THEME_KEY, accentChoice, applyAccent, applyTheme, kaiChoice, shownAccent, shownTheme, themeChoice } from './theme.js';
 import { toast } from './toast.js';
 import { channel, invoke } from './transport.js';
-import { ENGINES, MODELS, COMPUTES, SHORTCUTS, shortcutLabel } from './transcribe.js';
+import { BARS, ENGINES, COMPUTES, LANGS, DEFAULT_MODEL, MODIFIERS, barHeights, chordOf, keycaps, micChoices, modelsFor, pushLevel, shortcutLabel, tokenOf } from './transcribe.js';
 
 const CHANNELS = ['R', 'G', 'B'];
 const CHANNEL_MAX = 255;
@@ -269,6 +269,139 @@ export function field(value, placeholder, onSave, classes) {
 
 function row(title, description, control) {
   return h('div', { class: 'setting' }, h('div', { class: 'setting-text' }, h('span', { class: 'setting-title' }, title), h('span', { class: 'setting-description' }, description)), control);
+}
+
+function selectField(value, options, onPick, placeholder, label) {
+  const current = options.find(([option]) => option === value);
+  const button = h(
+    'button',
+    { class: `select ${current ? '' : 't-muted'}`, type: 'button', 'aria-haspopup': 'menu', 'aria-label': label },
+    h('span', { class: 'select-value' }, current ? current[1] : placeholder),
+    h('span', { class: 'select-caret', 'aria-hidden': 'true' }, '▾'),
+  );
+  button.onclick = (event) => {
+    event.stopPropagation();
+    if (menuShown()) closeMenu();
+    else openMenu(button, options.map(([option, text]) => menuItem(text, () => option !== value && onPick(option))), false);
+  };
+  return button;
+}
+
+function keycapRow(shortcut, small = false) {
+  const caps = keycaps(shortcut);
+  const items = [];
+  caps.forEach((cap, index) => {
+    if (index) items.push(h('span', { class: 'keycap-plus', 'aria-hidden': 'true' }, '+'));
+    items.push(h('kbd', { class: `keycap ${small ? 'small' : ''}` }, cap));
+  });
+  return items;
+}
+
+function shortcutField(value, onSet, label) {
+  const button = h(
+    'button',
+    { class: 'select shortcut-field', type: 'button', 'aria-label': `${label}: ${shortcutLabel(value)}` },
+    h('span', { class: 'shortcut-caps' }, ...(value ? keycapRow(value, true) : [h('span', { class: 't-muted' }, t('Not set'))])),
+  );
+  button.onclick = () => captureShortcut(value, onSet);
+  return button;
+}
+
+function captureShortcut(value, onSet) {
+  const caps = h('div', { class: 'keycaps idle', role: 'status', 'aria-live': 'polite' }, ...keycapRow(value));
+  const hint = h('p', { class: 'keycap-hint' }, t('Press the keys together, then let go.'));
+  const save = h('button', { class: 'button primary', type: 'button', disabled: true }, t('Save'));
+  const held = new Set();
+  let pressed = [];
+  let chord = null;
+  const show = (tokens, down) => {
+    const shown = chordOf(tokens) || [...MODIFIERS.filter((mod) => tokens.includes(mod)), ...tokens.filter((token) => !MODIFIERS.includes(token))].join('+');
+    caps.replaceChildren(...keycapRow(shown));
+    caps.classList.toggle('idle', false);
+    for (const cap of caps.querySelectorAll('.keycap')) cap.classList.toggle('down', down);
+  };
+  const sync = (event) => {
+    const flags = { '<ctrl>': event.ctrlKey, '<alt>': event.altKey, '<shift>': event.shiftKey, '<cmd>': event.metaKey };
+    for (const [mod, on] of Object.entries(flags)) if (!on) held.delete(mod);
+  };
+  const finish = () => {
+    chord = chordOf(pressed);
+    show(pressed, false);
+    caps.classList.toggle('invalid', !chord);
+    hint.classList.toggle('error', !chord);
+    hint.textContent = chord ? t('Looks good. Save it, or press other keys.') : t('Use Ctrl, Alt, Shift or Win with one more key.');
+    save.disabled = !chord;
+    pressed = [];
+  };
+  const onDown = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    if (event.key === 'Escape' && !held.size) {
+      closeDialog();
+      return;
+    }
+    sync(event);
+    const token = tokenOf(event);
+    if (!token) return;
+    if (!held.size) pressed = [];
+    held.add(token);
+    if (!pressed.includes(token)) pressed.push(token);
+    caps.classList.remove('invalid');
+    hint.classList.remove('error');
+    hint.textContent = t('Press the keys together, then let go.');
+    show(pressed, true);
+  };
+  const onUp = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    sync(event);
+    const token = tokenOf(event);
+    if (token) held.delete(token);
+    if (!held.size && pressed.length) finish();
+  };
+  const onBlur = () => {
+    held.clear();
+    if (pressed.length) finish();
+  };
+  const dialog = openDialog(
+    t('Set the shortcut'),
+    [h('p', { class: 'dialog-text' }, t('Hold it to dictate while held, or tap it twice to keep dictating until the next tap.')), caps, hint],
+    [h('button', { class: 'button', type: 'button', onclick: closeDialog }, t('Cancel')), save],
+  );
+  dialog.classList.add('shortcut-dialog');
+  invoke('transcribe_command', { action: 'pause' }).catch(() => {});
+  window.addEventListener('keydown', onDown, true);
+  window.addEventListener('keyup', onUp, true);
+  window.addEventListener('blur', onBlur);
+  save.onclick = () => {
+    const picked = chord;
+    closeDialog();
+    if (picked && picked !== value) onSet(picked);
+  };
+  dialog.addEventListener(
+    'close',
+    () => {
+      window.removeEventListener('keydown', onDown, true);
+      window.removeEventListener('keyup', onUp, true);
+      window.removeEventListener('blur', onBlur);
+      dialog.classList.remove('shortcut-dialog');
+      invoke('transcribe_command', { action: 'resume' }).catch(() => {});
+    },
+    { once: true },
+  );
+  save.blur();
+}
+
+function langChips(selected, onToggle) {
+  return h(
+    'div',
+    { class: 'tx-langs', role: 'group' },
+    ...LANGS.map(([code, name]) => {
+      const on = selected.includes(code);
+      return h('button', { class: `tx-lang ${on ? 'on' : ''}`, type: 'button', 'aria-pressed': String(on), onclick: () => onToggle(on ? selected.filter((item) => item !== code) : [...selected, code]) }, name);
+    }),
+  );
 }
 
 function section(...body) {
@@ -652,6 +785,58 @@ let txMics = null;
 let txHistory = [];
 let txProgress = null;
 let txLoaded = false;
+let txMicsAsked = false;
+let micLevels = [];
+let meterTimer = null;
+const METER_EVERY_MS = 1500;
+
+function paintMeter() {
+  const heights = barHeights(micLevels);
+  for (const meter of document.querySelectorAll('.tx-meter')) {
+    [...meter.children].forEach((bar, index) => {
+      bar.style.transform = `scaleY(${heights[index]})`;
+    });
+  }
+}
+
+function micMeter() {
+  return h('span', { class: 'tx-meter', 'aria-hidden': 'true', title: t('What the microphone hears') }, ...Array.from({ length: BARS }, () => h('i')));
+}
+
+function stopMeter() {
+  clearInterval(meterTimer);
+  meterTimer = null;
+  micLevels = [];
+}
+
+function keepMeter() {
+  const meter = document.querySelector('.tx-meter');
+  if (!meter || meter.offsetParent === null || !current) {
+    stopMeter();
+    return;
+  }
+  invoke('transcribe_meter', { device: current.config.transcribe_mic || null }).catch(stopMeter);
+}
+
+function watchMeter() {
+  if (meterTimer) return;
+  meterTimer = setInterval(keepMeter, METER_EVERY_MS);
+  setTimeout(keepMeter, 0);
+}
+
+function copyTranscription(button, text) {
+  navigator.clipboard
+    .writeText(text)
+    .then(() => {
+      button.replaceChildren(svg(ICON_CHECK));
+      button.classList.add('copied');
+      setTimeout(() => {
+        button.replaceChildren(svg(ICON_COPY));
+        button.classList.remove('copied');
+      }, 1400);
+    })
+    .catch(() => toast(t('Could not copy the transcription.'), 'warn'));
+}
 
 async function loadTranscribe(withMics = false) {
   try {
@@ -702,6 +887,19 @@ async function changeTranscribe(changes, reloadMics = false) {
   await loadTranscribe(reloadMics);
 }
 
+function languagesOf(raw) {
+  return (raw || '')
+    .split(',')
+    .map((code) => code.trim())
+    .filter(Boolean);
+}
+
+async function changeEngine(engine) {
+  const changes = { transcribe_engine: engine };
+  if (!modelsFor(engine).includes(current.config.transcribe_model)) changes.transcribe_model = DEFAULT_MODEL;
+  await changeTranscribe(changes, true);
+}
+
 async function clearTranscribeHistory() {
   try {
     await invoke('transcribe_clear_history');
@@ -721,8 +919,8 @@ function transcribeHistory() {
       h(
         'div',
         { class: 'tx-entry' },
-        h('span', { class: 'tx-entry-time caps' }, new Date(entry.at).toLocaleString()),
-        h('span', { class: 'tx-entry-text' }, entry.text),
+        h('div', { class: 'tx-entry-body' }, h('span', { class: 'tx-entry-time caps' }, new Date(entry.at).toLocaleString()), h('span', { class: 'tx-entry-text selectable' }, entry.text)),
+        h('button', { class: 'icon-button tx-copy', type: 'button', title: t('Copy'), 'aria-label': t('Copy'), onclick: (event) => copyTranscription(event.currentTarget, entry.text) }, svg(ICON_COPY)),
       ),
     ),
   );
@@ -732,10 +930,16 @@ function transcribeSection() {
   const { config } = current;
   if (!txLoaded) {
     txLoaded = true;
+    txMicsAsked = true;
     loadTranscribe(true);
   }
   const ready = Boolean(tx && tx.installed);
-  const micOptions = [['', t('Default microphone')], ...(txMics || []).map((mic) => [mic.name, mic.name])];
+  if (ready && !txMics && !txMicsAsked) {
+    txMicsAsked = true;
+    loadTranscribe(true);
+  }
+  const micOptions = micChoices(txMics, t('Default microphone'));
+  if (ready) watchMeter();
   const install = txProgress
     ? h('span', { class: 'tx-progress t-muted' }, txProgress)
     : h('button', { class: 'button', type: 'button', onclick: installTranscribe }, ready ? t('Reinstall') : t('Install'));
@@ -749,7 +953,7 @@ function transcribeSection() {
     row(
       t('Transcription engine'),
       t('Faster Whisper is the default and uses the graphics card on NVIDIA. whisper.cpp runs on the processor on any machine.'),
-      segmented(ENGINES, config.transcribe_engine, (engine) => changeTranscribe({ transcribe_engine: engine }), t('Transcription engine')),
+      segmented(ENGINES, config.transcribe_engine, (engine) => changeEngine(engine), t('Transcription engine')),
     ),
     row(
       ready ? t('Installed') : t('Install the engine'),
@@ -761,14 +965,18 @@ function transcribeSection() {
       ready ? t('Keeps the model loaded so dictation starts the instant you press the shortcut.') : t('Install the engine first.'),
       toggle(ready && config.transcribe_enabled, (on) => setTranscribeEnabled(on), t('Turn on transcription')),
     ),
-    row(t('Model'), t('Bigger models are more accurate and slower. Downloaded the first time you use them.'), segmented(MODELS.map((model) => [model, model]), config.transcribe_model, (model) => changeTranscribe({ transcribe_model: model }), t('Model'))),
+    row(t('Model'), t('Bigger models are more accurate and slower. Downloaded the first time you use them.'), selectField(config.transcribe_model, modelsFor(config.transcribe_engine).map((model) => [model, model]), (model) => changeTranscribe({ transcribe_model: model }), DEFAULT_MODEL, t('Model'))),
     row(t('Run on'), t('Automatic uses the graphics card when it can, otherwise the processor.'), segmented(COMPUTES, config.transcribe_compute, (compute) => changeTranscribe({ transcribe_compute: compute }), t('Run on'))),
-    row(t('Shortcut'), t('Press once to start dictating, again to stop and type the words.'), segmented(SHORTCUTS.map((shortcut) => [shortcut, shortcutLabel(shortcut)]), config.transcribe_shortcut, (shortcut) => changeTranscribe({ transcribe_shortcut: shortcut }), t('Shortcut'))),
-    row(t('Microphone'), t('Which microphone to record. Refreshes after the engine is installed.'), segmented(micOptions, config.transcribe_mic || '', (mic) => changeTranscribe({ transcribe_mic: mic || null }), t('Microphone'))),
+    row(t('Shortcut'), t('Hold it to dictate while held, or tap it twice to keep dictating until the next tap. Click to change it.'), shortcutField(config.transcribe_shortcut, (shortcut) => changeTranscribe({ transcribe_shortcut: shortcut }), t('Shortcut'))),
     row(
-      t('Language'),
-      [t('A two-letter code like'), ' ', mono('en'), ', ', mono('pt'), '. ', t('Empty detects the language on its own.')],
-      field(config.transcribe_language || '', t('Detect'), (value) => changeTranscribe({ transcribe_language: value.trim() }), 'narrow'),
+      t('Microphone'),
+      t('Which microphone to record. The bars show what it hears right now.'),
+      h('div', { class: 'tx-mic' }, ready ? micMeter() : null, selectField(config.transcribe_mic || '', micOptions, (mic) => changeTranscribe({ transcribe_mic: mic || null }).then(() => { micLevels = []; keepMeter(); }), t('Default microphone'), t('Microphone'))),
+    ),
+    row(
+      t('Languages'),
+      t('Pick one to force it, or two to dictate in either. Pick none to detect it on its own.'),
+      langChips(languagesOf(config.transcribe_language), (next) => changeTranscribe({ transcribe_language: next.join(',') })),
     ),
     row(
       t('Pill on the screen'),
@@ -832,6 +1040,7 @@ function render() {
   host.scrollTop = scroll;
   for (const group of host.querySelectorAll('.segmented')) slideThumb(group);
   paintVolume();
+  paintMeter();
   if (onSlider) host.querySelector('.volume-slider')?.focus();
 }
 
@@ -846,6 +1055,12 @@ export function initSound() {
   $('sound').addEventListener('click', flipSound);
   window.__TAURI__?.event?.listen('transcribe', (event) => {
     if (shownSection === 'Transcription' && (event.payload || {}).text !== undefined) loadTranscribe();
+  });
+  window.__TAURI__?.event?.listen('transcribe-meter', (event) => {
+    const level = (event.payload || {}).level;
+    if (!meterTimer || typeof level !== 'number') return;
+    micLevels = pushLevel(micLevels, level);
+    paintMeter();
   });
   initPopover();
   load().catch((err) => toast(t('Could not read the settings: {error}', { error: err }), 'error'));

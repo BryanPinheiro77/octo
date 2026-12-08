@@ -416,8 +416,8 @@ export const PT = {
   'Press once to start dictating, again to stop and type the words.':
     'Aperte uma vez para começar a ditar, de novo para parar e digitar as palavras.',
   Microphone: 'Microfone',
-  'Which microphone to record. Refreshes after the engine is installed.':
-    'Qual microfone gravar. Atualiza depois que o motor é instalado.',
+  'Which microphone to record. The bars show what it hears right now.':
+    'Qual microfone gravar. As barras mostram o que ele ouve agora.',
   'Default microphone': 'Microfone padrão',
   'A two-letter code like': 'Um código de duas letras como',
   'Empty detects the language on its own.': 'Vazio detecta o idioma sozinho.',
@@ -438,6 +438,22 @@ export const PT = {
   Ready: 'Pronto',
   'Listening…': 'Ouvindo…',
   'Transcribing…': 'Transcrevendo…',
+  'Not set': 'Não definido',
+  'Hold it to dictate while held, or tap it twice to keep dictating until the next tap. Click to change it.':
+    'Segure para ditar enquanto segura, ou toque duas vezes para continuar ditando até o próximo toque. Clique para trocar.',
+  'Set the shortcut': 'Definir o atalho',
+  'Press the keys together, then let go.': 'Pressione as teclas juntas e depois solte.',
+  'Looks good. Save it, or press other keys.': 'Ficou bom. Salve, ou pressione outras teclas.',
+  'Use Ctrl, Alt, Shift or Win with one more key.': 'Use Ctrl, Alt, Shift ou Win com mais uma tecla.',
+  'Hold it to dictate while held, or tap it twice to keep dictating until the next tap.':
+    'Segure para ditar enquanto segura, ou toque duas vezes para continuar ditando até o próximo toque.',
+  'What the microphone hears': 'O que o microfone ouve',
+  'Could not copy the transcription.': 'Não foi possível copiar a transcrição.',
+  Languages: 'Idiomas',
+  'Pick one to force it, or two to dictate in either. Pick none to detect it on its own.':
+    'Escolha um para forçar, ou dois para ditar em qualquer um dos dois. Não escolha nenhum para detectar sozinho.',
+  'Click, then press the keys to start and stop dictation. A letter or key with Ctrl, Alt or Shift.':
+    'Clique e pressione as teclas que começam e param o ditado. Uma letra ou tecla com Ctrl, Alt ou Shift.',
   'Hover over the island to see your agents. Drag the pill or the panel header to any edge of your screen.': 'Passe o mouse sobre a ilha para ver seus agentes. Arraste a pílula ou o cabeçalho do painel para qualquer borda da tela.',
   'Open Octo': 'Abrir o Octo',
   '{count} idle': '{count} ociosos',

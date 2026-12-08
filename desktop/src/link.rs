@@ -17,11 +17,14 @@ use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent, State, WindowEvent};
 
 use crate::devices::{self, Devices};
+use crate::dictate::Pill;
 use crate::island::Island;
 use crate::term::{self, Console};
 use crate::transcribe::Transcribe;
 use crate::updates::{self, Updates};
-use crate::{agent_updates, alerts, defender, island, pair, paste, recover, settings, system_usage, transcribe};
+use crate::{
+    agent_updates, alerts, defender, dictate, island, pair, paste, recover, settings, system_usage, transcribe,
+};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri_plugin_dialog::DialogExt;
 
@@ -223,6 +226,7 @@ pub fn run() -> io::Result<()> {
         .manage(Console::default())
         .manage(Island::default())
         .manage(Transcribe::default())
+        .manage(Pill::default())
         .on_page_load(|webview, payload| {
             if webview.label() == MAIN_WINDOW && payload.event() == PageLoadEvent::Started {
                 webview.state::<Console>().close_all();
@@ -265,6 +269,9 @@ pub fn run() -> io::Result<()> {
             transcribe::transcribe_command,
             transcribe::transcribe_history,
             transcribe::transcribe_clear_history,
+            transcribe::transcribe_meter,
+            dictate::transcribe_pill_drag,
+            dictate::transcribe_pill_fit,
             agent_updates::agent_updates,
             agent_updates::agent_version,
             agent_updates::update_agent,

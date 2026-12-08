@@ -50,8 +50,14 @@ fn mark_offered(hub: &Hub) -> Result<(), String> {
     settings::save(hub, config).map(drop)
 }
 
+// The exit code across the elevation boundary cannot be trusted: a medium-IL
+// process often cannot read an elevated child's ExitCode, so success looks
+// like failure. Instead the elevated script writes a marker file only when it
+// finishes, and we read that file to tell "it worked" from "it was refused".
+// The outer script still tells "the user said Yes" (it launched) from "the
+// user closed the prompt" (Start-Process throws): that is exit code 2.
 #[cfg(windows)]
-fn run(paths: &[PathBuf]) -> Result<(), String> {
+fn run(paths: &[PathBuf], marker: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
@@ -59,38 +65,51 @@ fn run(paths: &[PathBuf]) -> Result<(), String> {
     use base64::engine::general_purpose::STANDARD;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CANCELLED: i32 = 2;
 
-    let inner = script(paths, PROCESS);
+    let _ = std::fs::remove_file(marker);
+    let inner = format!(
+        "try {{\n{body}Set-Content -LiteralPath '{out}' -Value 'ok'\nexit 0\n}} catch {{ exit 1 }}\n",
+        body = script(paths, PROCESS),
+        out = quote(&marker.display().to_string()),
+    );
     let utf16: Vec<u8> = inner.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let encoded = STANDARD.encode(utf16);
     let elevated = format!(
-        "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath powershell -Verb RunAs -WindowStyle Hidden \
-         -PassThru -Wait -ArgumentList '-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded}'; \
-         exit $p.ExitCode"
+        "try {{ Start-Process -FilePath powershell -Verb RunAs -WindowStyle Hidden -Wait \
+         -ArgumentList '-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded}' }} \
+         catch {{ exit {CANCELLED} }}; exit 0"
     );
     let status = Command::new(crate::install::interpreter()?)
         .args(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &elevated])
         .creation_flags(CREATE_NO_WINDOW)
         .status()
         .map_err(|err| err.to_string())?;
-    if status.success() {
+    if status.code() == Some(CANCELLED) {
+        return Err("You closed the Windows prompt. Open it again and choose Yes.".to_string());
+    }
+    let done = marker.exists();
+    let _ = std::fs::remove_file(marker);
+    if done {
         Ok(())
     } else {
-        Err("Windows did not add the exclusions. If you closed the administrator prompt, try again and choose Yes."
+        Err("Windows Defender did not accept the change. If Tamper Protection is on, turn it off in Windows \
+             Security › Virus & threat protection and try again."
             .to_string())
     }
 }
 
 #[cfg(not(windows))]
-fn run(_paths: &[PathBuf]) -> Result<(), String> {
+fn run(_paths: &[PathBuf], _marker: &Path) -> Result<(), String> {
     Err("Windows Defender exclusions are only available on Windows.".to_string())
 }
 
 fn exclude(hub: &Hub) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|err| err.to_string())?;
     let paths = exclusions(hub.store().home().root(), &exe);
+    let marker = hub.store().home().root().join("defender-result.txt");
     let _ = mark_offered(hub);
-    run(&paths)
+    run(&paths, &marker)
 }
 
 #[tauri::command]

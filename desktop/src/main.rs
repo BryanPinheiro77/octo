@@ -4,6 +4,7 @@ mod agent_updates;
 mod alerts;
 mod defender;
 mod devices;
+mod dictate;
 mod install;
 mod island;
 mod link;

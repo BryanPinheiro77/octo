@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orkai::config::Config;
 use orkai::paths::Home;
@@ -19,6 +19,9 @@ use crate::settings::{self, Settings};
 pub const AVAILABLE: bool = true;
 
 const EVENT: &str = "transcribe";
+const METER_EVENT: &str = "transcribe-meter";
+const METER_LEASE: Duration = Duration::from_secs(4);
+const METER_WATCH: Duration = Duration::from_millis(500);
 const SIDECAR: &str = include_str!("transcribe_sidecar.py");
 const MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_HISTORY: usize = 200;
@@ -57,6 +60,21 @@ pub struct Entry {
 #[derive(Default)]
 pub struct Transcribe {
     running: Mutex<Option<Running>>,
+    meter: Mutex<Option<Meter>>,
+}
+
+struct Meter {
+    child: Child,
+    _stdin: ChildStdin,
+    device: String,
+    lease: Instant,
+}
+
+impl Drop for Meter {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 struct Running {
@@ -92,6 +110,10 @@ fn models_dir(home: &Home) -> PathBuf {
 
 fn history_file(home: &Home) -> PathBuf {
     dir(home).join("history.jsonl")
+}
+
+fn log_file(home: &Home) -> PathBuf {
+    dir(home).join("sidecar.log")
 }
 
 fn marker(home: &Home, engine: Engine) -> PathBuf {
@@ -264,14 +286,18 @@ fn read_history(home: &Home) -> Vec<Entry> {
 
 fn spawn(app: &AppHandle, home: &Home, config: &Config) -> Result<Running, String> {
     let args = args_of(config);
+    std::fs::write(sidecar_file(home), SIDECAR)
+        .map_err(|err| format!("could not write the transcription script: {err}"))?;
     let mut command = hidden(python_exe(home));
+    let errors = std::fs::File::create(log_file(home)).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
     command
         .arg(sidecar_file(home))
         .args(&args)
         .env("HF_HOME", models_dir(home))
+        .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(errors);
     let mut child = command.spawn().map_err(|err| format!("could not start transcription: {err}"))?;
     let stdin = child.stdin.take().ok_or_else(|| "transcription has no input".to_string())?;
     let stdout = child.stdout.take().ok_or_else(|| "transcription has no output".to_string())?;
@@ -293,13 +319,61 @@ fn spawn(app: &AppHandle, home: &Home, config: &Config) -> Result<Running, Strin
     Ok(Running { child, stdin, args })
 }
 
+fn spawn_meter(app: &AppHandle, home: &Home, device: &str) -> Result<Meter, String> {
+    let mut child = hidden(python_exe(home))
+        .arg(sidecar_file(home))
+        .arg("--meter")
+        .arg("--device")
+        .arg(device)
+        .env("PYTHONUNBUFFERED", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("could not listen to the microphone: {err}"))?;
+    let stdin = child.stdin.take().ok_or_else(|| "the microphone meter has no input".to_string())?;
+    let stdout = child.stdout.take().ok_or_else(|| "the microphone meter has no output".to_string())?;
+    let app = app.clone();
+    thread::Builder::new()
+        .name("orkai-desktop-transcribe-meter".into())
+        .spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let Ok(message) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+                let _ = app.emit(METER_EVENT, &message);
+            }
+        })
+        .map_err(|err| err.to_string())?;
+    Ok(Meter { child, _stdin: stdin, device: device.to_string(), lease: Instant::now() })
+}
+
+fn watch_meter(app: AppHandle) {
+    let state = app.state::<Transcribe>();
+    loop {
+        thread::sleep(METER_WATCH);
+        let mut meter = lock(&state.meter);
+        if meter.as_ref().is_none_or(|meter| meter.lease.elapsed() >= METER_LEASE) {
+            *meter = None;
+            return;
+        }
+    }
+}
+
+// Never run on the thread that handles a command: a synchronous command runs
+// on the main thread, and building the pill window or spawning the process
+// there blocks the whole UI. Do the work on a thread of our own, the way the
+// island does, so turning transcription on or off never freezes Octo.
 pub fn apply(app: &AppHandle) {
+    let app = app.clone();
+    let _ = thread::Builder::new().name("orkai-desktop-transcribe-apply".into()).spawn(move || apply_now(&app));
+}
+
+fn apply_now(app: &AppHandle) {
     let link = app.state::<Link>();
     let hub = link.hub();
     let config = hub.launcher().config().clone();
     let home = hub.store().home().clone();
     let wanted = config.transcribe_enabled && installed(&home, config.transcribe_engine);
-    set_pill(app, wanted && config.transcribe_pill);
+    crate::dictate::show(app, wanted && config.transcribe_pill);
     let state = app.state::<Transcribe>();
     let mut running = lock(&state.running);
     if !wanted {
@@ -315,59 +389,6 @@ pub fn apply(app: &AppHandle) {
         Err(err) => {
             let _ = app.emit(EVENT, serde_json::json!({ "error": err }));
         }
-    }
-}
-
-const PILL_LABEL: &str = "dictate";
-const PILL_WIDTH: f64 = 208.0;
-const PILL_HEIGHT: f64 = 56.0;
-const PILL_MARGIN: f64 = 48.0;
-
-fn set_pill(app: &AppHandle, show: bool) {
-    let exists = app.get_webview_window(PILL_LABEL).is_some();
-    if show && !exists {
-        if let Err(err) = open_pill(app) {
-            let _ = app.emit(EVENT, serde_json::json!({ "error": err.to_string() }));
-        }
-    } else if !show
-        && exists
-        && let Some(window) = app.get_webview_window(PILL_LABEL)
-    {
-        let _ = window.destroy();
-    }
-}
-
-fn open_pill(app: &AppHandle) -> tauri::Result<()> {
-    let window = tauri::WebviewWindowBuilder::new(app, PILL_LABEL, tauri::WebviewUrl::App("dictate.html".into()))
-        .title("Octo")
-        .inner_size(PILL_WIDTH, PILL_HEIGHT)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .resizable(false)
-        .maximizable(false)
-        .minimizable(false)
-        .closable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .visible_on_all_workspaces(true)
-        .build()?;
-    place_pill(&window);
-    Ok(())
-}
-
-fn place_pill(window: &tauri::WebviewWindow) {
-    let monitor = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten());
-    if let Some(monitor) = monitor {
-        let area = monitor.size();
-        let origin = monitor.position();
-        let scale = monitor.scale_factor();
-        let width = (PILL_WIDTH * scale).round() as i32;
-        let height = (PILL_HEIGHT * scale).round() as i32;
-        let margin = (PILL_MARGIN * scale).round() as i32;
-        let x = origin.x + (area.width as i32 - width) / 2;
-        let y = origin.y + area.height as i32 - height - margin;
-        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
     }
 }
 
@@ -437,9 +458,42 @@ pub fn transcribe_set_enabled(app: AppHandle, link: State<'_, Link>, on: bool) -
 #[tauri::command]
 pub fn transcribe_command(app: AppHandle, action: String) -> Result<(), String> {
     match action.as_str() {
-        "start" | "stop" => send_command(&app, &action),
+        "start" | "stop" | "pause" | "resume" => send_command(&app, &action),
         _ => Err("unknown transcription command".to_string()),
     }
+}
+
+// Settings calls this every second or two while the microphone row is on
+// screen. The meter is its own short-lived process, and it stops on its own
+// once the calls stop, so leaving Settings never leaves a microphone open.
+#[tauri::command(async)]
+pub fn transcribe_meter(app: AppHandle, link: State<'_, Link>, device: Option<String>) -> Result<(), String> {
+    let home = link.hub().store().home().clone();
+    if !python_exe(&home).exists() {
+        return Ok(());
+    }
+    let device = device.unwrap_or_default();
+    let state = app.state::<Transcribe>();
+    let mut meter = lock(&state.meter);
+    if let Some(current) = meter.as_mut()
+        && current.device == device
+    {
+        current.lease = Instant::now();
+        return Ok(());
+    }
+    let watch = meter.is_none();
+    *meter = None;
+    std::fs::write(sidecar_file(&home), SIDECAR).map_err(|err| err.to_string())?;
+    *meter = Some(spawn_meter(&app, &home, &device)?);
+    drop(meter);
+    if watch {
+        let app = app.clone();
+        thread::Builder::new()
+            .name("orkai-desktop-transcribe-meter-watch".into())
+            .spawn(move || watch_meter(app))
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -516,6 +570,81 @@ mod tests {
         let texts: Vec<&str> = entries.iter().map(|entry| entry.text.as_str()).collect();
         assert_eq!(texts, vec!["second", "first"], "newest first, blank skipped");
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    const GESTURE_CHECK: &str = r#"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sidecar", sys.argv[1])
+sidecar = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sidecar)
+
+class Clock:
+    now = 0.0
+    def __call__(self):
+        return self.now
+
+class Timer:
+    made = []
+    def __init__(self, delay, fire):
+        self.fire = fire
+        Timer.made.append(self)
+    def start(self):
+        pass
+    def cancel(self):
+        pass
+
+def run(steps):
+    sent, clock = [], Clock()
+    Timer.made = []
+    gesture = sidecar.Gesture(sent.append, clock=clock, timer=Timer)
+    for step in steps:
+        if step == "lapse":
+            Timer.made[-1].fire()
+        elif isinstance(step, float):
+            clock.now += step
+        else:
+            getattr(gesture, step)()
+    return sent
+
+assert run(["press", 1.0, "release"]) == ["start", "stop"], "a hold dictates only while held"
+assert run(["press", 0.1, "release", 0.1, "press", 0.1, "release", 9.0]) == ["start"], "a double tap latches"
+latched_then_tap = ["press", 0.1, "release", 0.1, "press", 0.1, "release", 9.0, "press", 0.1, "release"]
+assert run(latched_then_tap) == ["start", "stop"], "the next tap ends a latch"
+assert run(["press", 0.1, "release", "lapse"]) == ["start", "stop"], "a lone tap ends like a short hold"
+assert sidecar.languages_of("pt, en") == ["pt", "en"]
+assert sidecar.languages_of("") == []
+assert sidecar.normalize_shortcut("<ctrl>+<shift>+space") == "<ctrl>+<shift>+<space>", "an old saved shortcut still parses"
+assert sidecar.normalize_shortcut("<ctrl>+<space>") == "<ctrl>+<space>"
+assert sidecar.normalize_shortcut("<ctrl>+d") == "<ctrl>+d"
+assert not sidecar.heard(None), "no recording is never transcribed"
+assert sidecar.loudness(0.0) == 0.0 and sidecar.loudness(10.0) == 1.0
+print("ok")
+"#;
+
+    fn system_python() -> Option<&'static str> {
+        let candidates: &[&'static str] = if cfg!(windows) { &["python", "py"] } else { &["python3", "python"] };
+        candidates
+            .iter()
+            .copied()
+            .find(|program| Command::new(program).arg("--version").output().is_ok_and(|output| output.status.success()))
+    }
+
+    #[test]
+    fn the_shortcut_holds_to_dictate_and_a_double_tap_latches_until_the_next_tap() {
+        let Some(python) = system_python() else {
+            eprintln!("no Python on this machine; the shortcut gestures are not checked here");
+            return;
+        };
+        let base = std::env::temp_dir().join(format!("octo-gesture-{}-{}", std::process::id(), orkai::util::now_ms()));
+        std::fs::create_dir_all(&base).unwrap();
+        let sidecar = base.join("sidecar.py");
+        let check = base.join("check.py");
+        std::fs::write(&sidecar, SIDECAR).unwrap();
+        std::fs::write(&check, GESTURE_CHECK).unwrap();
+        let output = Command::new(python).arg(&check).arg(&sidecar).output().unwrap();
+        std::fs::remove_dir_all(&base).ok();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "ok");
     }
 
     #[test]

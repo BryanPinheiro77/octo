@@ -5343,18 +5343,91 @@ test('removing an agent or a session sends it to the trash, with an undo, and th
 });
 
 test('the transcription choices match the Rust library and carry Portuguese', async () => {
-  const { ENGINES, MODELS, COMPUTES, SHORTCUTS, shortcutLabel } = await import('../js/transcribe.js');
+  const { ENGINES, MODELS, COMPUTES, LANGS, DEFAULT_MODEL, modelsFor, shortcutLabel, tokenOf, chordOf, keycaps } = await import('../js/transcribe.js');
   const lib = rust('src/transcribe.rs');
   const models = /pub const MODELS: \[&str; \d+\] = \[([^\]]+)\]/.exec(lib)[1].replaceAll('"', '').split(',').map((piece) => piece.trim());
-  assert.deepEqual(MODELS, models, 'the model list matches the core');
-  const shortcuts = /pub const SHORTCUTS: \[&str; \d+\] =\s*\[([^\]]+)\]/.exec(lib)[1].replaceAll('"', '').split(',').map((piece) => piece.trim());
-  assert.deepEqual(SHORTCUTS, shortcuts, 'the shortcut list matches the core');
+  assert.deepEqual(MODELS['faster-whisper'], models, 'Faster Whisper offers the core model list');
+  assert.ok(MODELS['whisper-cpp'].length > 0, 'whisper.cpp has its own model list');
+  assert.equal(DEFAULT_MODEL, /pub const DEFAULT_MODEL: &str = "([^"]+)"/.exec(lib)[1], 'the default model matches the core');
+  for (const engine of ENGINES) assert.ok(modelsFor(engine[0]).length > 0, engine[0]);
   assert.deepEqual(ENGINES.map((entry) => entry[0]), ['faster-whisper', 'whisper-cpp']);
   for (const engine of ENGINES) assert.ok(lib.includes(`"${engine[0]}"`), engine[0]);
   assert.deepEqual(COMPUTES.map((entry) => entry[0]), ['auto', 'gpu', 'cpu']);
   for (const compute of COMPUTES) assert.ok(lib.includes(`"${compute[0]}"`), compute[0]);
-  assert.equal(shortcutLabel('<ctrl>+<shift>+space'), 'Ctrl + Shift + Space');
+  assert.ok(LANGS.length >= 2 && LANGS.every((entry) => /^[a-z]{2}$/.test(entry[0])), 'the languages are two-letter codes');
+  assert.equal(shortcutLabel('<ctrl>+<shift>+<space>'), 'Ctrl + Shift + Space');
+  assert.equal(shortcutLabel('<ctrl>+<shift>+space'), 'Ctrl + Shift + Space', 'an old saved shortcut still reads well');
   assert.equal(shortcutLabel('<ctrl>+<alt>+d'), 'Ctrl + Alt + D');
+  assert.deepEqual(keycaps('<ctrl>+<cmd>'), ['Ctrl', 'Win'], 'each key of the chord gets its own keycap');
+  assert.deepEqual(keycaps(''), []);
+  assert.equal(tokenOf({ key: 'Control', code: 'ControlLeft' }), '<ctrl>');
+  assert.equal(tokenOf({ key: 'Meta', code: 'MetaLeft' }), '<cmd>');
+  assert.equal(tokenOf({ key: '!', code: 'Digit1' }), '1', 'Shift+1 still names the 1 key');
+  assert.equal(tokenOf({ key: 'D', code: 'KeyD' }), 'd');
+  assert.equal(tokenOf({ key: 'F9', code: 'F9' }), '<f9>');
+  assert.equal(tokenOf({ key: ' ', code: 'Space' }), '<space>', 'the space bar is named, so Ctrl + Space works');
+  assert.equal(chordOf(['<ctrl>', '<space>']), '<ctrl>+<space>');
+  assert.equal(tokenOf({ key: 'Space', code: 'Space' }), '<space>');
+  assert.equal(chordOf(['<cmd>', '<ctrl>']), '<ctrl>+<cmd>', 'two modifiers alone make a chord, modifiers in a fixed order');
+  assert.equal(chordOf(['d', '<shift>', '<ctrl>']), '<ctrl>+<shift>+d');
+  assert.equal(chordOf(['d']), null, 'a bare key is refused so it never fires on its own');
+  assert.equal(chordOf(['<ctrl>']), null, 'one modifier alone is refused');
+  assert.equal(chordOf(['<ctrl>', 'a', 'b']), null, 'two plain keys are refused');
   const { PT } = await import('../js/i18n.js');
   assert.ok(Object.hasOwn(PT, 'Transcription') && Object.hasOwn(PT, 'Default microphone'));
+});
+
+test('the microphone list shows each device once with a readable name', async () => {
+  const { micChoices } = await import('../js/transcribe.js');
+  const headset = 'Headset (@System32\\drivers\\bthhfenum.sys,#2;%1 Hands-Free%0\r\n;(WH-1000XM4))';
+  const choices = micChoices([
+    { index: 1, name: 'Microphone (Realtek)' },
+    { index: 7, name: 'Microphone (Realtek)' },
+    { index: 9, name: headset },
+    { index: 11, name: '' },
+    null,
+  ], 'Default');
+  assert.deepEqual(choices.map(([value]) => value), ['', 'Microphone (Realtek)', headset], 'the default first, then each name once');
+  assert.equal(choices[2][1], 'Headset (Hands-Free (WH-1000XM4))', 'the driver string and the line break are gone from the label');
+  assert.equal(choices[2][0], headset, 'the value stays the exact name the sidecar matches');
+  assert.deepEqual(micChoices(undefined, 'Default'), [['', 'Default']], 'no list still offers the default');
+});
+
+test('the dictation pill bars follow the latest microphone levels', async () => {
+  const { BARS, pushLevel, barHeights } = await import('../js/transcribe.js');
+  let levels = [];
+  for (const level of [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 2, -1, Number.NaN]) levels = pushLevel(levels, level);
+  assert.equal(levels.length, BARS, 'only one level per bar is kept');
+  assert.deepEqual(levels, [0.5, 0.6, 1, 0, 0], 'levels are clamped and the newest is last');
+  const heights = barHeights([]);
+  assert.equal(heights.length, BARS);
+  assert.ok(heights.every((height) => height > 0), 'silence still shows the bars');
+  assert.equal(barHeights([1])[BARS - 1], 1, 'a full level fills the bar');
+});
+
+test('the dictation pill is dragged by Octo and every command it calls exists', () => {
+  const page = rust('desktop/ui/dictate.html');
+  assert.ok(!page.includes('data-tauri-drag-region'), 'the pill does not use the native drag, which cannot snap');
+  assert.match(page, /id="pill-bars"/);
+  const script = rust('desktop/ui/js/dictate.js');
+  assert.match(script, /invoke\('transcribe_pill_drag'/);
+  assert.match(script, /addEventListener\('contextmenu', \(event\) => event\.preventDefault\(\)\)/, 'no right-click menu on the pill');
+  const link = rust('desktop/src/link.rs');
+  assert.match(link, /dictate::transcribe_pill_drag/);
+  assert.match(script, /invoke\('transcribe_pill_fit'/);
+  assert.match(link, /dictate::transcribe_pill_fit/);
+  assert.match(page, /class="octo-mark pill-mark"/, 'the idle pill is the Octo mark in the accent color');
+});
+
+test('the transcription settings show the microphone level, keycaps and copy buttons', () => {
+  const settings = rust('desktop/ui/js/settings.js');
+  const link = rust('desktop/src/link.rs');
+  assert.match(settings, /invoke\('transcribe_meter'/);
+  assert.match(link, /transcribe::transcribe_meter/);
+  assert.match(settings, /'transcribe-meter'/);
+  assert.match(settings, /navigator\.clipboard\s*\.writeText\(text\)/, 'each transcription can be copied');
+  assert.match(settings, /action: 'pause'/, 'the shortcut is deaf while a new one is recorded');
+  assert.match(settings, /action: 'resume'/);
+  const demo = rust('site-next/app/demo.js');
+  for (const command of ['transcribe_meter', 'transcribe_pill_fit', 'transcribe_pill_drag']) assert.ok(demo.includes(`${command}:`), command);
 });

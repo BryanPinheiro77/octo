@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-dictate>
+<html lang="en" data-dictate data-side="center">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,8 +8,9 @@
     <script type="module" src="js/dictate.js"></script>
   </head>
   <body>
-    <div id="pill" class="pill" data-tauri-drag-region>
-      <span id="pill-dot" class="pill-dot"></span>
+    <div id="pill" class="pill" data-state="ready">
+      <span class="octo-mark pill-mark" aria-hidden="true"></span>
+      <span id="pill-bars" class="pill-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
       <span id="pill-text" class="pill-text"></span>
     </div>
   </body>

@@ -38,15 +38,15 @@ pub struct Extent {
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
-struct Region {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+pub(crate) struct Region {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
 }
 
 impl Region {
-    fn contains(self, point: PhysicalPosition<f64>) -> bool {
+    pub(crate) fn contains(self, point: PhysicalPosition<f64>) -> bool {
         point.x >= self.x && point.x < self.x + self.width && point.y >= self.y && point.y < self.y + self.height
     }
 
@@ -238,12 +238,12 @@ fn canvas_for_dock(
     canvas_at(if notch { area } else { work }, scale, edge, if notch { 0.5 } else { fraction }, notch)
 }
 
-fn desktop_scale(scale: f64) -> f64 {
+pub(crate) fn desktop_scale(scale: f64) -> f64 {
     if cfg!(target_os = "macos") { scale } else { 1.0 }
 }
 
 #[cfg(windows)]
-fn mouse_pressed() -> bool {
+pub(crate) fn mouse_pressed() -> bool {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetAsyncKeyState(key: i32) -> i16;
@@ -253,16 +253,16 @@ fn mouse_pressed() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn mouse_pressed() -> bool {
+pub(crate) fn mouse_pressed() -> bool {
     mac::mouse_pressed()
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn mouse_pressed() -> bool {
+pub(crate) fn mouse_pressed() -> bool {
     true
 }
 
-fn monitor_area(monitor: &Monitor, work_area: bool) -> Region {
+pub(crate) fn monitor_area(monitor: &Monitor, work_area: bool) -> Region {
     let work = monitor.work_area();
     let (origin, size) = if work_area && work.size.width > 0 && work.size.height > 0 {
         (&work.position, &work.size)
@@ -278,20 +278,20 @@ fn monitor_area(monitor: &Monitor, work_area: bool) -> Region {
     }
 }
 
-fn position(window: &WebviewWindow) -> tauri::Result<PhysicalPosition<f64>> {
+pub(crate) fn position(window: &WebviewWindow) -> tauri::Result<PhysicalPosition<f64>> {
     let origin = window.outer_position()?;
     let scale = if cfg!(target_os = "macos") { window.scale_factor()? } else { 1.0 };
     Ok(PhysicalPosition::new(f64::from(origin.x) / scale, f64::from(origin.y) / scale))
 }
 
-fn move_window(window: &WebviewWindow, x: f64, y: f64) -> tauri::Result<()> {
+pub(crate) fn move_window(window: &WebviewWindow, x: f64, y: f64) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     return window.set_position(tauri::LogicalPosition::new(x, y));
     #[cfg(not(target_os = "macos"))]
     window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))
 }
 
-fn cursor(window: &WebviewWindow) -> tauri::Result<PhysicalPosition<f64>> {
+pub(crate) fn cursor(window: &WebviewWindow) -> tauri::Result<PhysicalPosition<f64>> {
     let cursor = window.cursor_position()?;
     let scale =
         if cfg!(target_os = "macos") { window.primary_monitor()?.map_or(1.0, |m| m.scale_factor()) } else { 1.0 };
@@ -313,18 +313,20 @@ fn dock_on_drop(window: &WebviewWindow, cursor: PhysicalPosition<f64>) -> Option
     })
 }
 
+pub(crate) fn saved_monitor(window: &WebviewWindow, name: Option<&String>, origin: [i32; 2]) -> Option<Monitor> {
+    let monitors = window.available_monitors().ok()?;
+    let matches = |m: &Monitor| m.name() == name;
+    monitors
+        .iter()
+        .find(|m| matches(m) && [m.position().x, m.position().y] == origin)
+        .or_else(|| monitors.iter().find(|m| name.is_some() && matches(m)))
+        .cloned()
+}
+
 fn place(window: &WebviewWindow, island: &Island, dock: Option<&Dock>) -> Option<Canvas> {
     let primary = window.primary_monitor().ok()??;
     let monitor = dock
-        .and_then(|dock| {
-            let monitors = window.available_monitors().ok()?;
-            let matches = |m: &Monitor| m.name() == dock.monitor.as_ref();
-            monitors
-                .iter()
-                .find(|m| matches(m) && [m.position().x, m.position().y] == dock.origin)
-                .or_else(|| monitors.iter().find(|m| dock.monitor.is_some() && matches(m)))
-                .cloned()
-        })
+        .and_then(|dock| saved_monitor(window, dock.monitor.as_ref(), dock.origin))
         .unwrap_or_else(|| primary.clone());
     let notch = (monitor.position() == primary.position()).then(island_notch).flatten();
     let scale = monitor.scale_factor() / desktop_scale(monitor.scale_factor());
