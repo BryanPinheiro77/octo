@@ -27,7 +27,7 @@ pub fn parse_ready(line: &str) -> Option<(u16, Secret)> {
 }
 
 pub fn run(home: &Home, port: u16) -> io::Result<()> {
-    let hub = Hub::open(home)?;
+    let hub = Hub::open_serving(home)?;
     let secret = bridge::load_secret(home)?;
     let server = match Server::bind(port, Arc::clone(&hub), secret) {
         Ok(server) => server,

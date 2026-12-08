@@ -12,7 +12,8 @@ use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 
 use crate::client::{self, Connection};
-use crate::config::Config;
+use crate::config::{self, Config};
+use crate::fsutil;
 use crate::handoff::{self, Choice};
 use crate::launch::{self, Launcher};
 use crate::model::{
@@ -411,6 +412,7 @@ struct Inner {
     relaunching: HashSet<AgentId>,
     continuing: HashSet<AgentId>,
     drained: BTreeMap<AgentId, u64>,
+    config_stamp: config::Stamp,
     watching: bool,
     holding: bool,
     draining: usize,
@@ -446,6 +448,7 @@ pub struct Hub {
     inner: Mutex<Inner>,
     wake: Condvar,
     orchestrator: Option<Arc<Orchestrator>>,
+    serving: bool,
     follower: Mutex<Follower>,
     mutes: Mutex<Remembered>,
     views: Mutex<RememberedViews>,
@@ -478,16 +481,23 @@ enum Check {
 
 impl Hub {
     pub fn new(launcher: Launcher, host: String) -> Arc<Self> {
-        Self::build(launcher, host, None, Arc::new(System))
+        Self::build(launcher, host, None, Arc::new(System), false)
     }
 
     pub fn with_runner(launcher: Launcher, host: String, runner: Arc<dyn Runner>) -> Arc<Self> {
-        Self::build(launcher, host, None, runner)
+        Self::build(launcher, host, None, runner, false)
     }
 
     pub fn orchestrating(launcher: Launcher, host: String, engine: Arc<dyn Engine>) -> Arc<Self> {
         let orchestrator = Orchestrator::open(launcher.store().home(), engine);
-        Self::build(launcher, host, Some(orchestrator), Arc::new(System))
+        Self::build(launcher, host, Some(orchestrator), Arc::new(System), false)
+    }
+
+    pub fn serving(launcher: Launcher, host: String, engine: Option<Arc<dyn Engine>>) -> Arc<Self> {
+        let orchestrator = engine.map(|engine| Orchestrator::open(launcher.store().home(), engine));
+        let hub = Self::build(launcher, host, orchestrator, Arc::new(System), true);
+        hub.keep_watching();
+        hub
     }
 
     fn build(
@@ -495,7 +505,9 @@ impl Hub {
         host: String,
         orchestrator: Option<Arc<Orchestrator>>,
         runner: Arc<dyn Runner>,
+        serving: bool,
     ) -> Arc<Self> {
+        let config_stamp = config::stamp(launcher.store().home());
         Arc::new(Self {
             mutes: Mutex::new(Remembered::read(launcher.store().home())),
             views: Mutex::new(RememberedViews::read(launcher.store().home())),
@@ -512,9 +524,10 @@ impl Hub {
             }),
             tools: Mutex::new(Tools::new(launcher)),
             host,
-            inner: Mutex::new(Inner::default()),
+            inner: Mutex::new(Inner { config_stamp, ..Inner::default() }),
             wake: Condvar::new(),
             orchestrator,
+            serving,
             follower: Mutex::new(Follower::default()),
             jobs: Jobs::default(),
             runner,
@@ -538,6 +551,12 @@ impl Hub {
     pub fn open_orchestrating(home: &Home) -> io::Result<Arc<Self>> {
         let (launcher, host) = Self::launcher_at(home)?;
         Ok(Self::orchestrating(launcher, host, Arc::new(CliEngine::new(home))))
+    }
+
+    pub fn open_serving(home: &Home) -> io::Result<Arc<Self>> {
+        let (launcher, host) = Self::launcher_at(home)?;
+        let engine = (!relay::desktop_present(home)).then(|| Arc::new(CliEngine::new(home)) as Arc<dyn Engine>);
+        Ok(Self::serving(launcher, host, engine))
     }
 
     pub fn orchestrator(&self) -> Option<&Arc<Orchestrator>> {
@@ -690,6 +709,22 @@ impl Hub {
             }
         });
         self.nudge();
+    }
+
+    fn refresh_config(&self) {
+        let home = self.store.home();
+        let stamp = config::stamp(home);
+        {
+            let mut inner = self.inner();
+            if inner.config_stamp == stamp {
+                return;
+            }
+            inner.config_stamp = stamp;
+        }
+        let Ok(Some(config)) = fsutil::read_json_opt::<Config>(&home.config_file()) else { return };
+        if config != *self.launcher().config() {
+            let _ = self.reconfigure(config);
+        }
     }
 
     fn run_trash(&self) {
@@ -1057,6 +1092,12 @@ impl Hub {
         }
     }
 
+    fn keep_watching(self: &Arc<Self>) {
+        let mut inner = self.inner();
+        inner.due = true;
+        self.start_watching(&mut inner);
+    }
+
     pub fn drains_queues(&self) -> bool {
         self.orchestrator.is_some() || !relay::desktop_present(self.store.home())
     }
@@ -1288,7 +1329,7 @@ impl Hub {
             let watched = {
                 let mut inner = self.inner();
                 let waiting = inner.agents.values().any(|tracked| !tracked.queue.is_empty() && tracked.drainable());
-                let kept = inner.holding || inner.draining > 0 || (waiting && self.drains_queues());
+                let kept = self.serving || inner.holding || inner.draining > 0 || (waiting && self.drains_queues());
                 if inner.phones.is_empty() && !kept {
                     inner.watching = false;
                     inner.agents.clear();
@@ -1312,6 +1353,7 @@ impl Hub {
             self.continue_exhausted();
             self.run_routines();
             self.run_trash();
+            self.refresh_config();
             self.refresh_scan();
             self.refresh_tokens();
             let inner = self.inner();
@@ -1423,7 +1465,7 @@ impl Hub {
         let sessions = self.store.peek_sessions_with(&records).map(|(sessions, _)| sessions).unwrap_or_default();
         let ui = self.store.load_ui();
         if let Some(orchestrator) = self.orchestrator.as_ref() {
-            orchestrator.set_relaying(ui.pwa);
+            orchestrator.set_relaying(ui.pwa || self.serving);
         }
         let unsettled: Vec<AgentId> = {
             let inner = self.inner();
@@ -2718,6 +2760,10 @@ mod tests {
         }
 
         fn fixture_with(tag: &str, delay: Duration, script: Script) -> Fixture {
+            fixture_built(tag, delay, script, false)
+        }
+
+        fn fixture_built(tag: &str, delay: Duration, script: Script, serving: bool) -> Fixture {
             let dir = std::env::temp_dir().join(format!("orkai-hub-octo-{tag}-{}-{}", std::process::id(), now_ms()));
             let store = Store::open(Home::at(dir.join("home"))).unwrap();
             let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
@@ -2730,9 +2776,15 @@ mod tests {
                 stopped: Mutex::new(Vec::new()),
                 stopped_all: AtomicUsize::new(0),
             });
-            let hub = Hub::orchestrating(launcher, "host".into(), Arc::clone(&engine) as Arc<dyn Engine>);
+            let engine_for_hub = Arc::clone(&engine) as Arc<dyn Engine>;
             let (tx, window) = channel();
-            hub.inner().phones.insert(1, tx);
+            let hub = if serving {
+                Hub::serving(launcher, "host".into(), Some(engine_for_hub))
+            } else {
+                let hub = Hub::orchestrating(launcher, "host".into(), engine_for_hub);
+                hub.inner().phones.insert(1, tx);
+                hub
+            };
             let (reply, replies) = channel();
             Fixture { dir, store, hub, engine, window, reply, replies }
         }
@@ -4401,6 +4453,33 @@ mod tests {
             fx.store.save_ui(&ui).unwrap();
             fx.hub.rescan();
             assert!(!fx.octo().is_relaying() && !fx.octo().is_awake());
+        }
+
+        #[test]
+        fn a_serving_hub_holds_the_orchestrator_role_and_takes_commands_from_the_cli_with_no_phone_bridge() {
+            let fx = fixture_built("serving", Duration::ZERO, Box::new(|_, _| Ok(ESCALATE.to_string())), true);
+            let (home, server) = (fx.store.home().clone(), &fx.hub);
+            assert_eq!(server.phones(), 0);
+            assert!(relay::desktop_present(&home), "the server holds the role a desktop would hold");
+            let launcher =
+                Launcher::new(fx.store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+            let cli = Hub::new(launcher, "host".into());
+            let (reply, replies) = channel();
+            actions::handle(&cli, turn_on(), &reply);
+            assert!(
+                replies.try_iter().all(|event| !matches!(event, Event::Reply(BridgeMsg::Notice { .. }))),
+                "the command is forwarded, not answered with the offline notice"
+            );
+            until("the server turns Octo on", || server.orchestrator().unwrap().is_enabled().then_some(()));
+            until("and writes the view for the CLI", || {
+                let view: Option<OrchestratorView> =
+                    std::fs::read(relay::view_file(&home)).ok().and_then(|data| serde_json::from_slice(&data).ok());
+                view.filter(|view| view.enabled && view.online)
+            });
+            assert!(!relay::has_commands(&home));
+
+            let beside = Hub::open_serving(&home).unwrap();
+            assert!(beside.orchestrator().is_none(), "only one Octo holds the role of a data folder");
         }
     }
 
@@ -6208,5 +6287,59 @@ mod tests {
         assert!(wait_until(20, || !hub.inner().watching), "and the watching stops by itself after the check");
         assert!(hub.inner().routines_at.is_some());
         let _ = (store, std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_serving_hub_runs_its_due_routines_with_no_phone_connected_and_no_desktop() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-serving-{}-{}", std::process::id(), now_ms()));
+        let (store, _record) = record_of(&dir, 1, 1);
+        let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
+        let hub = Hub::serving(launcher, "host".into(), None);
+        lock(&hub.tools).kinds = vec![AgentKind::Claude];
+        assert!(hub.inner().watching, "a serving hub watches from the start");
+        assert_eq!(hub.phones(), 0);
+        hub.save_routine(&nightly(&dir, AgentKind::Claude)).unwrap();
+        let id = hub.routines().routines()[0].id;
+        make_due(store.home(), id);
+        hub.inner().routines_at = None;
+        hub.nudge();
+        assert!(
+            wait_until(30, || hub.routines().find(id).is_some_and(|routine| !routine.history.is_empty())),
+            "the routine was fired by the watch loop"
+        );
+        thread::sleep(WATCH_EVERY * 3);
+        assert!(hub.inner().watching, "and the watching goes on with nobody connected");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_running_hub_picks_up_a_config_written_by_another_process_and_does_not_rebuild_for_its_own_save() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-config-{}-{}", std::process::id(), now_ms()));
+        let (store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let (tx, _window) = std::sync::mpsc::channel();
+        hub.join(tx);
+        assert!(hub.launcher().config().notify_sound);
+        hub.refresh_config();
+        let before = hub.launcher();
+        hub.refresh_config();
+        assert!(Arc::ptr_eq(&before, &hub.launcher()), "with no file there is nothing to reload");
+
+        let changed =
+            Config { notify_sound: false, claude_args: vec!["--model".into(), "opus".into()], ..Config::default() };
+        fsutil::write_json_atomic(&store.home().config_file(), &changed).unwrap();
+        assert!(
+            wait_until(20, || !hub.launcher().config().notify_sound),
+            "the watch loop reloads what the CLI wrote, with no restart"
+        );
+        assert_eq!(hub.launcher().config().claude_args, ["--model", "opus"]);
+
+        let kept = hub.launcher();
+        hub.refresh_config();
+        assert!(Arc::ptr_eq(&kept, &hub.launcher()), "a config the hub already has is not rebuilt");
+
+        std::fs::write(store.home().config_file(), b"{ half").unwrap();
+        hub.refresh_config();
+        assert!(!hub.launcher().config().notify_sound, "a file that cannot be read keeps the config in memory");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,4 +1,5 @@
 use std::io;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -9,6 +10,7 @@ use crate::pwa::bridge;
 use crate::pwa::tunnel::TunnelKind;
 use crate::transcribe;
 
+pub type Stamp = Option<(SystemTime, u64)>;
 pub const FULL_VOLUME: u8 = 100;
 pub const DEFAULT_PLAN_WARN_PERCENT: u8 = 80;
 
@@ -152,6 +154,11 @@ impl Config {
             }
         }
     }
+}
+
+pub fn stamp(home: &Home) -> Stamp {
+    let meta = std::fs::metadata(home.config_file()).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 #[cfg(test)]

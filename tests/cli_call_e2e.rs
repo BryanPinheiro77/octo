@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orkai::client;
 use orkai::fsutil;
 use orkai::model::{AgentKind, ExitInfo, NewAgent};
 use orkai::paths::{HOME_ENV, Home};
 use orkai::protocol::ClientMsg;
+use orkai::pwa::hub::Hub;
 use orkai::routines;
 use orkai::store::Store;
 use orkai::util::now_ms;
@@ -840,4 +841,27 @@ fn a_commit_of_an_agent_lists_its_files_and_a_missing_agent_is_reported() {
     assert!(text(&gone.stderr).contains("agent 999 is gone"), "{}", text(&gone.stderr));
     let invalid = run(&fx, &["commit", &id, "--output=x"]);
     assert!(!invalid.status.success());
+}
+
+#[test]
+fn a_running_hub_sees_a_setting_changed_from_the_cli_without_restarting() {
+    let fx = fixture();
+    let hub = Hub::open(fx.store.home()).unwrap();
+    let (tx, _window) = std::sync::mpsc::channel();
+    hub.join(tx);
+    assert!(hub.launcher().config().notify_sound);
+
+    json_output(&fx, &["settings", "set", "notify_sound", "false"]);
+    let until = Instant::now() + Duration::from_secs(20);
+    while hub.launcher().config().notify_sound && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!hub.launcher().config().notify_sound, "the running hub reloaded config.json");
+
+    json_output(&fx, &["settings", "set", "notify_sound", "true"]);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !hub.launcher().config().notify_sound && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(hub.launcher().config().notify_sound, "and a second change too");
 }
