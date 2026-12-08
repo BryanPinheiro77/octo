@@ -83,11 +83,16 @@ export function dismissSearch() {
 
 const findOpen = () => !$('sessions-find').hidden;
 
+function chooseFound(hit) {
+  closeFind();
+  openHit(hitTarget(hit));
+}
+
 function findRow(hit, selected) {
   const content = hit.source !== TITLE;
   return h(
     'button',
-    { class: 'find-hit', type: 'button', role: 'option', 'aria-selected': String(selected), dataset: { agent: String(hit.agent), source: hit.source }, onclick: () => openHit(hitTarget(hit)) },
+    { class: 'find-hit', type: 'button', role: 'option', 'aria-selected': String(selected), dataset: { agent: String(hit.agent), source: hit.source }, onclick: () => chooseFound(hit) },
     h('span', { class: 'find-hit-head' }, h('span', { class: 'find-hit-agent', style: `color:${kindColor(hit.kind)}` }, content ? hit.agentName : markedParts(hit.agentName, finding)), h('span', { class: 'find-hit-session' }, hit.session)),
     content ? h('span', { class: 'find-hit-text' }, markedParts(hit.snippet, finding)) : null,
   );
@@ -157,7 +162,7 @@ function findKey(event) {
     renderFind();
   } else if (event.key === 'Enter' && shown.length) {
     event.preventDefault();
-    openHit(hitTarget(shown[cursor]));
+    chooseFound(shown[cursor]);
   }
 }
 
@@ -178,6 +183,16 @@ export function initSearchView(open) {
   $('sessions-search').addEventListener('click', toggleFind);
   $('sessions-find-input').addEventListener('input', typeFind);
   $('sessions-find-input').addEventListener('keydown', findKey);
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key === 'Escape' && findOpen() && !event.target.closest('#sessions-find')) {
+        event.stopPropagation();
+        closeFind();
+      }
+    },
+    true,
+  );
   document.addEventListener(
     'pointerdown',
     (event) => {

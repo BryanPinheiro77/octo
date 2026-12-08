@@ -1349,7 +1349,7 @@ test('every text the app shows has a Portuguese version', async () => {
     ...['running', 'passed', 'failed', 'untrusted'],
     ...[...rust('src/tui/render.rs').matchAll(/USAGE_(?:WEEKLY|MONTHLY)_LABEL: &str = "([^"]+)"/g)].map((match) => match[1]),
     ...[...rust('src/usage.rs').matchAll(/Problem::\w+ => "([^"]+)"/g)].map((match) => match[1]),
-    ...[...rust('desktop/src/settings.rs').match(/SHELL_RULE: &str = if cfg!\(windows\) \{ "([^"]+)" \} else \{ "([^"]+)" \}/).slice(1)],
+    ...[...rust('src/settings.rs').match(/SHELL_RULE: &str = if cfg!\(windows\) \{ "([^"]+)" \} else \{ "([^"]+)" \}/).slice(1)],
     rust('desktop/src/updates.rs').match(/TRANSLOCATED: &str =\s*"([^"]+)"/)[1],
   ];
   for (const text of shown) assert.ok(Object.hasOwn(PT, text), `no Portuguese for the backend text: ${text}`);
@@ -2592,7 +2592,7 @@ test('an install terminal is told apart by its name, the same way the core names
   assert.equal(installKind(terminal('install-kilo-x')), null);
   assert.equal(installKind(terminal('term-1')), null);
   assert.equal(installKind(agent({ kind: 'claude', name: 'install-kilo' })), null, 'an AI agent named like that is not an installer');
-  assert.ok(rust('desktop/src/install.rs').includes('const NAME_PREFIX: &str = "install-";'));
+  assert.ok(rust('src/install.rs').includes('const NAME_PREFIX: &str = "install-";'));
 });
 
 test('installing asks first, sends only the kind and is out of reach of the phone', () => {
@@ -2619,7 +2619,7 @@ test('installing asks first, sends only the kind and is out of reach of the phon
   }
   const core = rust('Cargo.toml');
   assert.doesNotMatch(core, /orkai-desktop|path = "desktop"/, 'the core, and with it the phone bridge, cannot call into the desktop crate');
-  assert.match(rust('desktop/src/install.rs'), /pub const fn command\(kind: AgentKind, os: Os\) -> Option<&'static str>/, 'a fixed table');
+  assert.match(rust('src/install.rs'), /pub const fn command\(kind: AgentKind, os: Os\) -> Option<&'static str>/, 'a fixed table');
   const i18n = readFileSync(join(REPO, 'desktop/ui/js/i18n.js'), 'utf8');
   for (const text of ['Installing…', 'Install {name}?', 'This downloads and runs software from the vendor.', '{name} is installed.']) assert.ok(i18n.includes(`'${text}':`), text);
 });
@@ -3793,16 +3793,16 @@ test('the sidebar lists the devices below the sessions, with a way to add one', 
     assert.ok(handlers.includes(`devices::${name}`), `${name} is registered`);
     assert.ok(devices.includes(`invoke('${name}'`), `${name} is used by the window`);
   }
-  const core = rust('desktop/src/devices.rs');
+  const core = rust('src/devices.rs');
   assert.doesNotMatch(core.match(/pub struct DeviceInfo \{[\s\S]*?\n\}/)[0], /key|secret/, 'what the window lists never carries the key of a device');
 });
 
 test('another Octo connected to this one is listed as a computer, not as a phone in a browser', async () => {
   const { describeDevice } = await import('../js/pair.js');
-  const agent = rust('desktop/src/remote.rs').match(/format!\("(Octo\/)\{\} \(\{PLATFORM\}\)"/)[1];
+  const agent = rust('src/remote.rs').match(/format!\("(Octo\/)\{\} \(\{PLATFORM\}\)"/)[1];
   assert.equal(agent, 'Octo/');
   for (const [platform, name] of [['Windows', 'Windows computer'], ['Macintosh', 'macOS computer'], ['Linux', 'Linux computer']]) {
-    assert.ok(rust('desktop/src/remote.rs').includes(`const PLATFORM: &str = "${platform}";`), platform);
+    assert.ok(rust('src/remote.rs').includes(`const PLATFORM: &str = "${platform}";`), platform);
     assert.equal(describeDevice({ agent: `${agent}0.2.45 (${platform})`, model: 'Octo desktop' }).name, name);
   }
   const pair = readFileSync(join(REPO, 'desktop/ui/js/pair.js'), 'utf8');
@@ -3824,13 +3824,13 @@ test('a device says how it is doing in a few words', async () => {
   assert.equal(linkProblem('offline').action, 'link', 'a quick tunnel that restarted has a new address');
   assert.equal(linkProblem('outdated').action, 'retry');
   assert.equal(linkProblem('connecting').action, null);
-  const phases = rust('desktop/src/remote.rs').match(/pub enum Phase \{([\s\S]*?)\}/)[1].match(/[A-Z]\w+/g).map((name) => name.toLowerCase());
+  const phases = rust('src/remote.rs').match(/pub enum Phase \{([\s\S]*?)\}/)[1].match(/[A-Z]\w+/g).map((name) => name.toLowerCase());
   assert.deepEqual(phases, ['connecting', 'live', 'offline', 'unpaired', 'outdated', 'replaced', 'installing', 'password', 'unsupported', 'changed']);
   for (const phase of phases) assert.ok(deviceNote({ phase, agents: 0, waiting: 0 }) && linkProblem(phase).title, phase);
   assert.match(deviceError('that is not a pairing link of Octo; copy it'), /not an Octo pairing link/);
   assert.match(deviceError('Octo keeps up to 16 devices; forget one first'), /full/);
   assert.equal(deviceError('boom'), 'boom');
-  const core = rust('desktop/src/devices.rs');
+  const core = rust('src/devices.rs');
   assert.ok(core.includes('that is not a pairing link of Octo'), 'the text the window looks for is the one the core says');
   assert.ok(core.includes('forget one first'));
 });
@@ -3856,7 +3856,7 @@ test('a server is added by ssh with its host, port and user, and the password is
   assert.match(linkProblem('installing', 'ssh').text, /~\/\.octo\/bin.*SHA-256/);
   assert.match(deviceError('that is not a host name or an address'), /host name/);
   assert.match(deviceError('that is not a user name'), /user name/);
-  const stopped = rust('desktop/src/remote.rs').match(/pub fn stopped\(self\) -> bool \{[\s\S]*?\n    \}/)[0].match(/Phase::(\w+)/g).map((name) => name.slice(7).toLowerCase());
+  const stopped = rust('src/remote.rs').match(/pub fn stopped\(self\) -> bool \{[\s\S]*?\n    \}/)[0].match(/Phase::(\w+)/g).map((name) => name.slice(7).toLowerCase());
   for (const phase of stopped) assert.ok(linkStopped(phase), `${phase} stops in the core and in the window`);
   const devices = readFileSync(join(REPO, 'desktop/ui/js/devices.js'), 'utf8');
   assert.match(devices, /const secret = password\.value;\n\s*password\.value = '';\n\s*return invoke\('add_server', \{ \.\.\.server, password: secret \|\| null \}\);/, 'the field is emptied as soon as the password is handed over');
@@ -3864,12 +3864,12 @@ test('a server is added by ssh with its host, port and user, and the password is
   assert.match(devices, /type: 'password', autocomplete: 'off'/);
   assert.doesNotMatch(devices, /storage\.set\([^)]*password/i, 'no password in the storage of the window');
   assert.match(devices, /into ~\/\.octo\/bin on that machine, checks its SHA-256 and runs it as your user\. No sudo, nothing outside your home folder\./, 'the dialog says what is installed and where');
-  const core = rust('desktop/src/ssh.rs');
+  const core = rust('src/ssh.rs');
   assert.match(core, /pub const INSTALL_DIR: &str = "\.octo\/bin";/, 'and that is where the core installs it');
   assert.ok(core.includes('that is not a host name or an address') && core.includes('that is not a user name') && core.includes('that is not a port'));
-  const saved = rust('desktop/src/devices.rs').match(/struct Saved \{[\s\S]*?\n\}/)[0];
+  const saved = rust('src/devices.rs').match(/struct Saved \{[\s\S]*?\n\}/)[0];
   assert.doesNotMatch(saved, /password/, 'what is written to disk has no password');
-  assert.doesNotMatch(rust('desktop/src/ssh.rs').match(/pub struct Server \{[\s\S]*?\n\}/)[0], /password/);
+  assert.doesNotMatch(rust('src/ssh.rs').match(/pub struct Server \{[\s\S]*?\n\}/)[0], /password/);
   const workflow = readFileSync(join(REPO, '.github/workflows/ci.yml'), 'utf8');
   for (const [key, name] of [...core.matchAll(/pub const ASSET_\w+: &str = "([^"]+)";/g)].map((match) => [match[1], match[1].includes('aarch64') ? 'octo-server-linux-aarch64' : 'octo-server-linux-x86_64'])) {
     assert.ok(workflow.includes(`"${key}": "${name}"`), `the release publishes ${key}`);
@@ -5282,8 +5282,12 @@ test('the sidebar search matches titles at once and conversations of every sessi
   assert.match(view, /findResults\(agents\(\), finding, entry\)/, 'every session, not only the open one');
   assert.match(view, /event\.key === 'Escape'[\s\S]*event\.stopPropagation\(\);\n\s*closeFind\(\);/);
   assert.match(view, /event\.key === 'ArrowDown' \|\| event\.key === 'ArrowUp'/);
-  assert.match(view, /event\.key === 'Enter' && shown\.length[\s\S]*openHit\(hitTarget\(shown\[cursor\]\)\);/, 'enter opens the highlighted hit, the first by default');
-  assert.match(view, /onclick: \(\) => openHit\(hitTarget\(hit\)\)/);
+  assert.match(view, /event\.key === 'Enter' && shown\.length[\s\S]*chooseFound\(shown\[cursor\]\);/, 'enter opens the highlighted hit, the first by default');
+  assert.match(view, /onclick: \(\) => chooseFound\(hit\)/);
+  assert.match(view, /function chooseFound\(hit\) \{\n\s*closeFind\(\);\n\s*openHit\(hitTarget\(hit\)\);\n\}/, 'choosing a result closes the panel before focus moves to the terminal');
+  assert.match(view, /'keydown',\n\s*\(event\) => \{\n\s*if \(event\.key === 'Escape' && findOpen\(\) && !event\.target\.closest\('#sessions-find'\)\) \{\n\s*event\.stopPropagation\(\);\n\s*closeFind\(\);[\s\S]*?true,/, 'escape closes an open panel wherever focus is, and is left to the terminal when it is closed');
+  assert.match(rust('desktop/src/settings.rs'), /island::apply\(&app, current\.island\);\n\s*transcribe::apply\(&app\);\n\s*let _ = app\.emit\(CHANGED_EVENT, \(\)\);/, 'a setting changed outside the window is applied like a saved one');
+  assert.match(readFileSync(join(REPO, 'desktop/ui/js/settings.js'), 'utf8'), /listen\('settings-changed', \(\) => \{\n\s*if \(dragging\) return;\n\s*load\(\)\.then\(render\)/, 'the open Settings screen reads the new values');
   assert.match(view, /if \(entry\.want === HITS\) \{\n\s*renderSearchHits\(\);\n\s*renderFind\(\);/);
   assert.doesNotMatch(view, /innerHTML|html:/);
   const sidebar = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');

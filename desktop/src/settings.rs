@@ -1,3 +1,6 @@
+use std::thread;
+use std::time::Duration;
+
 use orkai::config::{Config, FULL_VOLUME};
 use orkai::hooks::parse_version;
 use orkai::install;
@@ -7,10 +10,13 @@ use orkai::settings::{self as core, AgentStatus};
 use orkai::sound::{Chime, Player};
 use orkai::update::{self, Source};
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::link::Link;
 use crate::{island, transcribe, updates};
+
+pub const CHANGED_EVENT: &str = "settings-changed";
+const CHECK_EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -67,6 +73,30 @@ pub fn check(source: &Source) -> Result<UpdateCheck, String> {
         .zip(parse_version(&update::VERSION))
         .is_some_and(|(latest, running)| latest > running);
     Ok(UpdateCheck { latest: manifest.version, newer, ready: false })
+}
+
+fn changed(applied: &mut Config, current: &Config) -> bool {
+    if applied == current {
+        return false;
+    }
+    *applied = current.clone();
+    true
+}
+
+pub fn on_launch(app: &AppHandle) {
+    let app = app.clone();
+    let _ = thread::Builder::new().name("orkai-desktop-settings-watch".into()).spawn(move || {
+        let mut applied = app.state::<Link>().hub().launcher().config().clone();
+        loop {
+            thread::sleep(CHECK_EVERY);
+            let current = app.state::<Link>().hub().launcher().config().clone();
+            if changed(&mut applied, &current) {
+                island::apply(&app, current.island);
+                transcribe::apply(&app);
+                let _ = app.emit(CHANGED_EVENT, ());
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -193,6 +223,16 @@ mod tests {
             ),
             "the command takes a kind and a session, and no text that could run"
         );
+    }
+
+    #[test]
+    fn a_setting_changed_outside_the_window_is_applied_once() {
+        let mut applied = Config::default();
+        assert!(!changed(&mut applied, &Config::default()), "nothing to apply while the settings are the same");
+        let outside = Config { island: true, transcribe_enabled: true, ..Config::default() };
+        assert!(changed(&mut applied, &outside), "the CLI turned the island on");
+        assert_eq!(applied, outside);
+        assert!(!changed(&mut applied, &outside), "the same change is not applied twice");
     }
 
     #[test]

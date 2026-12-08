@@ -211,6 +211,7 @@ pub fn run() -> io::Result<()> {
             island::on_launch(app.handle());
             transcribe::on_launch(app.handle());
             system_usage::on_launch(app.handle());
+            settings::on_launch(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

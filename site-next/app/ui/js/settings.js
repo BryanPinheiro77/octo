@@ -1056,6 +1056,10 @@ export function initSound() {
   window.__TAURI__?.event?.listen('transcribe', (event) => {
     if (shownSection === 'Transcription' && (event.payload || {}).text !== undefined) loadTranscribe();
   });
+  window.__TAURI__?.event?.listen('settings-changed', () => {
+    if (dragging) return;
+    load().then(render).catch((err) => toast(t('Could not read the settings: {error}', { error: err }), 'error'));
+  });
   window.__TAURI__?.event?.listen('transcribe-meter', (event) => {
     const level = (event.payload || {}).level;
     if (!meterTimer || typeof level !== 'number') return;

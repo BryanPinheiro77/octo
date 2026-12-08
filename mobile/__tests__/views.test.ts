@@ -1,4 +1,4 @@
-import { idleRunning, idleStopped, removeAllAsk, removeAsk, still, stopAllAsk, stopAsk } from '../src/core/agents';
+import { idleRunning, idleStopped, label, title, removeAllAsk, removeAsk, still, stopAllAsk, stopAsk } from '../src/core/agents';
 import type { LinkState } from '../src/core/link';
 import model from '../src/core/model';
 import type { AgentView, Run, UsageEntry } from '../src/core/protocol';
@@ -9,7 +9,9 @@ import { scanWindow } from '../src/screens/Scan';
 import { budgeted } from '../src/sheets/Diff';
 import { pathAt } from '../src/sheets/Where';
 import { usageLine } from '../src/sheets/Who';
+import { THEMES } from '../src/theme/tokens';
 import { ANDROID_STAND_INS, termText } from '../src/theme/type';
+import { kindColor } from '../src/ui/atoms';
 import { covered } from '../src/ui/keyboard';
 import { providerXml } from '../src/ui/ProviderMark';
 
@@ -204,5 +206,16 @@ describe('the camera window', () => {
   it('stays square, centered and above the words at the bottom', () => {
     expect(scanWindow(390, 844)).toEqual({ left: 45, top: (844 - 300) * 0.4, side: 300 });
     expect(scanWindow(320, 400)).toEqual({ left: 60, top: 80, side: 200 });
+  });
+});
+
+describe('an agent kind this build does not know', () => {
+  it('is shown with its own name, the generic color and the first letter as mark', () => {
+    const unknown = 'newcli' as AgentView['kind'];
+    expect(label(unknown)).toBe('newcli');
+    expect(title(unknown)).toBe('newcli');
+    expect(kindColor(THEMES.octo, unknown)).toBe(THEMES.octo.kind.other);
+    expect(providerXml(unknown)).toBeNull();
+    expect(model.kindMark(unknown)).toBe('N');
   });
 });
