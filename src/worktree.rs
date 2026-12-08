@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::fsutil;
 use crate::launch;
@@ -183,12 +184,21 @@ pub fn toplevel(dir: &Path) -> io::Result<PathBuf> {
         .map_err(|_| invalid(format!("{} is not inside a git repository", dir.display())))
 }
 
+static WORKTREES: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+
+fn repo_lock(repo: &Path) -> Arc<Mutex<()>> {
+    let mut locks = WORKTREES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(locks.entry(normalize_for_compare(repo)).or_default())
+}
+
 pub fn create(home: &Home, id: AgentId, name: &str, source: &Path) -> io::Result<(Worktree, PathBuf)> {
     let repo = toplevel(source)?;
     let prefix = run(source, &["rev-parse", "--show-prefix"])?;
     let base = run(&repo, &["rev-parse", "--verify", "HEAD^{commit}"])
         .map_err(|_| invalid("the repository has no commits yet; commit once before starting agents in worktrees"))?;
     let base_branch = current_branch(&repo).ok();
+    let lock = repo_lock(&repo);
+    let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let branch = free_branch(&repo, name)?;
     create_private_dir(&home.worktrees_dir())?;
     let path = home.worktree_dir(id);
@@ -196,6 +206,7 @@ pub fn create(home: &Home, id: AgentId, name: &str, source: &Path) -> io::Result
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} already exists", path.display())));
     }
     run(&repo, &["worktree", "add", "-b", &branch, &path.to_string_lossy(), &base])?;
+    drop(guard);
     if let Ok(Some(loaded)) = project::load(&repo) {
         project::copy_files(&ignored(&repo, &loaded.config.copy), &repo, &path);
     }
@@ -553,12 +564,15 @@ pub fn discard(home: &Home, worktree: &Worktree) -> io::Result<()> {
     if !owned_by_orkai(home, worktree) {
         return Err(invalid(format!("{} was not created by Octo", worktree.path.display())));
     }
+    let lock = repo_lock(&worktree.repo);
+    let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let removed = run(&worktree.repo, &["worktree", "remove", "--force", &worktree.path.to_string_lossy()]);
     if removed.is_err() && worktree.path.exists() {
         fsutil::remove_dir_all_retry(&worktree.path)?;
     }
     let _ = run(&worktree.repo, &["worktree", "prune"]);
     let _ = run(&worktree.repo, &["branch", "-D", &worktree.branch]);
+    drop(guard);
     Ok(())
 }
 
@@ -701,6 +715,23 @@ mod tests {
         let json = serde_json::to_value(&info).unwrap();
         assert_eq!(json["files"][0]["status"], "A", "the window reads camelCase fields");
         assert!(describe_commit(&record, "--output=/tmp/x").unwrap_err().contains("not a commit hash"));
+    }
+
+    #[test]
+    fn agents_racing_in_one_repository_each_get_a_worktree_while_another_is_discarded() {
+        let r = repo();
+        let (gone, _) = create(&r.home, 1, "Gone", &r.repo).unwrap();
+        let (home, repo, gone) = (&r.home, &r.repo, &gone);
+        let made: Vec<io::Result<(Worktree, PathBuf)>> = std::thread::scope(|scope| {
+            let removing = scope.spawn(move || discard(home, gone));
+            let racing: Vec<_> = (2..6).map(|id| scope.spawn(move || create(home, id, "Race", repo))).collect();
+            removing.join().unwrap().unwrap();
+            racing.into_iter().map(|racer| racer.join().unwrap()).collect()
+        });
+        let branches: BTreeSet<String> =
+            made.into_iter().map(|result| result.unwrap_or_else(|err| panic!("{err}")).0.branch).collect();
+        assert_eq!(branches.len(), 4, "{branches:?}");
+        assert!(!git_in(&r.repo, &["worktree", "list"]).contains("Gone"));
     }
 
     #[test]
