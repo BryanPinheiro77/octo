@@ -38,9 +38,10 @@ use crate::pwa::push;
 use crate::queue::{self, Queue};
 use crate::routines::{self, Draft, Routine, Routines, RunResult};
 use crate::search::Want;
+use crate::spend;
 use crate::store::Store;
 use crate::subagents::{self, Subagent, SubagentWatcher};
-use crate::tokens::{self, Breakdown, Source, TokenView, Tokens};
+use crate::tokens::{self, Breakdown, Source, Spent, TokenView, Tokens};
 use crate::trash::{self, Trash};
 use crate::tui::format::{display_path, project_label};
 use crate::tui::render::{USAGE_MONTHLY_LABEL, USAGE_SESSION_LABEL, USAGE_WEEKLY_LABEL};
@@ -1887,14 +1888,38 @@ impl Hub {
         tokens::breakdown(&sources, now, local_offset_ms(now))
     }
 
+    fn spend_who(&self, record: &AgentRecord) -> spend::Who {
+        spend::Who {
+            agent: record.id,
+            name: record.name.clone(),
+            kind: record.kind,
+            routine: None,
+            project: project_label(record.project_dir()),
+            device: self.host.clone(),
+        }
+    }
+
     fn refresh_tokens(self: &Arc<Self>) {
         let now = now_ms();
-        let targets: Vec<(AgentId, AgentRecord)> = {
+        let (targets, legacy): (Vec<(AgentId, AgentRecord)>, Option<spend::Legacy>) = {
             let mut inner = self.inner();
             if inner.tokens_busy || inner.tokens_at.is_some_and(|at| at.elapsed() < TOKENS_EVERY) {
                 return;
             }
             inner.tokens_at = Some(Instant::now());
+            let legacy = (!spend::backfilled(self.store.home())).then(|| {
+                inner
+                    .agents
+                    .values()
+                    .map(|tracked| {
+                        (
+                            self.spend_who(&tracked.record),
+                            spend::legacy_usages(&tracked.record.tokens, tracked.record.created_at_ms),
+                        )
+                    })
+                    .filter(|(_, usages)| !usages.is_empty())
+                    .collect()
+            });
             let mut live: Vec<&Tracked> = inner
                 .agents
                 .values()
@@ -1909,18 +1934,21 @@ impl Hub {
             let targets: Vec<(AgentId, AgentRecord)> =
                 live.into_iter().map(|tracked| (tracked.record.id, tracked.record.clone())).collect();
             if targets.is_empty() {
+                drop(inner);
+                self.backfill_spend(legacy);
                 return;
             }
             inner.tokens_busy = true;
-            targets
+            (targets, legacy)
         };
+        self.backfill_spend(legacy);
         let hub = Arc::clone(self);
         let spawned = thread::Builder::new().name("orkai-pwa-tokens".into()).spawn(move || {
             let (claude, codex) = {
                 let scanners = lock(&hub.scanners);
                 (scanners.claude_home.clone(), scanners.codex_home.clone())
             };
-            let mut read: Vec<(AgentId, Tokens, bool)> = Vec::new();
+            let mut read: Vec<(AgentId, Tokens, bool, Vec<Spent>, spend::Who)> = Vec::new();
             for (id, record) in targets {
                 let Some(session) = record.conversation_id.as_deref() else { continue };
                 let known = tokens::known_file(&record.tokens, session);
@@ -1943,13 +1971,25 @@ impl Hub {
                     next.restore(state);
                 }
                 let before = next.state();
-                if next.advance(record.kind, &path, now_ms()) {
+                let mut usages = Vec::new();
+                if next.advance_recording(record.kind, &path, now_ms(), &mut usages) {
                     let changed = next.state() != before || !hub.store.has_token_state(id);
-                    read.push((id, next, changed));
+                    read.push((id, next, changed, usages, hub.spend_who(&record)));
                 }
             }
+            let links = if read.iter().any(|(_, _, _, usages, _)| !usages.is_empty()) {
+                let mut remembered = lock(&hub.routines);
+                remembered.refresh(hub.store.home());
+                remembered.routines.links()
+            } else {
+                HashMap::new()
+            };
             let mut saved: Vec<(AgentId, Tokens)> = Vec::new();
-            for (id, next, state_changed) in read {
+            for (id, next, state_changed, usages, mut who) in read {
+                who.routine = links.get(&id).map(|(routine, _)| *routine);
+                if spend::record(hub.store.home(), &who, &usages).is_err() {
+                    continue;
+                }
                 let state_stored = if state_changed { hub.store.write_token_state(id, &next.state()) } else { Ok(()) };
                 let stored = state_stored.and_then(|()| {
                     hub.store.load_agent(id).and_then(|mut record| {
@@ -1975,6 +2015,12 @@ impl Hub {
         });
         if spawned.is_err() {
             self.inner().tokens_busy = false;
+        }
+    }
+
+    fn backfill_spend(&self, legacy: Option<spend::Legacy>) {
+        if let Some(agents) = legacy {
+            let _ = spend::backfill(self.store.home(), &agents);
         }
     }
 
@@ -5216,6 +5262,47 @@ mod tests {
             .unwrap();
         tokens_read(&hub);
         assert_eq!(hub.agent_views()[0].tokens.as_ref().unwrap().total.input, 11, "only the new lines were added");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_tokens_read_from_a_log_are_also_written_to_the_ledger_once() {
+        let (hub, dir, log) = hub_reading_tokens("tokens-ledger", true);
+        let iso = "2025-10-09T08:53:20Z";
+        std::fs::write(
+            &log,
+            format!(
+                "{}
+",
+                assistant_line("m1", iso, 10, 5)
+            ),
+        )
+        .unwrap();
+        tokens_read(&hub);
+        let spent = |hub: &Arc<Hub>| spend::totals(hub.store().home(), "2025-10-08", "2025-10-10").unwrap();
+        assert!(spend::backfilled(hub.store().home()));
+        assert_eq!((spent(&hub).lines, spent(&hub).counts.input, spent(&hub).counts.cache_read), (1, 10, 50));
+        let id = hub.agent_views()[0].id;
+        let mut again = hub.store().load_agent(id).unwrap();
+        again.tokens = Tokens::default();
+        hub.store().save_agent(&again).unwrap();
+        std::fs::remove_file(hub.store().home().token_state_file(id)).unwrap();
+        hub.rescan();
+        tokens_read(&hub);
+        assert_eq!(spent(&hub).lines, 1, "reading the whole log again adds no line");
+        let mut grown = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        std::io::Write::write_all(
+            &mut grown,
+            format!(
+                "{}
+",
+                assistant_line("m2", iso, 1, 1)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        tokens_read(&hub);
+        assert_eq!((spent(&hub).lines, spent(&hub).counts.input), (2, 11));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

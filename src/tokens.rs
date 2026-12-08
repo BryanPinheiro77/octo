@@ -41,7 +41,7 @@ impl Counts {
         self.input.saturating_add(self.output).saturating_add(self.cache_write)
     }
 
-    fn add(&mut self, other: &Counts) {
+    pub fn add(&mut self, other: &Counts) {
         self.input = self.input.saturating_add(other.input);
         self.output = self.output.saturating_add(other.output);
         self.cache_read = self.cache_read.saturating_add(other.cache_read);
@@ -67,6 +67,18 @@ impl Counts {
     fn is_zero(&self) -> bool {
         *self == Counts::default()
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spent {
+    pub at: u64,
+    pub model: String,
+    pub counts: Counts,
+    pub key: String,
+}
+
+fn counts_key(counts: &Counts) -> String {
+    format!("{}.{}.{}.{}", counts.input, counts.output, counts.cache_read, counts.cache_write)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -221,6 +233,10 @@ impl Tokens {
     }
 
     pub fn advance(&mut self, kind: AgentKind, path: &Path, now: u64) -> bool {
+        self.advance_recording(kind, path, now, &mut Vec::new())
+    }
+
+    pub fn advance_recording(&mut self, kind: AgentKind, path: &Path, now: u64, out: &mut Vec<Spent>) -> bool {
         let before = (self.offset, self.file.clone());
         let name = path.to_string_lossy().into_owned();
         if self.file.as_deref() != Some(name.as_str()) {
@@ -261,8 +277,8 @@ impl Tokens {
             for line in bytes[..end].split(|byte| *byte == b'\n') {
                 let text = String::from_utf8_lossy(line);
                 match kind {
-                    AgentKind::Claude => self.claude_line(&text, now),
-                    AgentKind::Codex => self.codex_line(&text, now),
+                    AgentKind::Claude => self.claude_line(&text, now, out),
+                    AgentKind::Codex => self.codex_line(&text, now, out),
                     _ => {}
                 }
             }
@@ -273,7 +289,7 @@ impl Tokens {
         before != (self.offset, self.file.clone())
     }
 
-    fn claude_line(&mut self, line: &str, now: u64) {
+    fn claude_line(&mut self, line: &str, now: u64, out: &mut Vec<Spent>) {
         if !line.contains(CLAUDE_USAGE_KEY) {
             return;
         }
@@ -311,10 +327,13 @@ impl Tokens {
                 seen
             }
         };
-        self.record(model, &delta, stamp(&entry, now));
+        let at = stamp(&entry, now);
+        let source = if id.is_empty() { at.to_string() } else { id.to_string() };
+        let key = format!("{source}:{}", counts_key(&seen));
+        self.record(model, &delta, at, key, out);
     }
 
-    fn codex_line(&mut self, line: &str, now: u64) {
+    fn codex_line(&mut self, line: &str, now: u64, out: &mut Vec<Spent>) {
         let context = line.contains(CODEX_TURN_CONTEXT);
         if !context && !line.contains(CODEX_TOKEN_EVENT) {
             return;
@@ -342,13 +361,16 @@ impl Tokens {
         let delta = if seen.reaches(&self.carry.seen) { seen.since(&self.carry.seen) } else { seen };
         self.carry.seen = seen;
         let model = self.carry.model.clone();
-        self.record(&model, &delta, stamp(&entry, now));
+        let file = self.file.as_deref().and_then(|name| Path::new(name).file_name()).unwrap_or_default();
+        let key = format!("{}:{}", file.to_string_lossy(), counts_key(&seen));
+        self.record(&model, &delta, stamp(&entry, now), key, out);
     }
 
-    fn record(&mut self, model: &str, delta: &Counts, at: u64) {
+    fn record(&mut self, model: &str, delta: &Counts, at: u64, key: String, out: &mut Vec<Spent>) {
         if delta.is_zero() {
             return;
         }
+        out.push(Spent { at, model: model.to_string(), counts: *delta, key });
         self.total.add(delta);
         if !model.is_empty() && (self.models.contains_key(model) || self.models.len() < MAX_MODELS) {
             self.models.entry(model.to_string()).or_default().add(delta);

@@ -70,6 +70,10 @@ impl Home {
         self.agents_dir().join(id.to_string())
     }
 
+    pub fn spend_dir(&self) -> PathBuf {
+        self.root.join("spend")
+    }
+
     pub fn trash_dir(&self) -> PathBuf {
         self.root.join("trash")
     }
