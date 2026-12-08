@@ -5357,8 +5357,9 @@ test('the transcription choices match the Rust library and carry Portuguese', as
   assert.ok(LANGS.length >= 2 && LANGS.every((entry) => /^[a-z]{2}$/.test(entry[0])), 'the languages are two-letter codes');
   assert.equal(shortcutLabel('<ctrl>+<shift>+<space>'), 'Ctrl + Shift + Space');
   assert.equal(shortcutLabel('<ctrl>+<shift>+space'), 'Ctrl + Shift + Space', 'an old saved shortcut still reads well');
-  assert.equal(shortcutLabel('<ctrl>+<alt>+d'), 'Ctrl + Alt + D');
-  assert.deepEqual(keycaps('<ctrl>+<cmd>'), ['Ctrl', 'Win'], 'each key of the chord gets its own keycap');
+  const mac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || '');
+  assert.equal(shortcutLabel('<ctrl>+<alt>+d'), mac ? 'Ctrl + Option + D' : 'Ctrl + Alt + D', 'Alt reads as Option on a Mac');
+  assert.deepEqual(keycaps('<ctrl>+<cmd>'), ['Ctrl', mac ? 'Cmd' : 'Win'], 'each key of the chord gets its own keycap, named as on that keyboard');
   assert.deepEqual(keycaps(''), []);
   assert.equal(tokenOf({ key: 'Control', code: 'ControlLeft' }), '<ctrl>');
   assert.equal(tokenOf({ key: 'Meta', code: 'MetaLeft' }), '<cmd>');
