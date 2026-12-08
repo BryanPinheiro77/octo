@@ -11,6 +11,12 @@ use crate::pwa::hub::Hub;
 use crate::pwa::protocol::{BridgeMsg, Overview, PhoneMsg, StartRequest};
 use crate::search::Want;
 
+mod manage;
+mod orchestrate;
+
+use manage::{FocusCommand, Listing, MuteCommand, Patch, ProfileCommand, RoutineCommand, ViewCommand};
+use orchestrate::OrchestratorCommand;
+
 const DEFAULT_PEEK_ROWS: u16 = 8;
 const NO_REPLY_ID: u64 = 0;
 const NO_SEQUENCE: u64 = 0;
@@ -31,6 +37,11 @@ fn absolute(path: &Path) -> io::Result<String> {
     let expanded = expand_tilde(&path.to_string_lossy());
     let full = if expanded.is_absolute() { expanded } else { std::env::current_dir()?.join(expanded) };
     Ok(full.components().collect::<PathBuf>().to_string_lossy().into_owned())
+}
+
+fn text_file(path: &Path) -> io::Result<String> {
+    let full = absolute(path)?;
+    std::fs::read_to_string(&full).map_err(|err| io::Error::new(err.kind(), format!("cannot read {full}: {err}")))
 }
 
 fn folder(path: &Option<PathBuf>) -> io::Result<String> {
@@ -409,6 +420,36 @@ pub enum Remote {
         #[command(subcommand)]
         command: ProjectCommand,
     },
+    #[command(about = "Manage scheduled routines")]
+    Routine {
+        #[command(subcommand)]
+        command: RoutineCommand,
+    },
+    #[command(about = "Manage agent profiles")]
+    Profile {
+        #[command(subcommand)]
+        command: ProfileCommand,
+    },
+    #[command(about = "Manage saved views of the agent list")]
+    View {
+        #[command(subcommand)]
+        command: ViewCommand,
+    },
+    #[command(about = "Silence alerts from agents, projects or channels")]
+    Mute {
+        #[command(subcommand)]
+        command: MuteCommand,
+    },
+    #[command(about = "Alert only for what a filter or a view matches")]
+    Focus {
+        #[command(subcommand)]
+        command: FocusCommand,
+    },
+    #[command(about = "Work with Octo, the orchestrator (needs Octo open on the computer)")]
+    Orchestrator {
+        #[command(subcommand)]
+        command: OrchestratorCommand,
+    },
     #[command(about = "Show token consumption per agent, project and kind")]
     Consumption,
     #[command(about = "Show the plan usage of each signed-in provider")]
@@ -420,6 +461,8 @@ pub enum Request {
     Message(PhoneMsg),
     State,
     Usage,
+    List(Listing),
+    Patch(Patch),
 }
 
 impl Remote {
@@ -467,6 +510,12 @@ impl Remote {
             Remote::Project { command: ProjectCommand::Trust { cwd, command } } => {
                 PhoneMsg::Trust { cwd: folder(&cwd)?, command }
             }
+            Remote::Routine { command } => return command.request(),
+            Remote::Profile { command } => return command.request(),
+            Remote::View { command } => return Ok(command.request()),
+            Remote::Mute { command } => return Ok(command.request()),
+            Remote::Focus { command } => return Ok(command.request()),
+            Remote::Orchestrator { command } => return command.request(),
             Remote::Consumption => PhoneMsg::Consumption,
         };
         Ok(Request::Message(message))
@@ -482,6 +531,8 @@ impl Remote {
                 Ok(())
             }
             Request::Usage => call::report(&[BridgeMsg::Usage { entries: hub.fetch_usage() }], json),
+            Request::List(listing) => listing.show(&hub.snapshot(), json),
+            Request::Patch(patch) => call::report(&call::call(&hub, patch.resolve(&hub), CALL_TIMEOUT)?, json),
             Request::Message(message) => call::report(&call::call(&hub, message, CALL_TIMEOUT)?, json),
         }
     }
@@ -517,6 +568,11 @@ fn print_overview(overview: &Overview) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mute::{Channel, FocusOn, Target};
+    use crate::orchestrator::settings::{ProjectChange, SettingsChange};
+    use crate::orchestrator::{How, Mode, UserAnswer};
+    use crate::routines::{Missed, Routine, Schedule};
+    use crate::util::now_ms;
     use clap::Parser;
 
     #[derive(Parser)]
@@ -669,6 +725,262 @@ mod tests {
     fn state_and_usage_are_not_messages() {
         assert_eq!(parsed(&["state"]).unwrap(), Request::State);
         assert_eq!(parsed(&["usage"]).unwrap(), Request::Usage);
+    }
+
+    #[test]
+    fn routine_flags_read_naturally_and_build_the_draft_of_the_app() {
+        let PhoneMsg::SaveRoutine { routine } = message(&[
+            "routine",
+            "add",
+            "nightly",
+            "-C",
+            "/work",
+            "--weekdays",
+            "mon,Friday",
+            "--at",
+            "09:30",
+            "--missed",
+            "run",
+            "-i",
+            "update deps",
+        ]) else {
+            panic!("not a save")
+        };
+        assert_eq!(routine.name, "nightly");
+        assert_eq!(routine.agent, AgentKind::Claude);
+        assert_eq!(routine.instruction, "update deps");
+        assert_eq!(routine.schedule, Schedule::Weekdays { days: vec![1, 5], at: 570 });
+        assert_eq!(routine.missed, Missed::RunOnOpen);
+        assert!(Path::new(&routine.folder).is_absolute());
+        let PhoneMsg::SaveRoutine { routine } = message(&["routine", "add", "a", "--daily", "00:05"]) else {
+            panic!("not a save")
+        };
+        assert_eq!(routine.schedule, Schedule::Daily { at: 5 });
+        assert_eq!(routine.missed, Missed::Skip);
+        let PhoneMsg::SaveRoutine { routine } = message(&["routine", "add", "a", "--every", "6"]) else {
+            panic!("not a save")
+        };
+        assert_eq!(routine.schedule, Schedule::Every { hours: 6 });
+    }
+
+    #[test]
+    fn routine_commands_map_to_their_requests() {
+        assert_eq!(message(&["routine", "show", "2"]), PhoneMsg::Routine { id: 2 });
+        assert_eq!(message(&["routine", "rm", "2"]), PhoneMsg::DeleteRoutine { id: 2 });
+        assert_eq!(message(&["routine", "enable", "2"]), PhoneMsg::ToggleRoutine { id: 2, enabled: true });
+        assert_eq!(message(&["routine", "disable", "2"]), PhoneMsg::ToggleRoutine { id: 2, enabled: false });
+        assert_eq!(message(&["routine", "run", "2"]), PhoneMsg::RunRoutine { id: 2 });
+        assert_eq!(parsed(&["routine", "list"]).unwrap(), Request::List(Listing::Routines));
+    }
+
+    #[test]
+    fn a_routine_without_a_schedule_or_with_a_malformed_one_is_refused_before_anything_runs() {
+        let missing = Probe::try_parse_from(["octo", "routine", "add", "a"]).unwrap().remote.request().unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::InvalidInput);
+        for args in [
+            &["routine", "add", "a", "--daily", "25:00"][..],
+            &["routine", "add", "a", "--daily", "09:75"],
+            &["routine", "add", "a", "--daily", "nine"],
+            &["routine", "add", "a", "--weekdays", "mon"],
+            &["routine", "add", "a", "--weekdays", "funday", "--at", "09:00"],
+            &["routine", "add", "a", "--at", "09:00"],
+            &["routine", "add", "a", "--daily", "09:00", "--every", "2"],
+            &["routine", "add", "a", "--every", "2", "--missed", "later"],
+        ] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn editing_a_routine_changes_only_what_is_given() {
+        let Request::Patch(Patch::Routine { id, change }) =
+            parsed(&["routine", "edit", "4", "--every", "3", "--name", "tidy"]).unwrap()
+        else {
+            panic!("not a routine patch")
+        };
+        assert_eq!(id, 4);
+        let current = Routine {
+            id: 4,
+            name: "old".into(),
+            folder: "/work".into(),
+            agent: AgentKind::Codex,
+            instruction: "keep".into(),
+            schedule: Schedule::Daily { at: 60 },
+            enabled: true,
+            missed: Missed::RunOnOpen,
+            next_due: None,
+            last_run: None,
+            seen_due: None,
+            history: Vec::new(),
+        };
+        let draft = change.apply(current);
+        assert_eq!(draft.name, "tidy");
+        assert_eq!(draft.schedule, Schedule::Every { hours: 3 });
+        assert_eq!(
+            (draft.folder.as_str(), draft.agent, draft.instruction.as_str()),
+            ("/work", AgentKind::Codex, "keep")
+        );
+        assert_eq!(draft.missed, Missed::RunOnOpen);
+    }
+
+    #[test]
+    fn profile_instructions_come_inline_or_from_a_file_and_never_both() {
+        let file = std::env::temp_dir().join(format!("octo-profile-text-{}.md", std::process::id()));
+        std::fs::write(&file, "line one\nline two").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let PhoneMsg::SaveProfile { profile } =
+            message(&["profile", "add", "reviewer", "--agent", "codex", "--model", "m", "--instructions-file", &path])
+        else {
+            panic!("not a save")
+        };
+        assert_eq!(profile.instructions, "line one\nline two");
+        assert_eq!((profile.agent, profile.model.as_deref()), (AgentKind::Codex, Some("m")));
+        let PhoneMsg::SaveProfile { profile } = message(&["profile", "add", "p", "-i", "be brief"]) else {
+            panic!("not a save")
+        };
+        assert_eq!(profile.instructions, "be brief");
+        assert!(parsed(&["profile", "add", "p", "-i", "x", "--instructions-file", &path]).is_err());
+        let _ = std::fs::remove_file(file);
+        let missing = Probe::try_parse_from(["octo", "profile", "add", "p", "--instructions-file", &path])
+            .unwrap()
+            .remote
+            .request()
+            .unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert!(missing.to_string().starts_with("cannot read "));
+        assert_eq!(message(&["profile", "rm", "2"]), PhoneMsg::DeleteProfile { id: 2 });
+        assert_eq!(message(&["profile", "show", "2"]), PhoneMsg::Profile { id: 2 });
+        assert_eq!(parsed(&["profile", "list"]).unwrap(), Request::List(Listing::Profiles));
+    }
+
+    #[test]
+    fn view_commands_map_to_their_requests() {
+        assert_eq!(
+            message(&["view", "add", "waiting", "--filter", "is:waiting"]),
+            PhoneMsg::SaveView { name: "waiting".into(), filter: "is:waiting".into(), sort: "manual".into() }
+        );
+        assert_eq!(message(&["view", "rename", "3", "next"]), PhoneMsg::RenameView { id: 3, name: "next".into() });
+        assert_eq!(message(&["view", "move", "3", "-1"]), PhoneMsg::MoveView { id: 3, by: -1 });
+        assert_eq!(message(&["view", "rm", "3"]), PhoneMsg::DeleteView { id: 3 });
+        assert_eq!(
+            parsed(&["view", "edit", "3", "--sort", "name"]).unwrap(),
+            Request::Patch(Patch::View { id: 3, filter: None, sort: Some("name".into()) })
+        );
+        assert_eq!(parsed(&["view", "list"]).unwrap(), Request::List(Listing::Views));
+    }
+
+    #[test]
+    fn mute_and_focus_commands_turn_a_duration_into_a_deadline() {
+        assert_eq!(message(&["mute", "add", "agent:3"]), PhoneMsg::Mute { target: Target::Agent(3), until: None });
+        assert_eq!(
+            message(&["mute", "rm", "channel:phone"]),
+            PhoneMsg::Unmute { target: Target::Channel(Channel::Phone) }
+        );
+        let before = now_ms();
+        let PhoneMsg::Mute { target, until: Some(until) } = message(&["mute", "add", "project:/work", "--for", "2h"])
+        else {
+            panic!("not a timed mute")
+        };
+        assert_eq!(target, Target::Project("/work".into()));
+        assert!((before + 7_200_000..=now_ms() + 7_200_000).contains(&until));
+        assert_eq!(message(&["focus", "set", "--view", "2"]), PhoneMsg::SetFocus { on: FocusOn::View(2), until: None });
+        assert_eq!(
+            message(&["focus", "set", "--filter", "is:done"]),
+            PhoneMsg::SetFocus { on: FocusOn::Filter("is:done".into()), until: None }
+        );
+        assert_eq!(message(&["focus", "clear"]), PhoneMsg::ClearFocus);
+        assert_eq!(parsed(&["focus", "show"]).unwrap(), Request::List(Listing::Focus));
+        assert_eq!(parsed(&["mute", "list"]).unwrap(), Request::List(Listing::Mutes));
+        for args in [
+            &["mute", "add", "agent:x"][..],
+            &["mute", "add", "everything"],
+            &["mute", "add", "channel:email"],
+            &["mute", "add", "agent:3", "--for", "soon"],
+            &["mute", "add", "agent:3", "--for", "5"],
+            &["focus", "set"],
+            &["focus", "set", "--filter", "a", "--view", "1"],
+        ] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn orchestrator_commands_build_the_requests_of_the_app() {
+        assert_eq!(message(&["orchestrator", "show"]), PhoneMsg::Orchestrator);
+        assert_eq!(message(&["orchestrator", "clear-chat"]), PhoneMsg::OrchestratorClearChat);
+        assert_eq!(
+            message(&["orchestrator", "chat", "how", "is", "it", "going"]),
+            PhoneMsg::OrchestratorChat { text: "how is it going".into() }
+        );
+        assert_eq!(
+            message(&["orchestrator", "activity", "--before", "9"]),
+            PhoneMsg::OrchestratorActivity { before: Some(9) }
+        );
+        assert_eq!(
+            message(&["orchestrator", "instructions", "show", "--project", "/work"]),
+            PhoneMsg::OrchestratorInstructions { project: Some("/work".into()) }
+        );
+        assert_eq!(
+            message(&["orchestrator", "instructions", "save", "be", "careful"]),
+            PhoneMsg::OrchestratorSaveInstructions { project: None, text: "be careful".into() }
+        );
+        assert_eq!(
+            message(&["orchestrator", "answer", "7", "keys", "--keys", "1,enter", "--remember", "always"]),
+            PhoneMsg::OrchestratorAnswer(UserAnswer {
+                decision: 7,
+                how: How::Keys,
+                text: None,
+                keys: Some(vec!["1".into(), "enter".into()]),
+                remember: Some("always".into())
+            })
+        );
+        assert_eq!(
+            message(&[
+                "orchestrator",
+                "set",
+                "--enabled",
+                "true",
+                "--mode",
+                "moderate",
+                "--project",
+                "/work",
+                "--project-mode",
+                "bypass",
+                "--primary",
+                "codex",
+                "--secondary",
+                "none",
+                "--primary-model",
+                "m",
+                "--secondary-model",
+                "none",
+            ]),
+            PhoneMsg::OrchestratorSet(SettingsChange {
+                enabled: Some(true),
+                mode: Some(Mode::Moderate),
+                project: Some(ProjectChange { path: "/work".into(), mode: Some(Mode::Bypass) }),
+                primary: Some(Some(AgentKind::Codex)),
+                secondary: Some(None),
+                primary_model: Some(Some("m".into())),
+                secondary_model: Some(None),
+            })
+        );
+        assert_eq!(
+            message(&["orchestrator", "set", "--project", "/work"]),
+            PhoneMsg::OrchestratorSet(SettingsChange {
+                project: Some(ProjectChange { path: "/work".into(), mode: None }),
+                ..SettingsChange::default()
+            })
+        );
+        assert!(parsed(&["orchestrator", "set", "--mode", "wild"]).is_err());
+        assert!(parsed(&["orchestrator", "set", "--project-mode", "bypass"]).is_err());
+        assert!(parsed(&["orchestrator", "answer", "7", "maybe"]).is_err());
+        let empty = Probe::try_parse_from(["octo", "orchestrator", "instructions", "save"])
+            .unwrap()
+            .remote
+            .request()
+            .unwrap_err();
+        assert_eq!(empty.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

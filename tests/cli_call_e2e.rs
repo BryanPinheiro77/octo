@@ -448,3 +448,261 @@ fn running_a_command_does_not_start_the_background_work_of_the_hub() {
     assert!(after.routines()[0].last_run.is_none() && after.routines()[0].history.is_empty());
     assert!(fx.store.list_agents().unwrap().is_empty());
 }
+
+fn refused(replies: &[Value]) -> bool {
+    matches!(tone(replies), "warn" | "error")
+}
+
+fn listed(fx: &Fixture, args: &[&str]) -> Vec<Value> {
+    let output = run(fx, &[&["--json"][..], args].concat());
+    assert!(output.status.success(), "{args:?} failed: {}", text(&output.stderr));
+    serde_json::from_str::<Value>(&text(&output.stdout)).unwrap().as_array().unwrap().clone()
+}
+
+#[test]
+fn routines_are_created_read_changed_switched_and_deleted() {
+    let fx = fixture();
+    succeeds(
+        &fx,
+        &[
+            "routine",
+            "add",
+            "nightly",
+            "-C",
+            &fx.work(),
+            "--weekdays",
+            "mon,fri",
+            "--at",
+            "09:30",
+            "--missed",
+            "run",
+            "-i",
+            "update the dependencies",
+        ],
+    );
+    let routines = listed(&fx, &["routine", "list"]);
+    assert_eq!(routines.len(), 1);
+    assert_eq!(routines[0]["name"], "nightly");
+    assert_eq!(routines[0]["schedule"], json!({ "kind": "weekdays", "days": [1, 5], "at": 570 }));
+    let id = routines[0]["id"].as_u64().unwrap().to_string();
+
+    let shown = succeeds(&fx, &["routine", "show", &id]);
+    assert_eq!(shown[0]["type"], "routine");
+    assert_eq!(shown[0]["instruction"], "update the dependencies");
+    assert_eq!(shown[0]["missed"], "runOnOpen");
+
+    succeeds(&fx, &["routine", "edit", &id, "--every", "6", "--name", "tidy"]);
+    let changed = succeeds(&fx, &["routine", "show", &id]);
+    assert_eq!(changed[0]["name"], "tidy");
+    assert_eq!(changed[0]["schedule"], json!({ "kind": "every", "hours": 6 }));
+    assert_eq!(changed[0]["instruction"], "update the dependencies");
+    assert_eq!(changed[0]["missed"], "runOnOpen");
+
+    succeeds(&fx, &["routine", "disable", &id]);
+    assert_eq!(listed(&fx, &["routine", "list"])[0]["enabled"], false);
+    succeeds(&fx, &["routine", "enable", &id]);
+    assert_eq!(listed(&fx, &["routine", "list"])[0]["enabled"], true);
+
+    succeeds(&fx, &["routine", "rm", &id]);
+    assert!(listed(&fx, &["routine", "list"]).is_empty());
+    assert!(refused(&fails(&fx, &["routine", "show", &id])));
+}
+
+#[test]
+fn routines_refuse_what_the_core_refuses_and_unknown_ids() {
+    let fx = fixture();
+    let work = fx.work();
+    let invalid = fails(&fx, &["routine", "add", "a", "-C", &work, "--every", "0", "-i", "x"]);
+    assert!(refused(&invalid));
+    assert!(notice_text(&invalid).contains("every 1 to 24 hours"), "{invalid:?}");
+    let empty = fails(&fx, &["routine", "add", "a", "-C", &work, "--daily", "09:00"]);
+    assert!(refused(&empty));
+    let no_schedule = run(&fx, &["routine", "add", "a", "-C", &work, "-i", "x"]);
+    assert!(!no_schedule.status.success());
+    assert!(text(&no_schedule.stderr).contains("give a schedule"));
+    let malformed = run(&fx, &["routine", "add", "a", "--daily", "25:00", "-i", "x"]);
+    assert!(!malformed.status.success());
+    assert!(listed(&fx, &["routine", "list"]).is_empty());
+    for args in [
+        &["routine", "show", "99"][..],
+        &["routine", "edit", "99", "--every", "2"],
+        &["routine", "rm", "99"],
+        &["routine", "enable", "99"],
+        &["routine", "run", "99"],
+    ] {
+        assert!(refused(&fails(&fx, args)), "{args:?}");
+    }
+}
+
+#[test]
+fn profiles_are_created_with_instructions_from_a_file_read_changed_and_deleted() {
+    let fx = fixture();
+    let file = fx.dir.join("instructions.md");
+    std::fs::write(&file, "Review the diff.\nBe brief.").unwrap();
+    succeeds(
+        &fx,
+        &[
+            "profile",
+            "add",
+            "reviewer",
+            "--agent",
+            "codex",
+            "--effort",
+            "high",
+            "--instructions-file",
+            &file.to_string_lossy(),
+        ],
+    );
+    let profiles = listed(&fx, &["profile", "list"]);
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0]["name"], "reviewer");
+    let id = profiles[0]["id"].as_u64().unwrap().to_string();
+
+    let shown = succeeds(&fx, &["profile", "show", &id]);
+    assert_eq!(shown[0]["type"], "profile");
+    assert_eq!(shown[0]["instructions"], "Review the diff.\nBe brief.");
+    assert_eq!(shown[0]["agent"], "codex");
+
+    succeeds(&fx, &["profile", "edit", &id, "--name", "strict reviewer", "-i", "Block on style."]);
+    let changed = succeeds(&fx, &["profile", "show", &id]);
+    assert_eq!(changed[0]["name"], "strict reviewer");
+    assert_eq!(changed[0]["instructions"], "Block on style.");
+    assert_eq!(changed[0]["effort"], "high");
+    assert_eq!(changed[0]["agent"], "codex");
+
+    succeeds(&fx, &["profile", "rm", &id]);
+    assert!(listed(&fx, &["profile", "list"]).is_empty());
+}
+
+#[test]
+fn profiles_refuse_unknown_ids_empty_names_and_missing_files() {
+    let fx = fixture();
+    for args in [&["profile", "show", "99"][..], &["profile", "edit", "99", "--name", "x"], &["profile", "rm", "99"]] {
+        assert!(refused(&fails(&fx, args)), "{args:?}");
+    }
+    assert!(refused(&fails(&fx, &["profile", "add", " "])));
+    let output = run(&fx, &["profile", "add", "p", "--instructions-file", "missing.md"]);
+    assert!(!output.status.success());
+    assert!(text(&output.stderr).contains("cannot read"));
+    assert!(listed(&fx, &["profile", "list"]).is_empty());
+}
+
+#[test]
+fn views_are_saved_changed_renamed_reordered_and_deleted() {
+    let fx = fixture();
+    succeeds(&fx, &["view", "add", "waiting", "--filter", "is:waiting", "--sort", "activity"]);
+    succeeds(&fx, &["view", "add", "done", "--filter", "is:done"]);
+    let views = listed(&fx, &["view", "list"]);
+    assert_eq!(views.len(), 2);
+    assert_eq!((views[0]["name"].as_str(), views[0]["sort"].as_str()), (Some("waiting"), Some("activity")));
+    assert_eq!(views[1]["sort"], "manual");
+    let first = views[0]["id"].as_u64().unwrap().to_string();
+    let second = views[1]["id"].as_u64().unwrap().to_string();
+
+    succeeds(&fx, &["view", "edit", &first, "--sort", "name"]);
+    succeeds(&fx, &["view", "rename", &first, "blocked"]);
+    let changed = listed(&fx, &["view", "list"]);
+    assert_eq!(changed[0]["name"], "blocked");
+    assert_eq!(changed[0]["sort"], "name");
+    assert_eq!(changed[0]["filter"], "is:waiting");
+
+    succeeds(&fx, &["view", "move", &second, "-1"]);
+    assert_eq!(listed(&fx, &["view", "list"])[0]["id"].as_u64().unwrap().to_string(), second);
+
+    succeeds(&fx, &["view", "rm", &first]);
+    assert_eq!(listed(&fx, &["view", "list"]).len(), 1);
+}
+
+#[test]
+fn views_refuse_unknown_ids_duplicate_names_and_unknown_sorts() {
+    let fx = fixture();
+    succeeds(&fx, &["view", "add", "waiting", "--filter", "is:waiting"]);
+    assert!(refused(&fails(&fx, &["view", "add", "waiting", "--filter", "is:waiting"])));
+    assert!(refused(&fails(&fx, &["view", "add", "other", "--filter", "x", "--sort", "sideways"])));
+    for args in [
+        &["view", "edit", "99", "--sort", "name"][..],
+        &["view", "rename", "99", "x"],
+        &["view", "move", "99", "1"],
+        &["view", "rm", "99"],
+    ] {
+        assert!(refused(&fails(&fx, args)), "{args:?}");
+    }
+    assert_eq!(listed(&fx, &["view", "list"]).len(), 1);
+}
+
+#[test]
+fn mutes_and_focus_are_set_listed_and_cleared() {
+    let fx = fixture();
+    succeeds(&fx, &["mute", "add", "agent:7", "--for", "2h"]);
+    succeeds(&fx, &["mute", "add", "channel:phone"]);
+    let mutes = listed(&fx, &["mute", "list"]);
+    assert_eq!(mutes.len(), 2);
+    assert_eq!(mutes[0]["target"], json!({ "kind": "agent", "value": 7 }));
+    let until = mutes[0]["until"].as_u64().unwrap();
+    assert!(until > now_ms() + 3_600_000 && until <= now_ms() + 7_200_000);
+    assert!(mutes[1].get("until").is_none());
+    succeeds(&fx, &["mute", "rm", "agent:7"]);
+    assert_eq!(listed(&fx, &["mute", "list"]).len(), 1);
+
+    succeeds(&fx, &["focus", "set", "--filter", "is:waiting", "--for", "30m"]);
+    let focus = run(&fx, &["--json", "focus", "show"]);
+    let shown: Value = serde_json::from_str(&text(&focus.stdout)).unwrap();
+    assert_eq!(shown["on"], json!({ "kind": "filter", "value": "is:waiting" }));
+    assert!(shown["until"].as_u64().is_some());
+    succeeds(&fx, &["focus", "clear"]);
+    let cleared = run(&fx, &["--json", "focus", "show"]);
+    assert_eq!(text(&cleared.stdout).trim(), "null");
+    let plain = run(&fx, &["focus", "show"]);
+    assert_eq!(text(&plain.stdout).trim(), "no focus");
+}
+
+#[test]
+fn mutes_and_focus_refuse_what_the_core_refuses() {
+    let fx = fixture();
+    let too_far = fails(&fx, &["mute", "add", "agent:7", "--for", "90d"]);
+    assert!(refused(&too_far));
+    assert!(notice_text(&too_far).contains("31 days"), "{too_far:?}");
+    assert!(refused(&fails(&fx, &["focus", "set", "--view", "99"])));
+    assert!(refused(&fails(&fx, &["focus", "set", "--filter", " "])));
+    assert!(listed(&fx, &["mute", "list"]).is_empty());
+    assert!(!run(&fx, &["mute", "add", "agent:x"]).status.success());
+}
+
+#[test]
+fn the_orchestrator_answers_offline_without_hanging() {
+    let fx = fixture();
+    let started = std::time::Instant::now();
+    let offline = "Open Octo on the computer to use the orchestrator";
+    for args in [
+        &["orchestrator", "set", "--enabled", "true"][..],
+        &["orchestrator", "chat", "hello"],
+        &["orchestrator", "clear-chat"],
+        &["orchestrator", "answer", "1", "dismiss"],
+    ] {
+        let replies = fails(&fx, args);
+        assert_eq!(tone(&replies), "warn", "{args:?}");
+        assert_eq!(notice_text(&replies), offline);
+    }
+    assert!(started.elapsed() < Duration::from_secs(60), "the calls took {:?}", started.elapsed());
+
+    let shown = succeeds(&fx, &["orchestrator", "show"]);
+    assert_eq!(shown[0]["type"], "orchestrator");
+    assert_eq!(shown[0]["online"], false);
+    let activity = succeeds(&fx, &["orchestrator", "activity", "--before", "5"]);
+    assert_eq!(activity[0]["type"], "orchestratorActivity");
+}
+
+#[test]
+fn the_orchestrator_instructions_are_saved_from_a_file_and_read_back_without_the_desktop() {
+    let fx = fixture();
+    let file = fx.dir.join("octo.md");
+    std::fs::write(&file, "Prefer small commits.").unwrap();
+    let saved = succeeds(&fx, &["orchestrator", "instructions", "save", "--file", &file.to_string_lossy()]);
+    assert_eq!(saved[0]["type"], "orchestratorInstructions");
+    assert_eq!(saved[0]["text"], "Prefer small commits.");
+    let read = succeeds(&fx, &["orchestrator", "instructions", "show"]);
+    assert_eq!(read[0]["text"], "Prefer small commits.");
+    let empty = run(&fx, &["orchestrator", "instructions", "save"]);
+    assert!(!empty.status.success());
+    assert!(text(&empty.stderr).contains("--file"));
+}
