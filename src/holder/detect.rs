@@ -76,8 +76,9 @@ const CURSOR_BUSY_TITLES: &[&str] = &["Working", "Planning", "Running shell comm
 const CURSOR_WAITING_TITLES: &[&str] = &["Waiting for you", "Waiting for confirmation"];
 const CURSOR_OTHER_TITLES: &[&str] =
     &["Ready", "Queued", "Reviewing changes", "Loading conversation", "Reconnecting", "Moving to cloud"];
-const KIRO_BUSY_MARKERS: &[&str] = &["thinking…", "thinking..."];
-const KIRO_WAITING_MARKERS: &[&str] = &["trust this workspace?", "always deny"];
+const KIRO_BUSY_MARKERS: &[&str] = &["thinking...", "kiro is working"];
+const KIRO_PROMPT_PLACEHOLDER: &str = "ask a question or describe a task";
+const KIRO_WAITING_MARKERS: &[&str] = &["don't trust, exit", "requires approval", "yes, i accept"];
 const QWEN_BUSY_GLYPH: char = '◐';
 const QWEN_WAITING_GLYPH: char = '✳';
 const GROK_ATTENTION: &str = "Action Required";
@@ -161,6 +162,13 @@ pub fn strip_title_glyphs(title: &str) -> String {
         .trim_start_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '"' | '\'' | '(' | '['))
         .trim()
         .to_string()
+}
+
+pub fn prompt_is_drawn(kind: AgentKind, screen: &str) -> bool {
+    match kind {
+        AgentKind::Kiro => screen.to_lowercase().contains(KIRO_PROMPT_PLACEHOLDER),
+        _ => true,
+    }
 }
 
 pub fn analyze(kind: AgentKind, title: &str, tail: &str) -> Signals {
@@ -757,21 +765,32 @@ mod tests {
     }
 
     #[test]
-    fn kiro_waits_on_its_workspace_trust_screen_and_on_its_approval_menu() {
+    fn kiro_waits_on_its_workspace_trust_screen_its_approval_menu_and_its_trust_all_tools_warning() {
         for question in [
-            "Trust this workspace?\n  > Trust, continue\n    Don't trust, exit",
-            "Allow  Always allow  Deny  Always deny",
+            " Trusting lets Kiro use this workspace's configuration.\n ❯ Trust, continue\n   Don't trust, exit\n esc to exit · ↑↓ to navigate · ↵ to select",
+            " Write File requires approval\n fs_write → hello.txt\n\n ❯ Allow once\n   Deny once\n   Create allow rule to approve future similar actions",
+            " In this mode, Kiro will execute all tool calls\n   No, exit\n ❯ Yes, I accept\n   Yes, and don't ask again",
         ] {
             assert_eq!(
-                analyze(AgentKind::Kiro, "", question),
+                analyze(AgentKind::Kiro, "kiro", question),
                 Signals { waiting: true, ..Signals::default() },
                 "{question}"
             );
         }
-        assert!(analyze(AgentKind::Kiro, "", "Thinking...").busy);
-        assert_eq!(analyze(AgentKind::Kiro, "", "> ask a question or describe a task"), Signals::default());
+        assert!(analyze(AgentKind::Kiro, "kiro", "ᗣ Thinking... (esc to cancel)").busy);
+        assert!(analyze(AgentKind::Kiro, "kiro", "› Kiro is working · 1s · Type to steer · Ctrl+S to queue").busy);
+        assert_eq!(analyze(AgentKind::Kiro, "kiro", "›  ask a question or describe a task ↵"), Signals::default());
         assert_eq!(activity_from_title(AgentKind::Kiro, "Kiro CLI"), None);
+        assert_eq!(activity_from_title(AgentKind::Kiro, "kiro"), None);
         assert_eq!(activity_from_title(AgentKind::Kiro, "Fix login"), Some("Fix login".into()));
+    }
+
+    #[test]
+    fn kiro_is_ready_for_a_task_when_its_prompt_placeholder_is_drawn() {
+        assert!(prompt_is_drawn(AgentKind::Kiro, "Default · auto\n›  ask a question or describe a task ↵"));
+        assert!(!prompt_is_drawn(AgentKind::Kiro, "⠋ Launching..."));
+        assert!(!prompt_is_drawn(AgentKind::Kiro, "• Initializing..."));
+        assert!(prompt_is_drawn(AgentKind::Claude, "⠋ Launching..."));
     }
 
     #[test]

@@ -292,7 +292,9 @@ impl TermState {
             return true;
         }
         let screen = self.parser.screen();
-        let drawn = screen.bracketed_paste() && !screen.contents().trim().is_empty();
+        let contents = screen.contents();
+        let drawn =
+            screen.bracketed_paste() && !contents.trim().is_empty() && detect::prompt_is_drawn(self.kind, &contents);
         drawn || now.saturating_sub(self.ready_from) >= INPUT_READY_TIMEOUT_MS
     }
 
@@ -1043,12 +1045,19 @@ mod tests {
         assert!((65_000..70_000).contains(&typed_at), "typed at {typed_at}");
     }
 
-    #[test]
-    fn the_task_of_kiro_waits_for_its_workspace_trust_screen_to_be_answered() {
+    const KIRO_LAUNCHING: &[u8] = b"\x1b[?2004h\x1b]0;C:\\kiro-cli.exe\x07\xe2\xa0\x8b Launching...";
+    const KIRO_TRUST: &[u8] = b"\x1b[2J\x1b[H Trust this workspace?\r\n Trusting lets Kiro use this workspace's configuration.\r\n \xe2\x9d\xaf Trust, continue\r\n   Don't trust, exit\r\n esc to exit \xc2\xb7 \xe2\x86\x91\xe2\x86\x93 to navigate \xc2\xb7 \xe2\x86\xb5 to select";
+    const KIRO_INITIALIZING: &[u8] =
+        b"\x1b[2J\x1b[H\x1b[?2004h\xe2\x80\xa2 Initializing...\r\nDefault \xc2\xb7 auto \xc2\xb7 1%";
+    const KIRO_PROMPT: &[u8] = b"\x1b[2J\x1b[H\x1b[?2004h\x1b]7501;state=idle:app=kiro-cli\x07Default \xc2\xb7 auto \xc2\xb7 1%\r\n\xe2\x80\xba  ask a question or describe a task \xe2\x86\xb5";
+    const KIRO_WORKING: &[u8] =
+        b"\x1b[2J\x1b[H\x1b]7501;state=working:app=kiro-cli\x07\xe1\x97\xa3 Thinking... (esc to cancel)";
+    const KIRO_APPROVAL: &[u8] = b"\x1b[2J\x1b[H\x1b]7501;state=blocked:kind=permission:app=kiro-cli\x07 Write File requires approval\r\n \xe2\x9d\xaf Allow once\r\n   Deny once";
+    const KIRO_DONE: &[u8] = b"\x1b[2J\x1b[H\x1b]7501;state=done:app=kiro-cli\x07\xe2\x80\xba  ask a question or describe a task \xe2\x86\xb5";
+
+    fn kiro_types_task(steps: Vec<(u64, Step)>) -> (TermState, u64) {
         let mut t = with_task(AgentKind::Kiro);
-        let trust: &[u8] = b"Trust this workspace? > Trust, continue  Don't trust, exit";
-        let mut steps =
-            vec![(1_000, Out(trust)), (60_000, Key(b"\r")), (60_100, Out(b"\x1b[2J\x1b[H")), (65_000, Out(PROMPT))];
+        let mut steps = steps;
         let mut typed_at = None;
         for now in (TICK_MS..=FINAL_TICK).step_by(TICK_MS as usize) {
             let due = steps.iter().take_while(|step| step.0 <= now).count();
@@ -1068,8 +1077,45 @@ mod tests {
             }
             t.take_submit(now);
         }
-        let typed_at = typed_at.expect("the task is typed once the trust screen is answered");
+        (t, typed_at.expect("the task is typed"))
+    }
+
+    #[test]
+    fn the_task_of_kiro_is_typed_only_once_its_prompt_is_drawn() {
+        let (t, typed_at) = kiro_types_task(vec![
+            (300, Out(KIRO_LAUNCHING)),
+            (6_000, Out(KIRO_INITIALIZING)),
+            (12_000, Out(KIRO_PROMPT)),
+        ]);
+        assert!((12_000..14_000).contains(&typed_at), "typed at {typed_at}");
+        assert_ne!(t.report(None).state, AgentState::Done, "the idle report of the start is not a finished turn");
+    }
+
+    #[test]
+    fn the_task_of_kiro_waits_for_its_workspace_trust_screen_to_be_answered() {
+        let (_, typed_at) = kiro_types_task(vec![
+            (300, Out(KIRO_LAUNCHING)),
+            (1_000, Out(KIRO_TRUST)),
+            (60_000, Key(b"\r")),
+            (60_100, Out(KIRO_INITIALIZING)),
+            (65_000, Out(KIRO_PROMPT)),
+        ]);
         assert!((65_000..70_000).contains(&typed_at), "typed at {typed_at}");
+    }
+
+    #[test]
+    fn a_kiro_turn_goes_from_working_to_needs_you_on_its_approval_and_to_done_when_it_reports_done() {
+        let script = Script {
+            from_start: vec![(300, Out(KIRO_LAUNCHING)), (1_000, Out(KIRO_INITIALIZING)), (6_000, Out(KIRO_PROMPT))],
+            after_submit: vec![
+                (100, Out(KIRO_WORKING)),
+                (3_000, Out(KIRO_APPROVAL)),
+                (9_000, Out(KIRO_WORKING)),
+                (12_000, Out(KIRO_DONE)),
+            ],
+            ..Script::default()
+        };
+        assert_eq!(columns(&play(&mut with_task(AgentKind::Kiro), script)), [WORKING, NEEDS, WORKING, DONE]);
     }
 
     #[test]
