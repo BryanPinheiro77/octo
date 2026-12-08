@@ -13,6 +13,7 @@ use crate::paths::{Home, expand_tilde};
 use crate::pwa::hub::Hub;
 use crate::pwa::protocol::{BridgeMsg, Overview, PhoneMsg, StartRequest, Tone};
 use crate::search::Want;
+use crate::spend::MAX_PERIOD_DAYS;
 
 mod device;
 mod local;
@@ -523,6 +524,19 @@ pub enum Remote {
     Commit { id: AgentId, hash: String },
     #[command(about = "Show token consumption per agent, project and kind")]
     Consumption,
+    #[command(about = "Show what the agents spent, priced at API rates (the last 30 days unless told otherwise)")]
+    Spend {
+        #[arg(long, help = "only today")]
+        today: bool,
+        #[arg(long, help = "the last N days, today included")]
+        days: Option<u32>,
+        #[arg(long, value_name = "YYYY-MM-DD", help = "first day of the period")]
+        from: Option<String>,
+        #[arg(long, value_name = "YYYY-MM-DD", help = "last day of the period (default today)")]
+        to: Option<String>,
+        #[arg(long, help = "the longest period kept, the last 400 days")]
+        all: bool,
+    },
     #[command(about = "Show the plan usage of each signed-in provider")]
     Usage,
 }
@@ -598,6 +612,16 @@ impl Remote {
             Remote::Device { command } => return Ok(Request::Local(Local::Device(command))),
             Remote::Commit { id, hash } => return Ok(Request::Local(Local::CommitInfo { agent: id, hash })),
             Remote::Consumption => PhoneMsg::Consumption,
+            Remote::Spend { today, days, from, to, all } => {
+                let days = if today {
+                    Some(1)
+                } else if all {
+                    Some(u32::try_from(MAX_PERIOD_DAYS).unwrap_or(u32::MAX))
+                } else {
+                    days
+                };
+                PhoneMsg::Spend { from, to, days }
+            }
         };
         Ok(Request::Message(message))
     }
@@ -852,6 +876,18 @@ mod tests {
             PhoneMsg::Folders { path: String::new(), hidden: true, places: false, seq: 0 }
         );
         assert_eq!(message(&["consumption"]), PhoneMsg::Consumption);
+    }
+
+    #[test]
+    fn spend_maps_its_period_flags_to_the_request() {
+        assert_eq!(message(&["spend"]), PhoneMsg::Spend { from: None, to: None, days: None });
+        assert_eq!(message(&["spend", "--today"]), PhoneMsg::Spend { from: None, to: None, days: Some(1) });
+        assert_eq!(message(&["spend", "--days", "7"]), PhoneMsg::Spend { from: None, to: None, days: Some(7) });
+        assert_eq!(message(&["spend", "--all"]), PhoneMsg::Spend { from: None, to: None, days: Some(400) });
+        assert_eq!(
+            message(&["spend", "--from", "2026-03-01", "--to", "2026-03-05"]),
+            PhoneMsg::Spend { from: Some("2026-03-01".into()), to: Some("2026-03-05".into()), days: None }
+        );
     }
 
     #[test]

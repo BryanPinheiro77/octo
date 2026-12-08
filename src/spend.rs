@@ -90,7 +90,7 @@ fn month_file(home: &Home, month: &str) -> PathBuf {
     home.spend_dir().join(format!("{month}{LEDGER_SUFFIX}"))
 }
 
-fn day_text(at: u64) -> String {
+pub(crate) fn day_text(at: u64) -> String {
     let (year, month, day) = civil_date_from_ms(at.saturating_add_signed(local_offset_ms(at)));
     format!("{year:04}-{month:02}-{day:02}")
 }
@@ -201,7 +201,7 @@ pub fn backfill(home: &Home, agents: &Legacy) -> io::Result<usize> {
     Ok(added)
 }
 
-fn parse_day(text: &str) -> io::Result<(i64, u32, u32)> {
+pub(crate) fn parse_day(text: &str) -> io::Result<(i64, u32, u32)> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, format!("{text:?} is not a day as YYYY-MM-DD"));
     let mut parts = text.split('-');
     let (Some(year), Some(month), Some(day), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
@@ -270,7 +270,7 @@ fn scan_file(path: &Path, from: &str, to: &str, each: &mut impl FnMut(&Line), sc
     }
 }
 
-pub fn read(home: &Home, from_day: &str, to_day: &str, mut each: impl FnMut(&Line)) -> io::Result<Scan> {
+pub(crate) fn period_days(from_day: &str, to_day: &str) -> io::Result<i64> {
     let (from, to) = (parse_day(from_day)?, parse_day(to_day)?);
     let days = days_from_civil(to.0, i64::from(to.1), i64::from(to.2))
         - days_from_civil(from.0, i64::from(from.1), i64::from(from.2))
@@ -281,6 +281,12 @@ pub fn read(home: &Home, from_day: &str, to_day: &str, mut each: impl FnMut(&Lin
             format!("the period must have between 1 and {MAX_PERIOD_DAYS} days"),
         ));
     }
+    Ok(days)
+}
+
+pub fn read(home: &Home, from_day: &str, to_day: &str, mut each: impl FnMut(&Line)) -> io::Result<Scan> {
+    period_days(from_day, to_day)?;
+    let (from, to) = (parse_day(from_day)?, parse_day(to_day)?);
     let mut scan = Scan::default();
     for month in months_between(from, to) {
         scan_file(&month_file(home, &month), from_day, to_day, &mut each, &mut scan)?;

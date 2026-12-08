@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +17,7 @@ use crate::model::{AgentId, AgentKind, AgentRecord, AgentState, ModelChoice, New
 use crate::models;
 use crate::orchestrator::{relay, runner};
 use crate::paths::{expand_tilde, user_home};
+use crate::prices::Prices;
 use crate::profiles::{self, Profile, Racer, parse_racers};
 use crate::project;
 use crate::protocol::{ClientMsg, Snapshot};
@@ -30,6 +32,8 @@ use crate::queue;
 use crate::routines::{self, Routine};
 use crate::search::{self, Target, Want};
 use crate::skills;
+use crate::spend;
+use crate::spendreport;
 use crate::store::Store;
 use crate::subagents::{self, SubagentWatcher};
 use crate::termfmt;
@@ -171,6 +175,7 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         PhoneMsg::Consumption => {
             let _ = reply.send(Event::Reply(BridgeMsg::Consumption(hub.consumption())));
         }
+        PhoneMsg::Spend { from, to, days } => send_spend(hub, from, to, days, reply),
         PhoneMsg::Trash => send_trash(hub, reply),
         PhoneMsg::RestoreTrash { id } => restore_trash(hub, id, reply),
         PhoneMsg::PurgeTrash { id } => purge_trash(hub, trash::claim_item(hub.store().home(), id, now_ms()), reply),
@@ -1499,6 +1504,26 @@ fn search_target(
         _ => None,
     };
     Target { agent: record.id, kind: record.kind, log }
+}
+
+fn send_spend(hub: &Arc<Hub>, from: Option<String>, to: Option<String>, days: Option<u32>, reply: &Sender<Event>) {
+    let (hub, reply) = (Arc::clone(hub), reply.clone());
+    spawn("orkai-pwa-spend", move || {
+        let home = hub.store().home();
+        let today = spend::day_text(now_ms());
+        let report = spendreport::resolve(from.as_deref(), to.as_deref(), days, &today).and_then(|(from, to)| {
+            let mut alive: HashSet<AgentId> =
+                hub.store().list_agents().unwrap_or_default().iter().map(|record| record.id).collect();
+            alive.extend(trash::open_records(home, now_ms()).iter().map(|record| record.id));
+            spendreport::build(home, &Prices::load(home), &from, &to, &alive)
+        });
+        match report {
+            Ok(report) => {
+                let _ = reply.send(Event::Reply(BridgeMsg::Spend(Box::new(report))));
+            }
+            Err(err) => notice(&reply, Tone::Error, err.to_string()),
+        }
+    });
 }
 
 pub(crate) fn search(hub: &Arc<Hub>, client: u64, id: u64, query: String, want: Want, reply: &Sender<Event>) {

@@ -8,9 +8,11 @@ use std::time::{Duration, Instant};
 
 use crate::chat::ChatItem;
 use crate::cli::print_json;
+use crate::prices::format_usd;
 use crate::pwa::actions;
 use crate::pwa::hub::{Event, Hub};
 use crate::pwa::protocol::{BridgeMsg, PhoneMsg, Tone, UsageEntry};
+use crate::spendreport::{DayRow, SpendReport, Use};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -81,6 +83,69 @@ fn describe_item(item: &ChatItem) -> String {
     }
 }
 
+const SPARK: [char; 8] = [' ', '.', ':', '-', '=', '+', '*', '#'];
+const SPEND_TOP: usize = 5;
+
+fn dollars(total: &Use) -> String {
+    let shown = format_usd(total.cost, 2);
+    if total.unpriced { format!("{shown}+ (some unpriced)") } else { shown }
+}
+
+fn sparkline(days: &[DayRow]) -> String {
+    let by_cost = days.iter().any(|day| day.total.cost > 0);
+    let weight = |day: &DayRow| {
+        if by_cost {
+            day.total.cost
+        } else {
+            let tokens = &day.total.tokens;
+            tokens
+                .input
+                .saturating_add(tokens.output)
+                .saturating_add(tokens.cache_read)
+                .saturating_add(tokens.cache_write)
+        }
+    };
+    let peak = days.iter().map(weight).max().unwrap_or(0);
+    days.iter()
+        .map(|day| match weight(day) {
+            0 => SPARK[0],
+            value => SPARK[1 + (u128::from(value) * (SPARK.len() as u128 - 2) / u128::from(peak.max(1))) as usize],
+        })
+        .collect()
+}
+
+fn print_spend(report: &SpendReport) {
+    let totals = &report.totals;
+    let tokens = &totals.total.tokens;
+    println!("spend {} to {}: {}", report.from, report.to, dollars(&totals.total));
+    println!(
+        "tokens: input {}, output {}, cache read {}, cache write {}; {} agents, {} records",
+        tokens.input, tokens.output, tokens.cache_read, tokens.cache_write, totals.total.runs, totals.lines
+    );
+    if !totals.unpriced_models.is_empty() {
+        println!("no price for: {}", totals.unpriced_models.join(", "));
+    }
+    println!("per day [{}]", sparkline(&report.days));
+    if let Some(peak) = report.days.iter().max_by_key(|day| (day.total.cost, day.total.tokens.input)) {
+        println!("busiest day {}: {}", peak.day, dollars(&peak.total));
+    }
+    println!("models");
+    for row in report.models.rows.iter().take(SPEND_TOP) {
+        let name = if row.model.is_empty() { "(unknown)" } else { row.model.as_str() };
+        let shown = if row.total.unpriced { "unpriced".to_string() } else { dollars(&row.total) };
+        println!("  {name}: {shown}");
+    }
+    println!("agents");
+    for row in report.agents.rows.iter().take(SPEND_TOP) {
+        let gone = if row.deleted { " (deleted)" } else { "" };
+        println!("  #{} {} {}{gone}: {}", row.id, row.kind.label(), row.name, dollars(&row.total));
+    }
+    println!("projects");
+    for row in report.projects.rows.iter().take(SPEND_TOP) {
+        println!("  {}: {}", row.project, dollars(&row.total));
+    }
+}
+
 fn print_readable(reply: &BridgeMsg) -> bool {
     match reply {
         BridgeMsg::Usage { entries } => {
@@ -106,6 +171,7 @@ fn print_readable(reply: &BridgeMsg) -> bool {
                 println!("{}: today {}, week {}", project.project, project.today, project.week);
             }
         }
+        BridgeMsg::Spend(report) => print_spend(report),
         BridgeMsg::Trash { items } => {
             if items.is_empty() {
                 println!("the trash is empty");

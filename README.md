@@ -468,6 +468,7 @@ orkai recover [-s session]       relaunches interrupted agents, resuming the con
 orkai sessions · orkai home
 orkai trust [-C folder]          lets agents in the repository's worktrees run its .orkai.json test
 orkai update                     downloads and installs the newest build
+orkai spend [--today|--days N|--from D --to D|--all] [--json]   what the agents spent, priced at API rates
 orkai mcp                        serves orkai to an agent over MCP (see below)
 orkai serve                      runs the server until stopped, with no desktop (see Run Octo on a server)
 orkai pwa [--tunnel cloudflare|tailscale]   turns on the orkai PWA and prints the QR code

@@ -151,6 +151,12 @@ pub struct Price {
     pub cache_write: u64,
 }
 
+impl Price {
+    pub fn cost(&self, tokens: &Counts) -> Cost {
+        price_tokens(self, tokens)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Cost {

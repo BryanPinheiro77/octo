@@ -42,6 +42,7 @@ pub mod settings;
 pub mod skills;
 pub mod sound;
 pub mod spend;
+pub mod spendreport;
 pub mod ssh;
 pub mod store;
 pub mod subagents;

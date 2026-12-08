@@ -15,6 +15,7 @@ use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
 use crate::routines::{Draft, Routine, RunResult, Summary};
 use crate::search::{Hit, Want};
+use crate::spendreport::SpendReport;
 use crate::tokens::{Breakdown, TokenView};
 use crate::trash;
 use crate::views::SavedView;
@@ -157,6 +158,14 @@ pub enum PhoneMsg {
         id: u64,
     },
     Consumption,
+    Spend {
+        #[serde(default)]
+        from: Option<String>,
+        #[serde(default)]
+        to: Option<String>,
+        #[serde(default)]
+        days: Option<u32>,
+    },
     Trash,
     RestoreTrash {
         id: u64,
@@ -532,6 +541,7 @@ pub enum BridgeMsg {
     Routine(Routine),
     Profile(Profile),
     Consumption(Breakdown),
+    Spend(Box<SpendReport>),
     Trash {
         items: Vec<trash::Item>,
     },
@@ -1602,6 +1612,16 @@ mod tests {
         );
         assert_eq!(serde_json::from_value::<AgentView>(sent).unwrap().tokens, Some(view));
         assert_eq!(serde_json::from_str::<PhoneMsg>(r#"{"type":"consumption"}"#).unwrap(), PhoneMsg::Consumption);
+        assert_eq!(
+            serde_json::from_str::<PhoneMsg>(r#"{"type":"spend"}"#).unwrap(),
+            PhoneMsg::Spend { from: None, to: None, days: None }
+        );
+        assert_eq!(
+            serde_json::from_str::<PhoneMsg>(r#"{"type":"spend","days":7}"#).unwrap(),
+            PhoneMsg::Spend { from: None, to: None, days: Some(7) }
+        );
+        let report = BridgeMsg::Spend(Box::default());
+        assert_eq!(serde_json::from_str::<BridgeMsg>(&serde_json::to_string(&report).unwrap()).unwrap(), report);
         let reply = BridgeMsg::Consumption(Breakdown::default());
         assert_eq!(serde_json::from_value::<BridgeMsg>(serde_json::to_value(&reply).unwrap()).unwrap(), reply);
     }

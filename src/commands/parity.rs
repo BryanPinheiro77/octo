@@ -48,6 +48,7 @@ const PARITY: &[(&str, Parity)] = &[
     ("DeleteProfile", Parity::Command(&["profile", "rm", "1"])),
     ("Profile", Parity::Command(&["profile", "show", "1"])),
     ("Consumption", Parity::Command(&["consumption"])),
+    ("Spend", Parity::Command(&["spend"])),
     ("Trash", Parity::Command(&["trash", "list"])),
     ("RestoreTrash", Parity::Command(&["trash", "restore", "1"])),
     ("PurgeTrash", Parity::Command(&["trash", "purge", "1"])),

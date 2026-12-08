@@ -934,3 +934,53 @@ fn a_running_hub_sees_a_setting_changed_from_the_cli_without_restarting() {
     }
     assert!(hub.launcher().config().notify_sound, "and a second change too");
 }
+
+fn seed_ledger(fx: &Fixture) {
+    let who = |agent: u32, project: &str| orkai::spend::Who {
+        agent,
+        name: format!("agent-{agent}"),
+        kind: AgentKind::Claude,
+        routine: None,
+        project: project.into(),
+        device: "pc".into(),
+    };
+    let usage = |key: &str, input: u64| orkai::tokens::Spent {
+        at: now_ms(),
+        model: "claude-opus-4-7".into(),
+        counts: orkai::tokens::Counts { input, output: 0, cache_read: 0, cache_write: 0 },
+        key: key.into(),
+    };
+    orkai::spend::record(fx.store.home(), &who(1, "octo"), &[usage("a", 1_000_000)]).unwrap();
+    orkai::spend::record(fx.store.home(), &who(2, "site"), &[usage("b", 2_000_000)]).unwrap();
+}
+
+#[test]
+fn spend_reports_the_ledger_as_json_and_as_text() {
+    let fx = fixture();
+    seed_ledger(&fx);
+    let report = &succeeds(&fx, &["spend", "--days", "7"])[0];
+    assert_eq!(report["type"], "spend");
+    assert_eq!(report["days"].as_array().unwrap().len(), 7);
+    assert_eq!(report["totals"]["tokens"]["input"], 3_000_000);
+    assert_eq!(report["totals"]["runs"], 2);
+    assert_eq!(report["totals"]["lines"], 2);
+    let priced = report["totals"]["cost"].as_u64().unwrap();
+    assert!(priced > 0);
+    assert_eq!(report["models"]["rows"][0]["model"], "claude-opus-4-7");
+    assert_eq!(report["agents"]["rows"][0]["deleted"], true);
+    assert_eq!(report["projects"]["rows"][0]["project"], "site");
+    let shown = text(&run(&fx, &["spend", "--days", "7"]).stdout);
+    assert!(shown.contains(&orkai::prices::format_usd(priced, 2)), "{shown}");
+    assert!(shown.contains("claude-opus-4-7") && shown.contains("(deleted)"), "{shown}");
+    assert!(serde_json::from_str::<Value>(&shown).is_err());
+}
+
+#[test]
+fn spend_refuses_a_period_past_the_ledger_limit() {
+    let fx = fixture();
+    let replies = fails(&fx, &["spend", "--days", "401"]);
+    assert_eq!(tone(&replies), "error");
+    assert!(notice_text(&replies).contains("400"), "{replies:?}");
+    assert_eq!(tone(&fails(&fx, &["spend", "--from", "2026-03-10", "--days", "3"])), "error");
+    assert_eq!(succeeds(&fx, &["spend", "--all"])[0]["days"].as_array().unwrap().len(), 400);
+}
