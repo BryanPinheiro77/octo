@@ -2526,7 +2526,7 @@ test('a collapsed sidebar keeps every session as a chip, and hovering one lists 
   assert.equal(sessionMark('🚀launch'), '🚀L', 'an emoji is one letter, never half of one');
   assert.equal(sessionMark(''), '');
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<\/section>\s*<nav id="session-rail" class="session-rail" aria-label="Sessions" data-i18n-label="Sessions"><\/nav>(?:\s*<section id="views-section"[^>]*>[\s\S]*?<\/section>)?\s*<section class="sessions">[\s\S]*?<\/section>\s*<nav id="device-rail"[^>]*><\/nav>(?:\s*<section id="trash-section"[^>]*>[\s\S]*?<\/section>)?\s*<\/div>\s*<button id="open-spend"[^>]*><\/button>\s*<section id="usage" class="usage" hidden><\/section>/, 'the list of sessions scrolls in its own area, and the plan usage stays out of it');
+  assert.match(html, /<\/section>\s*<nav id="session-rail" class="session-rail" aria-label="Sessions" data-i18n-label="Sessions"><\/nav>(?:\s*<section id="views-section"[^>]*>[\s\S]*?<\/section>)?\s*<section class="sessions">[\s\S]*?<\/section>\s*<nav id="device-rail"[^>]*><\/nav>(?:\s*<section id="trash-section"[^>]*>[\s\S]*?<\/section>)?\s*<\/div>\s*<button id="open-connectors"[^>]*><\/button>\s*<button id="open-spend"[^>]*><\/button>\s*<section id="usage" class="usage" hidden><\/section>/, 'the list of sessions scrolls in its own area, and the plan usage stays out of it');
   assert.match(html, /<aside class="sidebar">\s*<div id="sidebar-scroll" class="sidebar-scroll">\s*<div class="brand">/, 'everything above the usage is the scrolling area');
   const sidebarJs = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
   assert.match(sidebarJs, /onToggle: \(\) => \{\n\s+\$\('sidebar-scroll'\)\.scrollTop = 0;\n\s+onToggle\(\);\n\s+\},/, 'collapsing or expanding shows the top of the sidebar, where the orchestrator is');
@@ -3429,8 +3429,8 @@ test('Octo is a pinned tab with its own block in the sidebar, a view of its own 
   assert.match(html, /<section class="orchestrator">\s*<button id="open-octo" class="orchestrator-head" type="button"[^>]*>\s*<span class="caps" data-i18n="Orchestrator">Orchestrator<\/span>\s*<span id="octo-mode" class="orchestrator-mode"><\/span>\s*<\/button>\s*<nav id="octo-nav" class="orchestrator-nav"[^>]*><\/nav>\s*<\/section>\s*(?:<section id="bots-section"[^>]*>[\s\S]*?<\/section>\s*)?<section class="sessions">/, 'above the sessions');
   assert.match(html, /<section id="octo-view" class="octo" hidden><\/section>/);
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
-  assert.match(main, /const VIEWS = \['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view', 'bots-view'\];/);
-  assert.match(main, /state\.version = message\.version;\n\s*send\(viewRequest\(\)\);\n\s*refreshSpendLine\(\);\n\s*refreshBots\(true\);\n\s*break;/, 'asked once each time the app connects');
+  assert.match(main, /const VIEWS = \['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view', 'connectors-view', 'bots-view'\];/);
+  assert.match(main, /state\.version = message\.version;\n\s*send\(viewRequest\(\)\);\n\s*refreshSpendLine\(\);\n\s*askConnectors\(\);\n\s*refreshBots\(true\);\n\s*break;/, 'asked once each time the app connects');
   assert.equal(main.match(/viewRequest\(\)/g).length, 1, 'and never polled');
   assert.match(main, /case 'orchestrator':\n\s*state\.orchestrator = orchestratorView\(message\);\n\s*renderTabs\(\);\n\s*renderOctoNav\(\);\n\s*renderStatusBar\(\);\n\s*if \(state\.active === OCTO_TAB\) renderOcto\(\);\n\s*break;/, 'the page is only painted while it is the one on screen');
   assert.match(main, /case 'orchestratorInstructions':\n\s*showInstructions\(message\);/);
@@ -5465,7 +5465,7 @@ test('every icon of the interface comes from the animated set of lucide and noth
   for (const line of icons.split('\n').filter((entry) => /^export const ICON_/.test(entry) && !/ICON_OCTO =/.test(entry))) assert.match(line, /= lucide(Static)?\(/, line.slice(0, 40));
   const offenders = [];
   for (const file of readdirSync(join(REPO, 'desktop/ui/js'))) {
-    if (file === 'icons.js' || file === 'pair.js' || file === 'usageview.js' || file === 'mascot.js') continue;
+    if (file === 'icons.js' || file === 'pair.js' || file === 'usageview.js' || file === 'mascot.js' || file === 'connectoricons.js') continue;
     if (/<svg/.test(readFileSync(join(REPO, 'desktop/ui/js', file), 'utf8'))) offenders.push(file);
   }
   assert.deepEqual(offenders, [], 'only the QR code, the usage rings and the bot mascots are drawn outside the set');
@@ -5819,7 +5819,7 @@ test('the Spend screen is a page of the app: a tab, a sidebar line above the pla
   assert.match(main, /send\(viewRequest\(\)\);\n\s*refreshSpendLine\(\);/, 'the sidebar figure is asked for as soon as the core says hello');
   assert.match(main, /setInterval\(\(\) => state\.overview && refreshSpendLine\(\), SPEND_REFRESH_MS\)/);
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<\/div>\s*<button id="open-spend" class="session-row spend-line"[^>]*><\/button>\s*<section id="usage"/, 'the line sits right above the plan usage');
+  assert.match(html, /<\/div>\s*<button id="open-connectors"[^>]*><\/button>\s*<button id="open-spend" class="session-row spend-line"[^>]*><\/button>\s*<section id="usage"/, 'the line sits right above the plan usage');
   assert.match(html, /<section id="spend-view" class="spend" hidden><\/section>/);
   const { SPEND_REFRESH_MS, SIDEBAR_DAYS, SPEND_PERIODS } = await import('../js/spendview.js');
   assert.ok(SPEND_REFRESH_MS >= 60_000, 'no polling faster than a minute');
@@ -6364,6 +6364,574 @@ test('the Groups sub-list, editor and chat are wired into the Bots page and spea
   const { PT, HUB, translateHub } = await import('../js/i18n.js');
   for (const text of ['Groups', 'New group', 'Create group', 'Archive', 'Restore', 'Search bots', '{name} is busy with another run and will answer next', 'Give the group a name', 'The lead must be one of the members']) assert.ok(Object.hasOwn(PT, text), text);
   for (const message of ['give the group a name', 'there is already a group with that name', 'this group is archived; restore it to talk to it', 'that group no longer exists', 'hand-off limit reached: the bots stop passing work to each other for this request', 'the group has too many answers in progress; wait for some to finish']) {
+    assert.ok(HUB.some(([pattern]) => pattern.test(message)), message);
+    assert.notEqual(translateHub('pt-BR', message), message, message);
+  }
+});
+
+const connectorCatalog = () => JSON.parse(rust('src/connectors/catalog.json'));
+
+test('every app of the catalog has a bundled official mark, or is listed as one without', async () => {
+  const { CONNECTOR_ICONS, NO_OFFICIAL_MARK, connectorIcon, hasConnectorIcon, iconTone } = await import('../js/connectoricons.js');
+  const ids = connectorCatalog().map((entry) => entry.id);
+  assert.equal(ids.length, 39);
+  for (const id of ids) assert.ok(hasConnectorIcon(id) || NO_OFFICIAL_MARK.includes(id), `no icon and not listed as without one: ${id}`);
+  for (const id of NO_OFFICIAL_MARK) assert.ok(ids.includes(id) && !hasConnectorIcon(id), `${id} is listed but has an icon or is not in the catalog`);
+  for (const id of Object.keys(CONNECTOR_ICONS)) assert.ok(ids.includes(id), `an icon for an app that is not in the catalog: ${id}`);
+  assert.equal(connectorIcon('custom-1'), null);
+  for (const key of ['__proto__', 'constructor', 'toString', '', null, undefined]) assert.equal(connectorIcon(key), null, String(key));
+  assert.equal(iconTone('#000000'), 'dark');
+  assert.equal(iconTone('#FFFFFF'), 'light');
+  assert.equal(iconTone('#F24E1E'), 'mid');
+  assert.equal(iconTone('not a color'), 'mid');
+});
+
+test('the bundled marks are plain path data: nothing from the network, nothing that can run', async () => {
+  const { CONNECTOR_ICONS, connectorIcon } = await import('../js/connectoricons.js');
+  for (const [id, icon] of Object.entries(CONNECTOR_ICONS)) {
+    assert.match(icon.box, /^[\d. ]+$/, `${id} view box`);
+    assert.ok(icon.paths.length > 0, id);
+    const paints = icon.color ? [icon.color] : icon.paths.map((path) => path[1]);
+    for (const paint of paints) assert.match(paint, /^#[0-9A-F]{6}$/, `${id} color`);
+    for (const path of icon.paths) assert.match(typeof path === 'string' ? path : path[0], /^[MmLlHhVvCcSsQqTtAaZzeE0-9.,\s-]+$/, `${id} path data`);
+    const marked = connectorIcon(id);
+    assert.match(marked.markup, /^<svg class="connector-glyph" aria-hidden="true" [^<>]*>(<path d="[^"<>]+" fill="[^"<>]+"\/>)+<\/svg>$/, id);
+    assert.doesNotMatch(marked.markup, /script|onload|onerror|href|<image|<use/i, id);
+  }
+  const mono = connectorIcon('github');
+  assert.equal(mono.color, '#181717');
+  assert.equal(mono.tone, 'dark');
+  const colored = connectorIcon('slack');
+  assert.equal(colored.color, null, 'a mark with several colors keeps each of them');
+  assert.match(colored.markup, /fill="#E3066A"/);
+});
+
+test('the sources note lists every app, the license and that the marks are trademarks', () => {
+  const note = readFileSync(join(REPO, 'desktop/ui/vendor/connectoricons/SOURCES.md'), 'utf8');
+  for (const entry of connectorCatalog()) assert.ok(note.includes(`| ${entry.id} |`), entry.id);
+  assert.match(note, /CC0 1\.0/);
+  assert.match(note, /trademark of its owner/);
+});
+
+test('the catalog is searched by name, id and category, and filtered by category chip', async () => {
+  const { ALL_CATEGORIES, categoriesOf, filterCatalog } = await import('../js/connectors.js');
+  const catalog = connectorCatalog();
+  assert.equal(filterCatalog(catalog, '', ALL_CATEGORIES).length, 39);
+  assert.deepEqual(filterCatalog(catalog, 'git', ALL_CATEGORIES).map((entry) => entry.id), ['github', 'gitlab']);
+  assert.deepEqual(filterCatalog(catalog, '  GITHUB ', ALL_CATEGORIES).map((entry) => entry.id), ['github']);
+  assert.deepEqual(filterCatalog(catalog, 'jira', ALL_CATEGORIES).map((entry) => entry.id), ['atlassian'].filter((id) => catalog.find((entry) => entry.id === id).name.toLowerCase().includes('jira')));
+  assert.deepEqual(filterCatalog(catalog, '', 'search').map((entry) => entry.id), ['exa', 'firecrawl', 'apify']);
+  assert.deepEqual(filterCatalog(catalog, 'fire', 'search').map((entry) => entry.id), ['firecrawl']);
+  assert.deepEqual(filterCatalog(catalog, 'fire', 'payments'), []);
+  assert.ok(filterCatalog(catalog, 'project management', ALL_CATEGORIES).every((entry) => entry.category === 'project_management'));
+  const categories = categoriesOf(catalog);
+  assert.equal(categories.length, 15);
+  assert.deepEqual(categories.slice(0, 3), ['developer', 'project_management', 'productivity']);
+  const known = new Set(rust('src/connectors.rs').match(/pub enum Category \{([\s\S]*?)\n\}/)[1].match(/\w+/g).map((name) => name.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase()));
+  for (const category of categories) assert.ok(known.has(category), category);
+});
+
+test('a connection decides the state of its card, and only connected ones count as working', async () => {
+  const { connectorState, isWorking, needsLoginCount, workingCount } = await import('../js/connectors.js');
+  const make = (id, status) => ({ id, name: id, status });
+  const all = [make('a', 'connected'), make('b', 'needs_login'), make('c', 'disabled'), make('d', 'connected')];
+  assert.equal(connectorState(null), 'available');
+  assert.deepEqual(all.map(connectorState), ['working', 'needsLogin', 'off', 'working']);
+  assert.equal(workingCount(all), 2, 'needs login and turned off ones are not counted');
+  assert.equal(needsLoginCount(all), 1);
+  assert.equal(workingCount([]), 0);
+  assert.equal(isWorking(all[1]), false);
+  assert.match(rust('src/connectors/connections.rs'), /#\[serde\(rename_all = "snake_case"\)\]\npub enum Status \{\n    Connected,\n    NeedsLogin,\n    Disabled,/);
+});
+
+test('every connector action sends the message of the phone protocol, and nothing else', async () => {
+  const { connectMessage, connectorsMessage, disconnectMessage, enabledMessage, testMessage } = await import('../js/connectors.js');
+  const protocol = rust('src/pwa/protocol.rs');
+  const literals = [
+    [connectorsMessage(), '{"type":"connectors"}'],
+    [connectMessage({ id: 'github' }), '{"type":"connectConnector","id":"github"}'],
+    [connectMessage({ url: 'https://x.example.com/mcp', name: 'Mine', auth: 'api_key', apiKey: 'k', header: 'X-Key' }), '{"type":"connectConnector","url":"https://x.example.com/mcp","name":"Mine","auth":"api_key","apiKey":"k","header":"X-Key"}'],
+    [disconnectMessage('github'), '{"type":"disconnectConnector","id":"github"}'],
+    [enabledMessage('github', false), '{"type":"setConnectorEnabled","id":"github","enabled":false}'],
+    [testMessage('github'), '{"type":"testConnector","id":"github"}'],
+  ];
+  for (const [message, text] of literals) {
+    assert.equal(JSON.stringify(message), text);
+    assert.ok(protocol.includes(`r#"${text}"#`), `the core does not parse ${text}`);
+  }
+  assert.deepEqual(connectMessage({ id: 'exa', apiKey: '', header: '', name: '' }), { type: 'connectConnector', id: 'exa' }, 'empty fields are not sent');
+});
+
+test('only computers with the connectors are asked, and an older remote computer is sent nothing', async (context) => {
+  const { connectorsCapable, CONNECTORS_SINCE } = await import('../js/connectors.js');
+  assert.equal(connectorsCapable('0.2.50', false), true, 'this computer always has them');
+  assert.equal(connectorsCapable('0.2.50', true), false);
+  assert.equal(connectorsCapable('', true), false);
+  assert.equal(connectorsCapable(CONNECTORS_SINCE, true), true);
+  assert.equal(connectorsCapable('0.3.0', true), true);
+  const { asked, connectors } = await paintConnectors(context);
+  connectors.initConnectors({ capable: () => false });
+  connectors.askConnectors();
+  assert.deepEqual(asked, [], 'nothing is sent to an older computer');
+  connectors.initConnectors({ capable: () => true });
+  connectors.askConnectors();
+  assert.deepEqual(asked, [{ type: 'connectors' }]);
+});
+
+test('the used-by text, the clocks and the sign-in check follow what the core says', async () => {
+  const { agoText, botsUsing, clockText, loginBaseline, loginDone, loginLeft, usedByText, LOGIN_WAIT_MS } = await import('../js/connectors.js');
+  const bots = [{ id: 1, name: 'Triage', connectors: ['github', 'linear'] }, { id: 2, name: 'Watch', connectors: ['github'] }, { id: 3, name: 'Docs', connectors: ['github'] }, { id: 4, name: 'Idle' }];
+  assert.equal(botsUsing(bots, 'github').length, 3);
+  assert.deepEqual(usedByText(bots, 'github'), { main: '3 bots', names: 'Triage, Watch +1' });
+  assert.deepEqual(usedByText(bots, 'linear'), { main: '1 bot', names: 'Triage' });
+  assert.deepEqual(usedByText(bots, 'sentry'), { main: 'No bots yet', names: 'turn it on in a bot' });
+  assert.equal(agoText(30_000), 'just now');
+  assert.equal(agoText(5 * 60_000), '5 min ago');
+  assert.equal(agoText(3 * 3_600_000), '3 h ago');
+  assert.equal(agoText(50 * 3_600_000), '2 d ago');
+  assert.equal(clockText(292_000), '4:52');
+  assert.equal(clockText(5_000), '0:05');
+  assert.equal(loginLeft(1000, 1000), LOGIN_WAIT_MS);
+  assert.equal(loginLeft(1000, 1000 + LOGIN_WAIT_MS + 9), 0);
+  const known = { id: 'linear', status: 'needs_login', updatedAt: 5 };
+  assert.equal(loginDone([], 'linear', null), false);
+  assert.equal(loginDone([{ ...known, status: 'connected' }], 'linear', null), true);
+  assert.equal(loginDone([known], 'linear', loginBaseline([known], 'linear')), false, 'still needs login');
+  assert.equal(loginDone([{ ...known, status: 'connected', updatedAt: 9 }], 'linear', loginBaseline([known], 'linear')), true);
+  assert.equal(loginDone([{ ...known, status: 'connected' }], 'linear', { status: 'connected', updatedAt: 5 }), false, 'the old connection is not a new login');
+});
+
+test('the toggles of the bot editor change only the connectors of the bot and save through updateBot', async () => {
+  const { MAX_BOT_CONNECTORS, botCanUseConnectors, botConnectorRows, botConnectorsCount, toggleBotConnector, BOT_CONNECTOR_KINDS } = await import('../js/connectors.js');
+  const { formOf, updateBotMessage } = await import('../js/bots.js');
+  assert.equal(MAX_BOT_CONNECTORS, Number(rust('src/bots.rs').match(/pub const MAX_CONNECTORS: usize = (\d+);/)[1]), 'the limit of the core');
+  assert.deepEqual(BOT_CONNECTOR_KINDS, ['claude', 'codex', 'opencode', 'kilo']);
+  const delivers = rust('src/connectors/deliver.rs').match(/pub fn supports\(kind: AgentKind\) -> bool \{\n    matches!\(kind, ([^)]*)\)/)[1].match(/AgentKind::(\w+)/g).map((name) => name.slice(11).toLowerCase());
+  assert.deepEqual(BOT_CONNECTOR_KINDS, delivers, 'the kinds that get connectors');
+  for (const kind of ['claude', 'codex', 'opencode', 'kilo']) assert.equal(botCanUseConnectors(kind), true, kind);
+  for (const kind of ['grok', 'qwen', 'kimi', 'pi', 'cursor', 'kiro', 'antigravity', 'terminal', '']) assert.equal(botCanUseConnectors(kind), false, kind);
+  const form = formOf(botView({ id: 7, connectors: ['github'] }));
+  form.connectors = toggleBotConnector(form.connectors, 'linear', true);
+  assert.deepEqual(updateBotMessage(7, form).bot.connectors, ['github', 'linear']);
+  form.connectors = toggleBotConnector(form.connectors, 'github', false);
+  assert.deepEqual(updateBotMessage(7, form).bot.connectors, ['linear']);
+  assert.deepEqual(toggleBotConnector(['linear'], 'linear', true), ['linear'], 'no duplicates');
+  assert.deepEqual(toggleBotConnector(['linear'], 'gone', false), ['linear']);
+  const full = Array.from({ length: MAX_BOT_CONNECTORS }, (_, at) => `c${at}`);
+  assert.equal(toggleBotConnector(full, 'extra', true).length, MAX_BOT_CONNECTORS, 'never over the limit of the core');
+  const connections = [
+    { id: 'github', name: 'GitHub', status: 'connected' },
+    { id: 'sentry', name: 'Sentry', status: 'needs_login' },
+    { id: 'notion', name: 'Notion', status: 'disabled' },
+  ];
+  const rows = botConnectorRows(connections, ['github', 'removed']);
+  assert.deepEqual(rows.map((row) => [row.id, row.state, row.on]), [['github', 'working', true], ['sentry', 'needsLogin', false], ['notion', 'off', false], ['removed', 'gone', true]]);
+  assert.deepEqual(botConnectorsCount(rows), { on: 1, of: 1 });
+});
+
+test('the bot editor shows toggles for the connectors, a way to connect more and a note for kinds that cannot use them', () => {
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.doesNotMatch(view, /Coming soon|bots-soon/);
+  assert.match(view, /if \(!botCanUseConnectors\(form\.agent\)\) \{/);
+  assert.match(view, /cannot use connectors yet\. Choose Claude, Codex, OpenCode or Kilo/);
+  assert.match(view, /form\.connectors = toggleBotConnector\(form\.connectors, row\.id, on\)/);
+  assert.match(view, /actions\.openPage\(CONNECTORS_TAB\)/);
+  assert.match(view, /askConnectors\(\);\n\s*painted = '';/, 'the connectors are fetched when the editor opens');
+  assert.match(view, /export function onBotsConnectors\(\) \{\n\s*if \(editor && screen\.name === 'edit'/);
+  assert.doesNotMatch(css, /\.bots-connectors \{[^}]*opacity/);
+  assert.match(css, /\.bots-connector \{/);
+});
+
+class ConnectorElement extends FakeElement {
+  constructor(tag) {
+    super(tag);
+    this.value = '';
+    this.type = '';
+    this.names = new Set();
+    this.classList = {
+      add: (name) => this.names.add(name),
+      remove: (...names) => names.forEach((name) => this.names.delete(name)),
+      toggle: () => {},
+      contains: (name) => this.names.has(name),
+    };
+  }
+
+  focus() {}
+
+  select() {}
+
+  closest() {
+    return null;
+  }
+
+  querySelector(selector) {
+    const [found] = this.all((node) => (selector.startsWith('.') ? node.className.split(' ').includes(selector.slice(1)) : selector === '[data-clock]' ? node.attributes.has('data-clock') : false));
+    return found || null;
+  }
+
+  get open() {
+    return this.opened === true;
+  }
+
+  showModal() {
+    this.opened = true;
+  }
+
+  close() {
+    this.opened = false;
+    const listener = this.listeners.get('close');
+    this.listeners.delete('close');
+    if (listener) listener();
+  }
+}
+
+async function paintConnectors(context) {
+  context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const view = new ConnectorElement('section');
+  const line = new ConnectorElement('button');
+  const dialog = new ConnectorElement('dialog');
+  const asked = [];
+  const copied = [];
+  globalThis.Node = FakeNode;
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '0ms' });
+  globalThis.window = {
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    __TAURI__: { core: { invoke: (_, args) => (asked.push(args.message), Promise.resolve()) } },
+    matchMedia: () => ({ matches: false }),
+  };
+  globalThis.document = {
+    activeElement: null,
+    createElement: (tag) => {
+      const created = new ConnectorElement(tag);
+      if (tag === 'template') Object.defineProperty(created, 'innerHTML', { set: (markup) => (created.content = { firstElementChild: new ConnectorElement(markup.slice(1, markup.indexOf(' '))) }) });
+      return created;
+    },
+    createTextNode: (text) => new FakeText(text),
+    getElementById: (id) => ({ 'connectors-view': view, 'open-connectors': line, dialog, toasts: Object.assign(new ConnectorElement('div'), { querySelectorAll: () => [] }) })[id],
+  };
+  Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: (text) => (copied.push(text), Promise.resolve()) } }, configurable: true });
+  const connectors = await import('../js/connectorsview.js');
+  const { state } = await import('../js/state.js');
+  const pages = await import('../js/connectors.js');
+  state.active = pages.CONNECTORS_TAB;
+  connectors.forgetConnectors();
+  connectors.initConnectors({ capable: () => true, bots: () => [], openPage: () => {} });
+  context.after(() => {
+    dialog.close();
+    state.active = null;
+    connectors.forgetConnectors();
+    delete globalThis.Node;
+    delete globalThis.getComputedStyle;
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.navigator;
+  });
+  const byClass = (name, root = view) => root.all((node) => node.className.split(' ').includes(name));
+  const press = (root, text) => {
+    const [button] = root.all((node) => node.tag === 'button' && node.text.trim() === text);
+    assert.ok(button, `no button "${text}"`);
+    button.listeners.get('click')({ currentTarget: button, target: button });
+  };
+  return { connectors, view, line, dialog, asked, copied, byClass, press, state };
+}
+
+const connectionOf = (id, status, extra = {}) => ({ id, name: id, url: `https://${id}.example.com/mcp`, transport: 'streamable_http', auth: 'oauth', status, scopes: [], expiresAt: null, createdAt: 1, updatedAt: 10, ...extra });
+const listing = (connections) => ({ type: 'connectors', catalog: connectorCatalog(), connections });
+const badgeOf = (card) => card.all((node) => node.className.split(' ').includes('connector-badge'))[0].text;
+const tileOf = (card) => card.all((node) => node.className.includes('connector-tile'))[0];
+
+test('the Connectors page draws a card per app with the real icon, the auth badge and the state of its connection', async (context) => {
+  const { connectors, asked, byClass } = await paintConnectors(context);
+  connectors.showConnectors();
+  assert.deepEqual(asked, [{ type: 'connectors' }], 'the page asks for the list when it opens');
+  assert.equal(byClass('bots-note').length, 1, 'waiting for the answer');
+  connectors.onConnectors(listing([connectionOf('github', 'connected', { name: 'GitHub' }), connectionOf('supabase', 'needs_login'), connectionOf('notion', 'disabled')]));
+  connectors.renderConnectors();
+  assert.equal(byClass('spend-title')[0].text, 'Connectors');
+  assert.match(byClass('spend-subtitle')[0].text, /1 connected · 1 needs login/);
+  const cards = byClass('connector-card');
+  assert.equal(cards.length, 39);
+  const card = (id) => cards.find((one) => one.dataset.id === id);
+  assert.equal(card('github').dataset.state, 'working');
+  assert.equal(card('supabase').dataset.state, 'needsLogin');
+  assert.equal(card('notion').dataset.state, 'off');
+  assert.equal(card('linear').dataset.state, 'available');
+  assert.equal(badgeOf(card('github')), 'OAuth');
+  assert.equal(badgeOf(card('exa')), 'No login');
+  assert.equal(badgeOf(card('context7')), 'API key');
+  const github = tileOf(card('github'));
+  assert.match(github.className, /branded/);
+  assert.equal(github.attributes.get('data-tone'), 'dark', 'a black mark is drawn in the light text color');
+  assert.equal(github.style.cssText, '--brand:#181717');
+  assert.doesNotMatch(tileOf(card('slack')).className, /branded/, 'a mark with its own colors is not tinted');
+  assert.match(card('supabase').text, /!Needs loginSign in/);
+  assert.match(card('github').text, /ConnectedManage/);
+  assert.match(card('linear').text, /Not connectedConnect/);
+});
+
+test('the sidebar line counts the connectors that work, and leaves out the ones that need login or are off', async (context) => {
+  const { connectors, line, state } = await paintConnectors(context);
+  connectors.renderConnectorsLine();
+  assert.equal(line.children[2].text, '–', 'nothing is known yet');
+  connectors.onConnectors(listing([connectionOf('github', 'connected'), connectionOf('linear', 'connected'), connectionOf('sentry', 'needs_login'), connectionOf('notion', 'disabled')]));
+  connectors.renderConnectorsLine();
+  assert.equal(line.children[1].text, 'Connectors');
+  assert.equal(line.children[2].text, '2 on');
+  assert.equal(line.attributes.get('aria-label'), 'Connectors · 2 connected');
+  assert.equal(line.attributes.get('aria-current'), 'true');
+  state.active = null;
+  connectors.onConnectors(listing([connectionOf('sentry', 'needs_login')]));
+  connectors.renderConnectorsLine();
+  assert.equal(line.children[2].text, '–', 'no connector works');
+  connectors.initConnectors({ capable: () => false });
+  connectors.renderConnectorsLine();
+  assert.equal(line.hidden, true, 'hidden for a computer that is too old');
+});
+
+test('the page of an older remote computer says so and the catalog is not drawn', async (context) => {
+  const { connectors, view, byClass } = await paintConnectors(context);
+  connectors.initConnectors({ capable: () => false });
+  connectors.renderConnectors();
+  assert.equal(byClass('connector-card').length, 0);
+  assert.match(view.text, /This computer runs an older Octo/);
+});
+
+test('the OAuth dialog goes from start to waiting with a link to copy, and ends when the connection shows up', async (context) => {
+  const { connectors, dialog, asked, copied, byClass, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([connectionOf('linear', 'needs_login', { updatedAt: 5 })]));
+  connectors.connectEntry('linear');
+  assert.equal(dialog.open, true);
+  assert.ok(dialog.names.has('connector-dialog'));
+  assert.match(dialog.text, /You sign in on mcp\.linear\.app\. Octo never sees your password/);
+  assert.deepEqual(asked, [], 'nothing is sent before the user continues');
+  press(dialog, 'Continue in your browser');
+  assert.deepEqual(asked.at(-1), { type: 'connectConnector', id: 'linear' });
+  assert.match(dialog.text, /Finish signing in on mcp\.linear\.app/);
+  assert.equal(byClass('connector-link', dialog).length, 0, 'the link comes when the core gives it');
+  connectors.onConnectorLogin({ type: 'connectorLogin', id: 'linear', url: 'https://linear.app/oauth/authorize?state=1' });
+  const link = byClass('connector-link-url', dialog)[0];
+  assert.equal(link.attributes.get('value'), 'https://linear.app/oauth/authorize?state=1');
+  assert.equal(link.attributes.get('readonly'), '');
+  press(dialog, 'Copy');
+  assert.deepEqual(copied, ['https://linear.app/oauth/authorize?state=1']);
+  context.mock.timers.tick(2000);
+  assert.deepEqual(asked.at(-1), { type: 'connectors' }, 'the list is polled while it waits');
+  connectors.onConnectors(listing([connectionOf('linear', 'needs_login', { updatedAt: 5 })]));
+  assert.match(dialog.text, /Finish signing in/, 'an old connection is not the new login');
+  connectors.onConnectors(listing([connectionOf('linear', 'connected', { updatedAt: 99 })]));
+  assert.match(dialog.text, /Connected/);
+  assert.deepEqual(asked.at(-1), { type: 'testConnector', id: 'linear' }, 'its tools are counted');
+  connectors.onConnectorTest({ type: 'connectorTest', id: 'linear', tools: 23 });
+  assert.match(dialog.text, /23 tools available to your bots/);
+  press(dialog, 'Close');
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.names.has('connector-dialog'), false);
+});
+
+test('the OAuth dialog fails when the core refuses, when the link expires, and can be tried again', async (context) => {
+  const { connectors, dialog, asked, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([]));
+  connectors.connectEntry('github');
+  press(dialog, 'Continue in your browser');
+  assert.equal(connectors.connectorNotice({ type: 'notice', tone: 'warn', text: 'could not find how to sign in to api.githubcopilot.com' }), true, 'the notice is shown in the dialog');
+  assert.match(dialog.text, /could not find how to sign in/);
+  press(dialog, 'Try again');
+  assert.equal(asked.filter((message) => message.type === 'connectConnector').length, 2);
+  connectors.onConnectorLogin({ type: 'connectorLogin', id: 'github', url: 'https://github.com/login/oauth' });
+  assert.equal(connectors.connectorNotice({ type: 'notice', tone: 'warn', text: 'unrelated' }), false, 'once the browser is open an unrelated notice is not ours');
+  const { LOGIN_WAIT_MS } = await import('../js/connectors.js');
+  const realNow = Date.now;
+  Date.now = () => realNow() + LOGIN_WAIT_MS + 1000;
+  context.after(() => {
+    Date.now = realNow;
+  });
+  context.mock.timers.tick(1000);
+  assert.match(dialog.text, /The sign-in link expired/);
+});
+
+const textInputs = (dialog) => dialog.all((node) => node.tag === 'input' && node.attributes.get('type') === 'text');
+
+test('the API key dialog validates, sends the key once, clears it, tests the server and shows the tools', async (context) => {
+  const { connectors, dialog, asked, byClass, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([]));
+  connectors.openPasteUrl();
+  assert.match(dialog.text, /Paste an MCP URL/);
+  assert.match(dialog.text, /Stored in your system keychain\. Never written to a bot folder or to logs\./);
+  const [name, url, header] = textInputs(dialog);
+  const key = byClass('connector-key', dialog)[0];
+  assert.equal(key.attributes.get('type'), 'password', 'the key is masked');
+  press(dialog, 'Test & save');
+  assert.match(byClass('connector-problem', dialog)[0].text, /Paste the address of the MCP server/);
+  url.value = 'http://127.0.0.1:8931';
+  url.listeners.get('input')({ target: url });
+  name.value = 'Fake wiki';
+  name.listeners.get('input')({ target: name });
+  press(dialog, 'Test & save');
+  assert.match(byClass('connector-problem', dialog)[0].text, /Give the API key/);
+  assert.deepEqual(asked, [], 'nothing is sent while the form is not valid');
+  key.value = 'sk-fake-key-123456';
+  header.value = 'X-Api-Key';
+  header.listeners.get('input')({ target: header });
+  press(dialog, 'Test & save');
+  assert.deepEqual(asked, [{ type: 'connectConnector', url: 'http://127.0.0.1:8931', name: 'Fake wiki', auth: 'api_key', apiKey: 'sk-fake-key-123456', header: 'X-Api-Key' }]);
+  assert.equal(key.value, '', 'the key is gone from the field as soon as it is sent');
+  const everything = JSON.stringify([dialog.all((node) => node.tag === 'input').map((node) => [node.value, [...node.attributes]]), dialog.text]);
+  assert.doesNotMatch(everything, /sk-fake-key-123456/, 'the key is not on the page anywhere');
+  assert.match(dialog.text, /Saving…/);
+  connectors.onConnectors(listing([connectionOf('custom-1', 'connected', { url: 'http://127.0.0.1:8931', name: 'Fake wiki', auth: 'api_key', header: 'X-Api-Key' })]));
+  assert.deepEqual(asked.at(-1), { type: 'testConnector', id: 'custom-1' });
+  assert.match(dialog.text, /Testing the server…/);
+  connectors.onConnectorTest({ type: 'connectorTest', id: 'custom-1', tools: 12 });
+  assert.match(byClass('connector-result', dialog)[0].text, /Connected · 12 tools/);
+  assert.equal(JSON.stringify(asked).split('sk-fake-key-123456').length - 1, 1, 'the key travels in exactly one message');
+  press(dialog, 'Done');
+  assert.equal(dialog.open, false);
+});
+
+test('a key that the core or the server refuses is shown in the dialog and the connector it created is removed again', async (context) => {
+  const { connectors, dialog, asked, byClass, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([]));
+  connectors.openPasteUrl();
+  const [, url] = textInputs(dialog);
+  url.value = 'https://wiki.example.com/mcp';
+  url.listeners.get('input')({ target: url });
+  byClass('connector-key', dialog)[0].value = 'wrong';
+  press(dialog, 'Test & save');
+  assert.equal(connectors.connectorNotice({ type: 'notice', tone: 'warn', text: 'the URL must use https (http is accepted only for localhost)' }), true);
+  assert.match(byClass('connector-problem', dialog)[0].text, /the URL must use https/, 'the message of the core is shown under the form');
+  assert.deepEqual(asked.filter((message) => message.type === 'disconnectConnector'), [], 'nothing was saved yet');
+  assert.equal(byClass('connector-key', dialog)[0].value, '', 'the key has to be typed again');
+  byClass('connector-key', dialog)[0].value = 'wrong';
+  press(dialog, 'Test & save');
+  connectors.onConnectors(listing([connectionOf('custom-2', 'connected', { url: 'https://wiki.example.com/mcp', auth: 'api_key' })]));
+  assert.deepEqual(asked.at(-1), { type: 'testConnector', id: 'custom-2' });
+  assert.equal(connectors.connectorNotice({ type: 'notice', tone: 'warn', text: 'custom-2 did not accept the saved login' }), true);
+  assert.deepEqual(asked.at(-1), { type: 'disconnectConnector', id: 'custom-2' }, 'a connector that failed its test is not kept');
+  assert.match(byClass('connector-problem', dialog)[0].text, /did not accept the saved login/);
+});
+
+test('a catalog app with an API key opens the key dialog with its address fixed', async (context) => {
+  const { connectors, dialog, asked, byClass, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([]));
+  connectors.connectEntry('context7');
+  assert.match(dialog.text, /Context7/);
+  assert.match(dialog.text, /https:\/\/mcp\.context7\.com\/mcp/);
+  assert.equal(textInputs(dialog).length, 1, 'only the header field is typed, the address is text');
+  byClass('connector-key', dialog)[0].value = 'ctx-key';
+  press(dialog, 'Test & save');
+  assert.deepEqual(asked, [{ type: 'connectConnector', id: 'context7', auth: 'api_key', apiKey: 'ctx-key' }]);
+});
+
+test('an app without login connects at once, with no dialog', async (context) => {
+  const { connectors, dialog, asked } = await paintConnectors(context);
+  connectors.onConnectors(listing([]));
+  connectors.connectEntry('exa');
+  assert.deepEqual(asked, [{ type: 'connectConnector', id: 'exa' }]);
+  assert.equal(dialog.open, false);
+});
+
+test('the connected list shows the status, tools, bots, last check, and tests, turns off and disconnects through the core', async (context) => {
+  const { connectors, asked, byClass, press } = await paintConnectors(context);
+  connectors.initConnectors({ bots: () => [{ id: 1, name: 'Triage', connectors: ['github'] }, { id: 2, name: 'Watch', connectors: ['github'] }] });
+  connectors.onConnectors(listing([connectionOf('github', 'connected', { name: 'GitHub' }), connectionOf('supabase', 'needs_login', { name: 'Supabase' }), connectionOf('notion', 'disabled', { name: 'Notion' })]));
+  connectors.renderConnectors();
+  const [, connectedTab] = byClass('segmented')[0].all((node) => node.tag === 'button');
+  assert.match(connectedTab.text, /Connected3/);
+  const manage = byClass('connector-card').find((card) => card.dataset.id === 'github').all((node) => node.tag === 'button')[0];
+  manage.listeners.get('click')();
+  const rowOf = (id) => byClass('connector-row').find((row) => row.dataset.id === id);
+  assert.deepEqual(byClass('connector-row').filter((row) => row.dataset.id).map((row) => [row.dataset.id, row.dataset.state]), [['github', 'working'], ['supabase', 'needsLogin'], ['notion', 'off']]);
+  assert.match(rowOf('github').text, /2 bots/);
+  assert.match(rowOf('github').text, /Triage, Watch/);
+  press(rowOf('github'), 'Test');
+  assert.deepEqual(asked.at(-1), { type: 'testConnector', id: 'github' });
+  assert.match(rowOf('github').text, /Testing…/);
+  connectors.onConnectorTest({ type: 'connectorTest', id: 'github', tools: 41 });
+  connectors.renderConnectors();
+  assert.match(rowOf('github').text, /41/);
+  assert.match(rowOf('github').text, /just now/);
+  const flip = rowOf('github').all((node) => node.attributes.get('role') === 'switch')[0];
+  assert.equal(flip.attributes.get('aria-checked'), 'true');
+  flip.listeners.get('click')({ currentTarget: flip });
+  context.mock.timers.tick(500);
+  assert.deepEqual(asked.at(-1), { type: 'setConnectorEnabled', id: 'github', enabled: false });
+  assert.equal(rowOf('supabase').all((node) => node.attributes.get('role') === 'switch').length, 0, 'a connector that needs login cannot be switched on');
+  assert.match(rowOf('supabase').text, /Sign in again/);
+  const idle = rowOf('notion').all((node) => node.tag === 'button' && node.text === 'Test')[0];
+  assert.equal(idle.attributes.get('disabled'), '', 'a connector that is off cannot be tested');
+  assert.equal(rowOf('notion').all((node) => node.attributes.get('role') === 'switch')[0].attributes.get('aria-checked'), 'false');
+});
+
+test('a test that fails is marked on its row', async (context) => {
+  const { connectors, byClass, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([connectionOf('github', 'connected', { name: 'GitHub' })]));
+  connectors.renderConnectors();
+  const card = byClass('connector-card').find((one) => one.dataset.id === 'github');
+  if (card) card.all((node) => node.tag === 'button')[0].listeners.get('click')();
+  press(byClass('connector-row').find((row) => row.dataset.id === 'github'), 'Test');
+  assert.equal(connectors.connectorNotice({ type: 'notice', tone: 'warn', text: 'the server answered 500' }), false, 'the toast still shows it');
+  connectors.renderConnectors();
+  assert.match(byClass('connector-row').find((row) => row.dataset.id === 'github').text, /failed just now/);
+});
+
+test('the Connectors page is wired as a tab, a sidebar line above Spend, and the messages of the core', () => {
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  assert.match(main, /connectors: \{ label: t\('Connectors'\), icon: ICON_PLUG, render: showConnectors \}/);
+  assert.match(main, /const VIEWS = \[[^\]]*'connectors-view'[^\]]*\]/);
+  assert.match(main, /case 'connectors':\n\s*onConnectors\(message\);/);
+  assert.match(main, /case 'connectorLogin':\n\s*onConnectorLogin\(message\);/);
+  assert.match(main, /case 'connectorTest':\n\s*onConnectorTest\(message\);/);
+  assert.match(main, /if \(!connectorNotice\(message\)\) toast\(hubText\(message\.text\), message\.tone\);/);
+  assert.match(main, /\$\('open-connectors'\)\.addEventListener\('click', \(\) => openPage\(CONNECTORS_TAB\)\);/);
+  assert.match(main, /refreshSpendLine\(\);\n\s*askConnectors\(\);/, 'the count is asked for as soon as the core says hello');
+  assert.match(main, /setInterval\(\(\) => state\.overview && askConnectors\(\), CONNECTORS_REFRESH_MS\)/);
+  assert.match(main, /initConnectors\(\{ bots: botsList, openPage, capable: \(\) => connectorsCapable\(state\.version, REMOTE\) \}\)/);
+  assert.match(main, /onBotsConnectors\(\);/);
+  assert.match(html, /<button id="open-connectors" class="session-row spend-line connectors-line"[^>]*><\/button>\s*<button id="open-spend"/, 'the line sits right above Spend');
+  assert.match(html, /<section id="connectors-view" class="spend connectors" hidden><\/section>/);
+  const protocol = rust('src/pwa/protocol.rs');
+  for (const type of ['connectors', 'connectorLogin', 'connectorTest']) assert.ok(protocol.includes(`"type":"${type}"`) || protocol.includes(`"${type}"`), type);
+});
+
+test('the Connectors page never logs or keeps a key, and puts nothing but bundled data into markup', () => {
+  const view = readFileSync(join(REPO, 'desktop/ui/js/connectorsview.js'), 'utf8');
+  assert.doesNotMatch(view, /console\./);
+  assert.doesNotMatch(view, /localStorage|sessionStorage|storage\./);
+  assert.doesNotMatch(view, /innerHTML|html:/, 'no markup is built from text');
+  assert.match(view, /refs\.key\.value = '';/);
+  assert.doesNotMatch(view, /values\.(key|apiKey)/, 'the key is never kept in the state of the dialog');
+  assert.match(view, /svg\(icon\.markup\)/, 'the only markup is the bundled mark');
+  assert.doesNotMatch(readFileSync(join(REPO, 'desktop/ui/js/connectoricons.js'), 'utf8'), /fetch\(|XMLHttpRequest|import\(/);
+});
+
+test('the Connectors page is in Portuguese, including the messages of the core', async () => {
+  const { PT, HUB, translateHub } = await import('../js/i18n.js');
+  for (const file of ['connectors.js', 'connectorsview.js']) {
+    const source = readFileSync(join(REPO, `desktop/ui/js/${file}`), 'utf8');
+    for (const [, key] of source.matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)) assert.ok(Object.hasOwn(PT, key), `no Portuguese for: ${key}`);
+  }
+  const bots = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8').split('function connectorsControl() {')[1].split('function editorScreen() {')[0];
+  for (const [, key] of bots.matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)) assert.ok(Object.hasOwn(PT, key), `no Portuguese for: ${key}`);
+  assert.equal(PT['Test & save'], 'Testar e salvar');
+  assert.equal(PT.Connectors, 'Conectores');
+  for (const message of [
+    'the URL is empty',
+    'the URL must start with https://',
+    'the URL must use https (http is accepted only for localhost)',
+    'the URL must not contain credentials',
+    'the URL must not have a fragment',
+    '"localhost2" is not a public host name',
+    'give the API key',
+    'the header name can only have letters, digits and dashes',
+    'that connector is disabled',
+    'that connector is not connected',
+    'too many connectors; remove some first',
+    '"foo" is not in the catalog; add it with its URL',
+    'custom-1 did not accept the saved login',
+    'a bot can have up to 20 connectors',
+  ]) {
     assert.ok(HUB.some(([pattern]) => pattern.test(message)), message);
     assert.notEqual(translateHub('pt-BR', message), message, message);
   }

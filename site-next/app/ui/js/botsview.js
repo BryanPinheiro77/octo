@@ -1,4 +1,6 @@
 import { askModelsOf } from './composer.js';
+import { botConnectorRows, botConnectorsCount, botCanUseConnectors, toggleBotConnector, CONNECTORS_TAB } from './connectors.js';
+import { askConnectors, connectorCheck, connectorTile, connectorsList, connectorsLoaded } from './connectorsview.js';
 import { activeDevice } from './device.js';
 import { confirm } from './dialogs.js';
 import { $, h, svg } from './dom.js';
@@ -140,6 +142,10 @@ export function onBot(view) {
 export function onBotChat(message) {
   if (!message || message.id === undefined || !Array.isArray(message.messages)) return;
   store.chats.set(message.id, mergeChat(store.chats.get(message.id) || [], message.messages));
+}
+
+export function onBotsConnectors() {
+  if (editor && screen.name === 'edit' && state.active === BOTS_TAB) redrawEditor();
 }
 
 export function onBotsModels(kind) {
@@ -468,6 +474,7 @@ function openEditor(bot) {
     serial: 0,
   };
   askModelsOf(form.agent);
+  askConnectors();
   painted = '';
 }
 
@@ -632,6 +639,31 @@ function saveEditor() {
   ask(id === null ? null : id);
 }
 
+function connectorsControl() {
+  const { form } = editor;
+  const title = h('strong', null, t('Connectors'));
+  if (!botCanUseConnectors(form.agent)) {
+    return h('div', { class: 'bots-connectors' }, h('div', { class: 'bots-connectors-head' }, title), h('p', { class: 'bots-hint bots-connectors-note' }, t('{agent} cannot use connectors yet. Choose Claude, Codex, OpenCode or Kilo for a bot that needs them.', { agent: label(form.agent) })));
+  }
+  const rows = botConnectorRows(connectorsList(), form.connectors);
+  const counts = botConnectorsCount(rows);
+  const items = rows.map((row) => {
+    const check = connectorCheck(row.id);
+    const sub = row.state === 'needsLogin' ? t('needs login') : row.state === 'off' ? t('turned off') : row.state === 'gone' ? t('not connected') : check && check.ok ? t('{count} tools', { count: check.tools }) : t('connected');
+    const usable = row.state === 'working' || row.state === 'gone';
+    return h(
+      'div',
+      { class: `bots-connector${row.state === 'needsLogin' ? ' warn' : ''}`, dataset: { id: row.id } },
+      connectorTile(row.id, row.name, true),
+      h('span', { class: 'bots-connector-text' }, h('strong', null, row.name), h('span', { class: `bots-hint${row.state === 'needsLogin' ? ' t-yellow' : ''}` }, sub)),
+      usable || row.on ? toggle(row.on, (on) => { form.connectors = toggleBotConnector(form.connectors, row.id, on); redrawEditor(); }, t('{name} for this bot', { name: row.name })) : null,
+    );
+  });
+  const empty = connectorsLoaded() && !rows.length ? h('p', { class: 'bots-hint bots-connectors-note' }, t('No app is connected yet.')) : null;
+  const foot = h('div', { class: 'bots-connectors-foot' }, h('button', { class: 'link-button', type: 'button', onclick: () => actions.openPage(CONNECTORS_TAB) }, `+ ${t('Connect more apps')}`), connectorsLoaded() ? h('span', { class: 'bots-hint' }, t('{on} of {of} on for this bot', { on: counts.on, of: counts.of })) : null);
+  return h('div', { class: 'bots-connectors' }, h('div', { class: 'bots-connectors-head' }, title, h('span', { class: 'bots-hint' }, t('apps this bot can use'))), ...items, empty, foot);
+}
+
 function editorScreen() {
   const { bot, form } = editor;
   const shown = { id: bot ? bot.id : 0, avatarSeed: editor.avatar.seed, avatarColor: editor.avatar.color };
@@ -653,7 +685,7 @@ function editorScreen() {
   const name = h('input', { class: 'field', type: 'text', spellcheck: 'false', value: form.name, 'data-field': 'name', maxlength: String(MAX_BOT_NAME), placeholder: t('Morning triage'), oninput: (event) => { form.name = event.target.value; } });
   const instructions = h('textarea', { class: 'field bots-instructions', 'data-field': 'instructions', spellcheck: 'false', placeholder: t('What should the bot do on each run?'), oninput: (event) => { form.instructions = event.target.value; } }, form.instructions);
   const memory = h('div', { class: 'bots-memory' }, h('div', { class: 'bots-memory-text' }, h('strong', null, t('Memory')), h('span', { class: 'bots-hint' }, t('A notes file the bot reads and updates between runs'))), toggle(form.memory, (on) => { form.memory = on; redrawEditor(); }, t('Memory')));
-  const connectors = h('div', { class: 'bots-connectors' }, h('div', null, h('strong', null, t('Connectors')), h('p', { class: 'bots-hint' }, t('Gmail, Slack and more are coming soon.'))), h('span', { class: 'bots-soon' }, t('Coming soon')));
+  const connectors = connectorsControl();
   return [
     head,
     h('p', { class: 'bots-problem', role: 'alert' }, editor.problem),

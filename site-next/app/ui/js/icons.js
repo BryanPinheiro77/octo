@@ -97,3 +97,6 @@ export const ICON_BOT = lucide('bot', 14, 2, '<path d="M12 8V4H8"/><rect width="
 export const ICON_PLAY = lucideStatic(12, 2.2, '<polygon points="6 3 20 12 6 21 6 3"/>');
 export const ICON_ARROW_UP = lucideStatic(16, 2.4, '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>');
 export const ICON_ARROW_UP_RIGHT = lucideStatic(12, 2.2, '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>');
+export const ICON_PLUG = lucideStatic(14, 2, '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>');
+export const ICON_LINK = lucideStatic(14, 2, '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>');
+export const ICON_LOCK = lucideStatic(14, 2, '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>');
