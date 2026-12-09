@@ -308,7 +308,7 @@ function shortcutField(value, onSet, label) {
 
 function captureShortcut(value, onSet) {
   const caps = h('div', { class: 'keycaps idle', role: 'status', 'aria-live': 'polite' }, ...keycapRow(value));
-  const hint = h('p', { class: 'keycap-hint' }, t('Press the keys together, then let go.'));
+  const hint = h('p', { class: 'keycap-hint' }, t('Press one key or a few together, then let go.'));
   const save = h('button', { class: 'button primary', type: 'button', disabled: true }, t('Save'));
   const held = new Set();
   let pressed = [];
@@ -328,7 +328,7 @@ function captureShortcut(value, onSet) {
     show(pressed, false);
     caps.classList.toggle('invalid', !chord);
     hint.classList.toggle('error', !chord);
-    hint.textContent = chord ? t('Looks good. Save it, or press other keys.') : t('Use Ctrl, Alt, Shift or Win with one more key.');
+    hint.textContent = chord ? t('Looks good. Save it, or press other keys.') : t('Use one key like F9 or Ctrl, or Ctrl, Alt, Shift or Win with one more key.');
     save.disabled = !chord;
     pressed = [];
   };
@@ -348,7 +348,7 @@ function captureShortcut(value, onSet) {
     if (!pressed.includes(token)) pressed.push(token);
     caps.classList.remove('invalid');
     hint.classList.remove('error');
-    hint.textContent = t('Press the keys together, then let go.');
+    hint.textContent = t('Press one key or a few together, then let go.');
     show(pressed, true);
   };
   const onUp = (event) => {

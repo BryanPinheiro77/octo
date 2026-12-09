@@ -611,6 +611,11 @@ assert run(["press", 0.1, "release", 0.1, "press", 0.1, "release", 9.0]) == ["st
 latched_then_tap = ["press", 0.1, "release", 0.1, "press", 0.1, "release", 9.0, "press", 0.1, "release"]
 assert run(latched_then_tap) == ["start", "stop"], "the next tap ends a latch"
 assert run(["press", 0.1, "release", "lapse"]) == ["start", "stop"], "a lone tap ends like a short hold"
+assert run(["press", 0.2, "cancel", 0.2, "release"]) == ["start", "cancel"], "another key during a one-key shortcut drops the recording"
+assert run(["press", "cancel", "release", 1.0, "press", 1.0, "release"]) == ["start", "cancel", "start", "stop"], "the shortcut works again after a cancel"
+assert run(["press", 0.1, "release", 0.1, "press", "cancel", "release", 1.0]) == ["start", "cancel"], "a cancel also ends a latch"
+assert sidecar.normalize_shortcut("<f9>") == "<f9>", "one function key is a whole shortcut"
+assert sidecar.normalize_shortcut("<ctrl>") == "<ctrl>", "one modifier is a whole shortcut"
 assert sidecar.languages_of("pt, en") == ["pt", "en"]
 assert sidecar.languages_of("") == []
 assert sidecar.normalize_shortcut("<ctrl>+<shift>+space") == "<ctrl>+<shift>+<space>", "an old saved shortcut still parses"

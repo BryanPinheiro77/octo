@@ -476,9 +476,9 @@ export const PT = {
   'Hold it to dictate while held, or tap it twice to keep dictating until the next tap. Click to change it.':
     'Segure para ditar enquanto segura, ou toque duas vezes para continuar ditando até o próximo toque. Clique para trocar.',
   'Set the shortcut': 'Definir o atalho',
-  'Press the keys together, then let go.': 'Pressione as teclas juntas e depois solte.',
+  'Press one key or a few together, then let go.': 'Pressione uma tecla ou algumas juntas e depois solte.',
   'Looks good. Save it, or press other keys.': 'Ficou bom. Salve, ou pressione outras teclas.',
-  'Use Ctrl, Alt, Shift or Win with one more key.': 'Use Ctrl, Alt, Shift ou Win com mais uma tecla.',
+  'Use one key like F9 or Ctrl, or Ctrl, Alt, Shift or Win with one more key.': 'Use uma tecla como F9 ou Ctrl, ou Ctrl, Alt, Shift ou Win com mais uma tecla.',
   'Hold it to dictate while held, or tap it twice to keep dictating until the next tap.':
     'Segure para ditar enquanto segura, ou toque duas vezes para continuar ditando até o próximo toque.',
   'What the microphone hears': 'O que o microfone ouve',

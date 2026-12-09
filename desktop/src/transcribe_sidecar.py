@@ -317,6 +317,16 @@ class Session:
             emit(error=str(error))
         emit(status="ready")
 
+    def cancel(self):
+        if not self._listening:
+            return
+        self._listening = False
+        try:
+            self._recorder.stop()
+        except Exception as error:  # noqa: BLE001
+            log("cancel failed:", repr(error))
+        emit(status="ready")
+
     def toggle(self):
         if self._listening:
             self.stop()
@@ -381,6 +391,17 @@ class Gesture:
             self._pending.daemon = True
             self._pending.start()
 
+    def cancel(self):
+        with self._lock:
+            if self._ending:
+                return
+            if self._pending is not None:
+                self._pending.cancel()
+                self._pending = None
+            self._latched = False
+            self._ending = True
+            self._send("cancel")
+
     def _lapse(self):
         with self._lock:
             if self._pending is None:
@@ -412,7 +433,11 @@ class Shortcut:
 
     def _on_press(self, key):
         key = self._listener.canonical(key)
-        if key not in self._keys or self._paused.is_set():
+        if self._paused.is_set():
+            return
+        if key not in self._keys:
+            if self._held and len(self._keys) == 1:
+                self._gesture.cancel()
             return
         self._down.add(key)
         if not self._held and self._down >= self._keys:
@@ -466,6 +491,8 @@ def serve(args):
                 session.start()
             elif word == "stop":
                 session.stop()
+            elif word == "cancel":
+                session.cancel()
 
     threading.Thread(target=drain, name="octo-transcribe-worker", daemon=True).start()
     emit(status="ready")
