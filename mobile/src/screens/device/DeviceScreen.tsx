@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Device } from '../../core/devices';
 import { changeDevice, findDevice } from '../../core/devices';
 import { BotsFeed, botsCapable } from '../../core/bots';
+import { ConnectorsFeed, connectorsCapable } from '../../core/connectors';
 import { openFile } from '../../core/files';
 import { buzz } from '../../core/haptics';
 import type { DeviceLink } from '../../core/link';
@@ -39,6 +40,7 @@ import { Bots, BotsEntry } from './Bots';
 import { Chat } from './Chat';
 import type { ComposerHandle } from './Composer';
 import { Composer } from './Composer';
+import { Connectors, ConnectorsEntry } from './Connectors';
 import type { DeviceScope } from './context';
 import { DeviceContext } from './context';
 import { Header } from './Header';
@@ -101,6 +103,9 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
   const bots = useMemo(() => new BotsFeed(link), [link]);
   useEffect(() => () => bots.dispose(), [bots]);
 
+  const connectors = useMemo(() => new ConnectorsFeed(link), [link]);
+  useEffect(() => () => connectors.dispose(), [connectors]);
+
   const scope = useMemo<DeviceScope>(() => ({ device, link, workspace }), [device, link, workspace]);
   const chat = useStore(workspace.chat);
   scopeRef.current = scope;
@@ -111,6 +116,7 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
   const octoReady = useSelect(workspace.octo.view, view => Boolean(view && gateOf(view) === 'ready'));
   const month = useSelect(spend.store, state => state.month);
   const botsShown = useSelect(bots.store, state => state.screen !== null);
+  const connectorsShown = useSelect(connectors.store, state => state.open);
 
   useEffect(() => {
     if (wanted !== undefined) workspace.openAgent(wanted);
@@ -125,8 +131,9 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
     if (phase === 'live') {
       spend.prefetch();
       bots.prefetch();
+      connectors.prefetch();
     }
-  }, [spend, bots, phase]);
+  }, [spend, bots, connectors, phase]);
 
   useEffect(() => {
     if (!spending) return undefined;
@@ -138,6 +145,7 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       const shown = workspace.store.get().view;
       if (botsShown) bots.back();
+      else if (connectorsShown) connectors.close();
       else if (spending) setSpending(false);
       else if (shown === 'agent') workspace.leaveAgent();
       else if (shown === 'octo') workspace.leaveOcto();
@@ -145,7 +153,7 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
       return true;
     });
     return () => back.remove();
-  }, [workspace, onBack, spending, bots, botsShown]);
+  }, [workspace, onBack, spending, bots, botsShown, connectors, connectorsShown]);
 
   const stopped = STOPPED[phase];
   if (stopped) return <Pair kind={stopped} replace={device.id} onBack={onBack} onPaired={onPaired} onRetry={() => link.retryNow()} />;
@@ -157,6 +165,8 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
     };
     return <Bots feed={bots} host={overview ? overview.host : device.name} previews={state.previews} now={link.now()} onAgent={openAgent} />;
   }
+
+  if (connectorsShown) return <Connectors feed={connectors} host={overview ? overview.host : device.name} />;
 
   if (spending) return <Spend feed={spend} host={overview ? overview.host : device.name} onBack={() => setSpending(false)} />;
 
@@ -227,6 +237,7 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
                     <Needs agents={list} previews={state.previews} now={now} />
                     {octoCapable(link.version) ? <OctoEntry /> : null}
                     {botsCapable(link.version) ? <BotsEntry feed={bots} /> : null}
+                    {connectorsCapable(link.version) ? <ConnectorsEntry feed={connectors} /> : null}
                     <Rings entries={usage || []} now={now} spending={spend.capable() ? { text: entryText(month), onOpen: () => setSpending(true) } : undefined} onOpen={() => openUsage(link)} />
                     <Viewbar layout={layout} agents={list} onLayout={setLayout} />
                     {chosen && list.length && !shown.length ? (

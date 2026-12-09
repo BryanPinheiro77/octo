@@ -368,6 +368,25 @@ export type BotChatMsg = { type: 'botChat'; id: number; messages: BotMessage[] }
 export type GroupsMsg = { type: 'groups'; groups: GroupView[] };
 export type GroupMsg = { type: 'group' } & GroupView;
 export type GroupChatMsg = { type: 'groupChat'; id: number; messages: GroupMessage[] };
+export type ConnectorStatus = 'connected' | 'needs_login' | 'disabled';
+export type ConnectorAuth = 'oauth' | 'api_key' | 'none';
+export type CatalogEntry = { id: string; name: string; category: string; url: string; transport: string; auth: ConnectorAuth; docs: string };
+export type ConnectionView = {
+  id: string;
+  name: string;
+  url: string;
+  transport: string;
+  auth: ConnectorAuth;
+  status: ConnectorStatus;
+  header?: string;
+  scopes: string[];
+  expiresAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+};
+export type ConnectorsMsg = { type: 'connectors'; catalog: CatalogEntry[]; connections: ConnectionView[] };
+export type ConnectorLoginMsg = { type: 'connectorLogin'; id: string; url: string };
+export type ConnectorTestMsg = { type: 'connectorTest'; id: string; tools: number };
 export type AttachedMsg = { type: 'attached'; seq: number; path: string | null; problem: string | null };
 
 export type BridgeMsg =
@@ -391,6 +410,9 @@ export type BridgeMsg =
   | GroupsMsg
   | GroupMsg
   | GroupChatMsg
+  | ConnectorsMsg
+  | ConnectorLoginMsg
+  | ConnectorTestMsg
   | AttachedMsg;
 
 export type PushTo = { token: string; device: string };
@@ -458,4 +480,7 @@ export type PhoneMsg =
   | { type: 'groups' }
   | { type: 'group'; id: number; limit?: number }
   | { type: 'archiveGroup' | 'restoreGroup' | 'deleteGroup' | 'groupChatClear'; id: number }
-  | { type: 'groupSay'; id: number; text: string };
+  | { type: 'groupSay'; id: number; text: string }
+  | { type: 'connectors' }
+  | { type: 'connectConnector' | 'disconnectConnector' | 'testConnector'; id: string }
+  | { type: 'setConnectorEnabled'; id: string; enabled: boolean };
