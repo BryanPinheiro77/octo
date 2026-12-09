@@ -181,6 +181,7 @@ export function onBotsModels(kind) {
 function go(next) {
   leaveGroups();
   screen = next;
+  if (actions.retab) actions.retab();
   painted = '';
   chat = null;
   editor = null;
@@ -504,6 +505,7 @@ function openEditor(bot, source = null) {
     form,
     kinds,
     avatar,
+    shapes: candidates(avatar.seed, CANDIDATES),
     source,
     turnOn: false,
     touched: false,
@@ -679,7 +681,7 @@ function appearanceControl() {
   const { avatar: current } = editor;
   const color = current.color || colorOf(current.seed);
   const preview = { id: editor.id || 0, avatarSeed: current.seed, avatarColor: current.color };
-  const things = candidates(current.seed, CANDIDATES).map((entry) =>
+  const things = editor.shapes.map((entry) =>
     h('button', { class: 'bots-candidate', type: 'button', 'aria-pressed': String(entry.seed === current.seed), 'aria-label': t('Shape {shape}', { shape: entry.shape }), onclick: () => chooseAvatar({ seed: entry.seed }), html: mascotSvg({ avatarSeed: entry.seed, avatarColor: color }, 'idle', 44) }),
   );
   const swatches = COLORS.map((hex) =>
@@ -1252,7 +1254,7 @@ export function renderBots() {
     painted = signature;
     dropMascots('page');
     const scroll = host.scrollTop;
-    host.replaceChildren(...editorScreen());
+    host.replaceChildren(...editorScreen().filter(Boolean));
     host.scrollTop = scroll;
     return;
   }
@@ -1313,6 +1315,12 @@ function tick() {
   }
   if (screen.name !== 'edit' && Date.now() - lastAsk > BOTS_REFRESH_MS) ask();
   renderBots();
+}
+
+export function botsTab() {
+  if (screen.name === 'group' || screen.id === undefined || screen.id === null) return null;
+  const bot = store.list.find((one) => one.id === screen.id);
+  return bot ? { name: bot.name, sub: t('Bot'), html: mascotSvg(bot, 'idle', 16), key: [bot.id, bot.name, bot.avatarSeed, bot.avatarColor] } : null;
 }
 
 export function initBots(botActions) {

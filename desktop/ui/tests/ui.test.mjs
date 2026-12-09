@@ -93,7 +93,7 @@ test('the gray theme is dark, on neutral grays with no tint, and keeps the brand
   assert.match(grayTheme(), /color-scheme: dark;/);
   assert.equal(tokens['--color-bg'], '#282828');
   assert.equal(tokens['--term-bg'], '#1e1e1e');
-  assert.equal(Object.keys(tokens).length, 20, 'every other token is inherited from the dark theme');
+  assert.equal(Object.keys(tokens).length, 21, 'every other token is inherited from the dark theme');
   for (const brand of ['--color-accent', '--color-accent-ink', '--color-waiting', '--color-waiting-ink', '--color-done', '--color-link', '--kind-claude', '--ansi-2', '--ansi-15']) assert.ok(!(brand in tokens), brand);
   for (const [name, color] of Object.entries(tokens)) {
     if (name === '--color-lost' || name === '--ansi-1') continue;
@@ -1307,7 +1307,8 @@ test('a Mac keeps its own traffic lights and Octo draws window controls only whe
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   const inset = Number(css.match(/:root\[data-window-controls="native"\] \.titlebar \{ padding-left: (\d+)px; \}/)[1]);
   assert.ok(inset >= constant('TRAFFIC_LIGHTS_X') + TRAFFIC_LIGHTS_WIDTH, 'the tabs start after the traffic lights');
-  const [, height, border] = css.match(/\.titlebar \{[^}]*\bheight: (\d+)px;[^}]*border-bottom: (\d+)px/).map(Number);
+  const height = Number(css.match(/\.titlebar \{[^}]*\bheight: (\d+)px;/)[1]);
+  const border = Number(css.match(/\.titlebar::after \{[^}]*\bheight: (\d+)px;/)[1]);
   const middle = (height - border) / 2;
   assert.equal(constant('TRAFFIC_LIGHTS_Y') + LIGHT_CENTER_BELOW_Y.tahoe, middle, 'centered beside the tabs on macOS 26 and later');
   assert.equal(constant('TRAFFIC_LIGHTS_Y_BEFORE_TAHOE') + LIGHT_CENTER_BELOW_Y.beforeTahoe, middle, 'centered beside the tabs before macOS 26');
@@ -3100,7 +3101,7 @@ test('the Octo tab, the sidebar and the bar under the window count the decisions
   assert.match(bar, /octo: \{mode\} · \{count\} handled today/);
   assert.match(bar, /JSON\.stringify\(\[counts, usage, phone, octo, state\.version/, 'the bar repaints when the mode or the count changes');
   const tabs = readFileSync(join(REPO, 'desktop/ui/js/tabs.js'), 'utf8');
-  assert.match(tabs, /if \(Object\.hasOwn\(actions\.pages, id\)\) return \[id, pageBadge\(id\)\];/, 'the tab strip repaints when the count changes');
+  assert.match(tabs, /if \(Object\.hasOwn\(actions\.pages, id\)\) return \[id, pageBadge\(id\), /, 'the tab strip repaints when the count changes');
   assert.match(tabs, /info\.badge \? h\('span', \{ class: 'tab-badge' \}, String\(info\.badge\)\) : null,/, 'no badge at zero');
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
   assert.match(main, /octo: \{ label: t\('Octo'\), icon: ICON_OCTO, render: renderOcto, badge: \(\) => needsCount\(state\.orchestrator\) \},/);
@@ -4252,12 +4253,11 @@ test('the menu names the agent and its usage and sends the continue message of t
   assert.notDeepEqual(handoffSignature(claude, [planEntry('claude', 86)], 80, NOW), handoffSignature(claude, [planEntry('claude', 10)], 80, NOW), 'a card is redrawn when the warning appears');
 });
 
-test('the warning and the way to continue are on the card, the row, the tab, the island and the menus', () => {
+test('the plan warning stays off the card, the row and the tab, and the way to continue is in the menus', () => {
   const source = (file) => readFileSync(join(REPO, 'desktop/ui/js', file), 'utf8');
-  assert.match(source('board.js'), /planFlag\(agent\),\n\s+continuedNotes\(agent\)\.length/, 'the card shows the warning and both ends of a handoff');
-  assert.match(source('board.js'), /agent\.continuedIn, agent\.continuedFrom, planSignature\(agent\)/, 'and is redrawn when they change');
-  assert.match(source('list.js'), /planFlag\(agent, true\)/);
-  assert.match(source('tabs.js'), /findAgent\(id\) \? planFlag\(findAgent\(id\), true\) : null,/);
+  for (const file of ['board.js', 'list.js', 'tabs.js']) assert.doesNotMatch(source(file), /planFlag|planSignature/, `${file} shows no plan badge`);
+  assert.match(source('board.js'), /tokenFlag\(agent\),\n\s+continuedNotes\(agent\)\.length/, 'the card shows both ends of a handoff');
+  assert.match(source('board.js'), /agent\.continuedIn, agent\.continuedFrom, prSignature\(agent\)/, 'and is redrawn when they change');
   assert.match(source('tabs.js'), /\.\.\.\(findAgent\(id\) \? handoffItems\(findAgent\(id\)\) : \[\]\)/, 'the tab menu offers it');
   assert.match(source('sidebar.js'), /\.\.\.handoffItems\(agent\)/);
   assert.match(source('mutemenu.js'), /\[\.\.\.agentMuteItems\(agent\), \.\.\.handoffItems\(agent\), \.\.\.prItems\(agent\)\]/, 'the card and the row menus offer it');
@@ -4384,7 +4384,7 @@ test('an alert already given for a failing state is remembered, so a restart doe
 test('the pull request is on the card, the tab, the menus, the /pr command and the alerts, and the core speaks the same protocol', async () => {
   const source = (file) => readFileSync(join(REPO, 'desktop/ui/js', file), 'utf8');
   assert.match(source('board.js'), /prFlag\(agent\),\n\s+text,\n/, 'the card shows it');
-  assert.match(source('board.js'), /planSignature\(agent\), prSignature\(agent\)/, 'and is redrawn when it changes');
+  assert.match(source('board.js'), /agent\.continuedFrom, prSignature\(agent\)/, 'and is redrawn when it changes');
   assert.match(source('tabs.js'), /findAgent\(id\) \? prFlag\(findAgent\(id\), true\) : null,/, 'the tab shows it');
   assert.match(source('tabs.js'), /\.\.\.\(findAgent\(id\) \? prItems\(findAgent\(id\)\) : \[\]\)/, 'the tab menu offers it');
   assert.match(source('sidebar.js'), /\.\.\.prItems\(agent\)/);
@@ -5062,54 +5062,9 @@ test('an agent card says its share of the 5h window or its tokens, with the tota
   assert.equal(tokenReading(agent({})), null, 'qwen, pi, cursor and old cores send nothing');
   assert.equal(tokenReading(agent({ tokens: { total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } })), null);
   const board = readFileSync(join(REPO, 'desktop/ui/js/board.js'), 'utf8');
-  assert.match(board, /tokenFlag\(agent\),\n\s*planFlag\(agent\)/, 'the card shows it');
+  assert.match(board, /tokenFlag\(agent\),\n/, 'the card shows it');
   assert.match(board, /prSignature\(agent\), agent\.tokens,/, 'and redraws when it changes');
   assert.match(readFileSync(join(REPO, 'desktop/ui/js/list.js'), 'utf8'), /tokenReading\(agent\)/, 'the list row carries it in its name tip');
-});
-
-test('the cache rate per model comes with the breakdown and shows in the tip of an agent row', async () => {
-  const { modelLines } = await import('../js/consumptionview.js');
-  const models = [{ model: 'claude-opus', counts: { input: 400_000, output: 800_000, cacheRead: 9_000_000, cacheWrite: 0 } }, { model: 'haiku', counts: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } }];
-  assert.deepEqual(modelLines(models), ['claude-opus: 96% from cache'], 'a model with no cache reads has no rate');
-  assert.deepEqual(modelLines(undefined), [], 'an old core sends no models');
-});
-
-test('the usage breakdown ranks agents and projects for today or the week and can be sorted by name', async () => {
-  const { consumptionLines, consumptionMessage, RANGES, ORDERS } = await import('../js/consumptionview.js');
-  const breakdown = {
-    today: 100,
-    week: 400,
-    agents: [
-      { id: 1, name: 'beta', kind: 'claude', project: 'octo', today: 0, week: 300 },
-      { id: 2, name: 'Alpha', kind: 'codex', project: 'octo', today: 100, week: 100 },
-    ],
-    projects: [{ project: 'octo', today: 100, week: 400 }, { project: 'idle', today: 0, week: 0 }],
-  };
-  const today = consumptionLines(breakdown, 'today', 'usage');
-  assert.deepEqual(today.agents.map((line) => [line.id, line.tokens, line.share]), [[2, 100, 100]], 'an agent that spent nothing today is not listed');
-  const week = consumptionLines(breakdown, 'week', 'usage');
-  assert.deepEqual(week.agents.map((line) => [line.id, line.share]), [[1, 75], [2, 25]]);
-  assert.deepEqual(week.projects.map((line) => line.project), ['octo']);
-  assert.deepEqual(consumptionLines(breakdown, 'week', 'name').agents.map((line) => line.name), ['Alpha', 'beta']);
-  assert.deepEqual(consumptionLines(null, 'week', 'usage'), { total: 0, agents: [], projects: [] });
-  assert.deepEqual([RANGES, ORDERS], [['today', 'week'], ['usage', 'name']]);
-  assert.deepEqual(consumptionMessage(), { type: 'consumption' });
-});
-
-test('the usage breakdown is asked for from the sidebar, answered by the core, translated, and the sort list matches the core', async () => {
-  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
-  assert.match(main, /case 'consumption':\n\s*showConsumption\(message\);/);
-  assert.match(readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8'), /send\(consumptionMessage\(\)\)/);
-  const protocol = rust('src/pwa/protocol.rs');
-  assert.match(protocol, /Consumption,/);
-  assert.match(protocol, /Consumption\(Breakdown\),/);
-  const { PT, translate } = await import('../js/i18n.js');
-  for (const key of ['Most tokens used', '≈{percent}% of 5h', '{count} tok in total', '{count} tok', 'in {input} · out {output}', 'cache {read} read · {write} written', '{model}: {percent}% from cache', 'Estimate: the use of the window split by the tokens Octo saw', 'Token usage', 'Token usage by agent and project', 'Most used', '7 days', 'No usage recorded in this period.']) {
-    assert.ok(Object.hasOwn(PT, key), key);
-  }
-  assert.equal(translate('pt-BR', '≈{percent}% of 5h', { percent: 12 }), '≈12% das 5h');
-  const sorts = /pub const SORTS: \[&str; \d+\] = \[([^\]]+)\]/.exec(rust('src/views.rs'))[1].replaceAll('"', '').split(', ');
-  assert.deepEqual(sorts, (await import('../js/format.js')).SORTS);
 });
 
 test('a text filter is parsed, written back and narrows the agents once the core answered, and not before', async () => {
@@ -6223,7 +6178,7 @@ test('the Bots page is wired as a tab, a sidebar section and a view, and Setting
   const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
   const settings = readFileSync(join(REPO, 'desktop/ui/js/settings.js'), 'utf8');
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(main, /bots: \{ label: t\('Bots'\), icon: ICON_BOT, render: showBots, badge: botsBadge \}/);
+  assert.match(main, /bots: \{ label: t\('Bots'\), icon: ICON_BOT, render: showBots, badge: botsBadge, tab: botsTab \}/);
   assert.match(main, /case 'bots':\n\s*onBots\(message\);/);
   assert.match(main, /case 'bot':\n\s*onBot\(message\);/);
   assert.match(main, /case 'botChat':\n\s*onBotChat\(message\);/);

@@ -32,7 +32,6 @@ import { initOcto, renderOcto, renderOctoNav, showActivity, showInstructions, ti
 import { needsCount, orchestratorView, viewRequest } from './orchestrator.js';
 import { openPairing, watchPhone } from './pair.js';
 import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, setBotsOpener, showProfiles, watchInstalls } from './settings.js';
-import { showConsumption } from './consumptionview.js';
 import { CONNECTORS_REFRESH_MS, CONNECTORS_TAB, connectorsCapable } from './connectors.js';
 import { askConnectors, connectorNotice, initConnectors, onConnectorLogin, onConnectorTest, onConnectors, renderConnectors, renderConnectorsLine, showConnectors } from './connectorsview.js';
 import { SPEND_REFRESH_MS, SPEND_TAB, initSpend, onSpend, refreshSpendLine, renderSpend, renderSpendLine, showSpend, spendCapable } from './spendview.js';
@@ -42,7 +41,7 @@ import { BOTS_TAB } from './bots.js';
 import { onGroup, onGroupChat, onGroups } from './groupsview.js';
 import { channelNotice, onTelegram, onTelegramLink } from './channelsview.js';
 import { onBotWebhook } from './webhookview.js';
-import { botsBadge, botsList, initBots, onBot, onBotChat, onBotDraft, onBotTemplates, onBots, onBotsConnectors, onBotsModels, onDraftNotice, openBot, refreshBots, renderBots, renderBotsNav, showBots, watchBotAgents } from './botsview.js';
+import { botsBadge, botsList, botsTab, initBots, onBot, onBotChat, onBotDraft, onBots, onBotsConnectors, onBotsModels, onBotTemplates, onDraftNotice, openBot, refreshBots, renderBots, renderBotsNav, showBots, watchBotAgents } from './botsview.js';
 import { onTrash, trashShown } from './trashview.js';
 import { trashMessage, trashedNotice } from './trash.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
@@ -68,7 +67,7 @@ const PAGES = {
   octo: { label: t('Octo'), icon: ICON_OCTO, render: renderOcto, badge: () => needsCount(state.orchestrator) },
   spend: { label: t('Spend'), icon: ICON_SPEND, render: showSpend },
   connectors: { label: t('Connectors'), icon: ICON_PLUG, render: showConnectors },
-  bots: { label: t('Bots'), icon: ICON_BOT, render: showBots, badge: botsBadge },
+  bots: { label: t('Bots'), icon: ICON_BOT, render: showBots, badge: botsBadge, tab: botsTab },
   help: { label: t('How to use'), icon: ICON_HELP, render: renderHelp },
   settings: { label: t('Settings'), icon: ICON_SETTINGS, render: renderSettings },
 };
@@ -530,9 +529,6 @@ function onMessage(message) {
     case 'profile':
       onProfile(message);
       break;
-    case 'consumption':
-      showConsumption(message);
-      break;
     case 'spend':
       onSpend(message);
       renderSpendLine();
@@ -830,7 +826,7 @@ function start() {
   setCommandRunner((text) => runCommand(text, commands));
   setAgentOpener(openAgent);
   setBotsOpener(() => openBot(null, 'list'));
-  initBots({ openAgent, openPage });
+  initBots({ openAgent, openPage, retab: renderTabs });
   initOcto({ openAgent, openPage });
   initConnectors({ bots: botsList, openPage, capable: () => connectorsCapable(state.version, REMOTE) });
   initSpend({ newSession: () => promptNewSession(onSelect), capable: () => spendCapable(state.version, REMOTE) });

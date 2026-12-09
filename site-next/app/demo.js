@@ -225,7 +225,7 @@ export function agentName(kind, task, taken) {
   }
 }
 
-const EMPTY_EXTRAS = { race: null, queue: [], continuedFrom: null, continuedIn: null, pr: null, routine: null, tokens: null, profile: null };
+const EMPTY_EXTRAS = { race: null, queue: [], continuedFrom: null, continuedIn: null, pr: null, routine: null, notes: [], tokens: null, profile: null };
 
 function seedAgent(seed, id, now) {
   const since = now - seed.age * SECOND;
