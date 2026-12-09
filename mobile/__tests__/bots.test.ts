@@ -244,7 +244,7 @@ describe('the feed of the bots', () => {
     const { source, sent, hear } = fake('0.2.63');
     const feed = new BotsFeed(source);
     feed.open();
-    expect(sent).toEqual([{ type: 'bots' }]);
+    expect(sent).toEqual([{ type: 'bots' }, { type: 'groups' }]);
     expect(feed.store.get()).toMatchObject({ screen: 'list', status: 'loading' });
     jest.advanceTimersByTime(BOTS_WAIT_MS);
     expect(feed.store.get().status).toBe('error');

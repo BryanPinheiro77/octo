@@ -3,11 +3,12 @@ import { atLeast } from './chat';
 import type { DeviceLink } from './link';
 import type { MascotMood } from './mascot';
 import { colorOf } from './mascot';
-import type { BotMessage, BotRun, BotSchedule, BotView, BridgeMsg, PhoneMsg, Tone } from './protocol';
+import { canSayGroup, groupSayMessage, readGroup, readGroupChat, readGroups } from './groups';
+import type { BotMessage, BotRun, BotSchedule, BotView, BridgeMsg, GroupMessage, GroupView, PhoneMsg, Tone } from './protocol';
 import { money } from './spend';
 import { Store } from './store';
 
-export type BotsScreen = 'list' | 'history' | 'approval' | 'chat';
+export type BotsScreen = 'list' | 'history' | 'approval' | 'chat' | 'group';
 export type BotsStatus = 'loading' | 'ready' | 'error';
 export type BotAction = 'runBot' | 'pauseBot' | 'resumeBot' | 'approveBot' | 'denyBot';
 
@@ -19,6 +20,10 @@ export type BotsState = {
   detail: BotView | null;
   chat: BotMessage[] | null;
   sending: boolean;
+  groups: GroupView[] | null;
+  selectedGroup: number | null;
+  groupDetail: GroupView | null;
+  groupChat: GroupMessage[] | null;
 };
 
 export type RunLine = {
@@ -49,7 +54,7 @@ export const RECENT_MS = 10 * MINUTE_MS;
 export const CHAT_LIMIT = 50;
 export const MAX_SAY_CHARS = 8000;
 
-const INITIAL: BotsState = { screen: null, status: 'loading', bots: null, selected: null, detail: null, chat: null, sending: false };
+const INITIAL: BotsState = { screen: null, status: 'loading', bots: null, selected: null, detail: null, chat: null, sending: false, groups: null, selectedGroup: null, groupDetail: null, groupChat: null };
 
 export function botsCapable(version: string | null): boolean {
   return atLeast(version, BOTS_SINCE);
@@ -252,7 +257,17 @@ export class BotsFeed {
     if (!this.capable()) return;
     const state = this.store.get();
     const same = id !== null && id === state.selected;
-    this.store.patch({ screen, selected: id, detail: same ? state.detail : null, chat: same ? state.chat : null, sending: same ? state.sending : false, status: state.bots ? 'ready' : 'loading' });
+    this.store.patch({ screen, selected: id, detail: same ? state.detail : null, chat: same ? state.chat : null, sending: same ? state.sending : false, selectedGroup: null, groupDetail: null, groupChat: null, status: state.bots ? 'ready' : 'loading' });
+    this.request();
+    this.startPolling();
+    if (!state.bots) this.startWaiting();
+  }
+
+  openGroup(id: number): void {
+    if (!this.capable()) return;
+    const state = this.store.get();
+    const same = id === state.selectedGroup;
+    this.store.patch({ screen: 'group', selected: null, detail: null, chat: null, selectedGroup: id, groupDetail: same ? state.groupDetail : null, groupChat: same ? state.groupChat : null, sending: same ? state.sending : false, status: state.bots ? 'ready' : 'loading' });
     this.request();
     this.startPolling();
     if (!state.bots) this.startWaiting();
@@ -269,12 +284,12 @@ export class BotsFeed {
 
   back(): void {
     const { screen } = this.store.get();
-    if (screen === 'history' || screen === 'approval' || screen === 'chat') this.open('list');
+    if (screen === 'history' || screen === 'approval' || screen === 'chat' || screen === 'group') this.open('list');
     else this.close();
   }
 
   close(): void {
-    this.store.patch({ screen: null, selected: null, detail: null, chat: null, sending: false });
+    this.store.patch({ screen: null, selected: null, detail: null, chat: null, sending: false, selectedGroup: null, groupDetail: null, groupChat: null });
     this.clearWaiter();
     this.clearSayer();
     this.clearRefresher();
@@ -304,6 +319,22 @@ export class BotsFeed {
     return true;
   }
 
+  sayGroup(text: string): boolean {
+    const state = this.store.get();
+    if (state.selectedGroup === null || !canSayGroup(state.sending, text, MAX_SAY_CHARS)) return false;
+    this.link.send(groupSayMessage(state.selectedGroup, text));
+    const mine: GroupMessage = { id: LOCAL_ID, at: Date.now(), author: 'user', text: text.trim(), status: 'done' };
+    this.store.patch({ groupChat: [...(state.groupChat || []), mine], sending: true });
+    this.clearSayer();
+    this.sayer = setTimeout(() => this.store.patch({ sending: false }), SAY_WAIT_MS);
+    return true;
+  }
+
+  clearGroupChat(): void {
+    const { selectedGroup } = this.store.get();
+    if (selectedGroup !== null) this.link.send({ type: 'groupChatClear', id: selectedGroup });
+  }
+
   clearChat(): void {
     const { selected } = this.store.get();
     if (selected !== null) this.link.send({ type: 'botChatClear', id: selected });
@@ -318,9 +349,14 @@ export class BotsFeed {
   }
 
   private request(): void {
-    const { screen, selected } = this.store.get();
+    const { screen, selected, selectedGroup } = this.store.get();
     if (screen === null || !this.capable()) return;
     this.link.send({ type: 'bots' });
+    if (screen === 'list' || screen === 'group') this.link.send({ type: 'groups' });
+    if (screen === 'group' && selectedGroup !== null) {
+      this.link.send({ type: 'group', id: selectedGroup, limit: CHAT_LIMIT });
+      return;
+    }
     if (selected === null) return;
     this.link.send({ type: 'bot', id: selected });
     if (screen === 'chat') this.link.send({ type: 'botChat', id: selected, limit: CHAT_LIMIT });
@@ -342,6 +378,25 @@ export class BotsFeed {
       const state = this.store.get();
       const listed = state.bots ? state.bots.map(item => (item.id === bot.id ? bot : item)) : state.bots;
       this.store.patch({ bots: listed, detail: bot.id === state.selected ? bot : state.detail });
+      return;
+    }
+    const groups = readGroups(message);
+    if (groups) {
+      this.store.patch({ groups });
+      return;
+    }
+    const group = readGroup(message);
+    if (group) {
+      const state = this.store.get();
+      this.store.patch({ groups: state.groups ? state.groups.map(item => (item.id === group.id ? group : item)) : state.groups, groupDetail: group.id === state.selectedGroup ? group : state.groupDetail });
+      return;
+    }
+    const groupChat = readGroupChat(message);
+    if (groupChat) {
+      if (groupChat.id === this.store.get().selectedGroup) {
+        this.clearSayer();
+        this.store.patch({ groupChat: groupChat.messages, sending: false });
+      }
       return;
     }
     const chat = readChat(message);

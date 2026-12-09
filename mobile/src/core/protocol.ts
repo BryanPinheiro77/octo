@@ -318,6 +318,36 @@ export type BotMessage = {
   cost?: number | null;
 };
 
+export type GroupAuthor = 'user' | 'bot' | 'coordinator';
+export type GroupMessageStatus = 'done' | 'queued' | 'thinking' | 'failed';
+
+export type GroupMessage = {
+  id: number;
+  at: number;
+  author: GroupAuthor;
+  bot?: { id: number; name: string } | null;
+  text: string;
+  status: GroupMessageStatus;
+  cost?: number | null;
+  root?: number | null;
+  replyTo?: number | null;
+  handoff?: boolean;
+};
+
+export type GroupView = {
+  id: number;
+  name: string;
+  instructions: string;
+  members: number[];
+  lead?: number | null;
+  archived: boolean;
+  spentToday: number;
+  working: number[];
+  queued: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
 export type Welcome = { type: 'welcome'; host: string; version: string };
 export type StateMsg = { type: 'state' } & Overview;
 export type UsageMsg = { type: 'usage'; entries: UsageEntry[] };
@@ -335,6 +365,9 @@ export type OrchestratorActivityMsg = { type: 'orchestratorActivity'; items: Act
 export type BotsMsg = { type: 'bots'; bots: BotView[] };
 export type BotMsg = { type: 'bot' } & BotView;
 export type BotChatMsg = { type: 'botChat'; id: number; messages: BotMessage[] };
+export type GroupsMsg = { type: 'groups'; groups: GroupView[] };
+export type GroupMsg = { type: 'group' } & GroupView;
+export type GroupChatMsg = { type: 'groupChat'; id: number; messages: GroupMessage[] };
 export type AttachedMsg = { type: 'attached'; seq: number; path: string | null; problem: string | null };
 
 export type BridgeMsg =
@@ -355,6 +388,9 @@ export type BridgeMsg =
   | BotsMsg
   | BotMsg
   | BotChatMsg
+  | GroupsMsg
+  | GroupMsg
+  | GroupChatMsg
   | AttachedMsg;
 
 export type PushTo = { token: string; device: string };
@@ -418,4 +454,8 @@ export type PhoneMsg =
   | { type: 'bot'; id: number }
   | { type: 'runBot' | 'pauseBot' | 'resumeBot' | 'approveBot' | 'denyBot' | 'botChatClear'; id: number }
   | { type: 'botChat'; id: number; limit?: number }
-  | { type: 'botSay'; id: number; text: string };
+  | { type: 'botSay'; id: number; text: string }
+  | { type: 'groups' }
+  | { type: 'group'; id: number; limit?: number }
+  | { type: 'archiveGroup' | 'restoreGroup' | 'deleteGroup' | 'groupChatClear'; id: number }
+  | { type: 'groupSay'; id: number; text: string };

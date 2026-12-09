@@ -6,6 +6,7 @@ import { label } from '../../core/agents';
 import type { BotAction } from '../../core/bots';
 import { autonomyText, botLine, botMood, canSay, capLine, costText, durationText, entryLine, MAX_SAY_CHARS, nameColor, needsApproval, pausedBot, runCounts, runLine, scheduleLine, spentTotal, thinkingIn, triggerText, whenText } from '../../core/bots';
 import type { BotsFeed } from '../../core/bots';
+import { visibleGroups } from '../../core/groups';
 import type { Asked } from '../../core/model';
 import type { BotMessage, BotRun, BotView } from '../../core/protocol';
 import { money } from '../../core/spend';
@@ -25,6 +26,7 @@ import { Mascot } from '../../ui/Mascot';
 import { Note } from '../../ui/Option';
 import { Press } from '../../ui/Press';
 import { useFollow } from './Chat';
+import { GroupChat, GroupRow } from './Groups';
 
 type Props = {
   feed: BotsFeed;
@@ -194,7 +196,8 @@ function Row({ bot, now, feed }: { bot: BotView; now: number; feed: BotsFeed }) 
 function List({ feed, host, previews, now }: { feed: BotsFeed; host: string; previews: ReadonlyMap<number, Asked>; now: number }) {
   const s = useStyles(styles);
   const insets = useSafeAreaInsets();
-  const { status, bots } = useStore(feed.store);
+  const { status, bots, groups } = useStore(feed.store);
+  const shown = visibleGroups(groups);
   const asking = needsApproval(bots)[0];
   const ask = asking && asking.waiting !== null && asking.waiting !== undefined ? previews.get(asking.waiting) : undefined;
   return (
@@ -221,6 +224,17 @@ function List({ feed, host, previews, now }: { feed: BotsFeed; host: string; pre
               <Text style={s.caps}>today</Text>
             </View>
             {bots.length ? bots.map(bot => <Row key={bot.id} bot={bot} now={now} feed={feed} />) : <Text style={s.empty}>No bots yet. Create one in Octo on the computer, or with octo bot add.</Text>}
+            {shown.length ? (
+              <>
+                <View style={s.head}>
+                  <Text style={s.caps}>GROUPS</Text>
+                  <Text style={s.caps}>today</Text>
+                </View>
+                {shown.map(group => (
+                  <GroupRow key={group.id} group={group} bots={bots} feed={feed} />
+                ))}
+              </>
+            ) : null}
           </>
         ) : status === 'error' ? (
           <View style={s.state}>
@@ -486,7 +500,9 @@ function Chat({ feed, bot, now, ask }: { feed: BotsFeed; bot: BotView; now: numb
 }
 
 export function Bots({ feed, host, previews, now, onAgent }: Props) {
-  const { screen, bots, selected, detail } = useStore(feed.store);
+  const { screen, bots, selected, detail, groups, selectedGroup, groupDetail } = useStore(feed.store);
+  const group = (groupDetail && groupDetail.id === selectedGroup ? groupDetail : null) || (groups || []).find(item => item.id === selectedGroup) || null;
+  if (screen === 'group' && group) return <GroupChat feed={feed} group={group} now={now} />;
   const bot = (detail && detail.id === selected ? detail : null) || (bots || []).find(item => item.id === selected) || null;
   const ask = bot && bot.waiting !== null && bot.waiting !== undefined ? previews.get(bot.waiting) : undefined;
   if (screen === 'history' && bot) return <History feed={feed} bot={bot} now={now} onAgent={onAgent} />;
