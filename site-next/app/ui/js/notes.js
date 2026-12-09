@@ -7,6 +7,24 @@ const SEEN_KEY = 'octo.notesSeen';
 
 export const NOTES = [
   {
+    version: '0.2.64',
+    date: '2026-12-09',
+    en: [
+      'New tabs: the open tab joins the page below with rounded corners, on a darker title bar.',
+      'Each agent tab shows the icon of its agent and its folder, and a bot tab shows its mascot.',
+      'The shapes in a bot\'s appearance stay in place, and the outline marks the one you picked.',
+      'Cleaner sidebar: Connectors and Spend sit together, the search button matches the other icons and the search field slides in.',
+      'The plan warning badge left the cards and tabs, and the Tokens window left the sidebar: the costs are on the Spend page.',
+    ],
+    'pt-BR': [
+      'Abas novas: a aba aberta se junta à página de baixo com cantos arredondados, numa barra de título mais escura.',
+      'Cada aba de agente mostra o ícone do agente e a pasta, e a aba de um bot mostra o mascote dele.',
+      'Os formatos na aparência do bot ficam no lugar, e o contorno marca o que você escolheu.',
+      'Barra lateral mais limpa: Conectores e Gastos ficam juntos, o botão de busca segue os outros ícones e o campo de busca entra deslizando.',
+      'O selo de uso do plano saiu dos cards e das abas, e a janela de Tokens saiu da barra lateral: os custos estão na página de Gastos.',
+    ],
+  },
+  {
     version: '0.2.63',
     date: '2026-12-09',
     en: [
