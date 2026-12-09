@@ -14,6 +14,8 @@ pub mod devices;
 pub mod focus;
 pub mod folders;
 pub mod fsutil;
+pub mod groupchat;
+pub mod groups;
 pub mod handoff;
 pub mod holder;
 pub mod hooks;

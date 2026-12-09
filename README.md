@@ -477,6 +477,9 @@ orkai bot approve|deny <id>      answers a bot that waits for permission (autono
 orkai bot chat <id> <message>    talks to a bot: prints its reply (it keeps its memory, autonomy, cap and the same agent session)
 orkai bot chat <id> --history [--limit N]|--clear   reads or forgets the conversation
 orkai bot avatar <id> [--seed S] [--color #hex|--no-color] [--style flat|plush]   changes the mascot of a bot
+orkai group add <name> -b <bot ids> [--lead <id>] [-i text]   groups bots · orkai group list|show|edit|rm|archive|restore <id>
+orkai group say <id> <message>   `@name` sends to one bot, `@everyone` (or `@todos`) to all; with no mention the lead picks who answers and a coordinator line shows the choice
+orkai group history <id> [--limit N] · orkai group clear <id>   reads or forgets the conversation (2 bots work at once, up to 8 hand-offs per request)
 orkai mcp                        serves orkai to an agent over MCP (see below)
 orkai serve                      runs the server until stopped, with no desktop (see Run Octo on a server)
 orkai pwa [--tunnel cloudflare|tailscale]   turns on the orkai PWA and prints the QR code

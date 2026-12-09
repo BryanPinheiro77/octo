@@ -11,6 +11,8 @@ use crate::bots::{self, Autonomy, Bot};
 use crate::chat::{self, ChatPage};
 use crate::cli::DEFAULT_SIZE;
 use crate::client;
+use crate::groupchat;
+use crate::groups;
 use crate::handoff::{self, Handoff};
 use crate::holder::term::HOLDER_SCROLLBACK;
 use crate::launch;
@@ -60,6 +62,8 @@ const SEARCH_SCREENS_AT_ONCE: usize = 8;
 const ATTACHMENTS_HEADING: &str = "Attached files:";
 pub const BOT_SAY_WAIT: Duration = Duration::from_secs(100);
 const BOT_SAY_PAGE: usize = 2;
+pub const GROUP_SAY_WAIT: Duration = Duration::from_secs(100);
+const GROUP_STILL_ANSWERING: &str = "the group is still answering; the replies will show in its chat";
 const BOT_STILL_ANSWERING: &str = "the bot is still answering; its reply will show in the chat";
 pub const MAX_CALLS: usize = 4;
 pub const TOO_MANY_CALLS: &str = "too many calls at once on this connection; wait for one to finish";
@@ -210,6 +214,35 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
             Ok(()) => send_bot_chat(hub, id, None, reply),
             Err(problem) => notice(reply, Tone::Warn, problem),
         },
+        PhoneMsg::Groups => {
+            let _ = reply.send(Event::Reply(BridgeMsg::Groups { groups: hub.group_views() }));
+        }
+        PhoneMsg::Group { id, limit } => send_group(hub, id, limit, reply),
+        PhoneMsg::SaveGroup { group } => match hub.save_group(&group) {
+            Ok(id) => send_group_view(hub, id, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::UpdateGroup { id, group } => match hub.update_group(id, &group) {
+            Ok(()) => send_group_view(hub, id, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::DeleteGroup { id } => reported(hub.delete_group(id), reply),
+        PhoneMsg::ArchiveGroup { id } => match hub.set_group_archived(id, true) {
+            Ok(()) => send_group_view(hub, id, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::RestoreGroup { id } => match hub.set_group_archived(id, false) {
+            Ok(()) => send_group_view(hub, id, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::GroupSay { id, text } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-group-say", move || say_to_group(&hub, id, &text, &reply));
+        }
+        PhoneMsg::GroupChatClear { id } => match hub.clear_group_chat(id) {
+            Ok(()) => send_group_chat(hub, id, None, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
         PhoneMsg::SaveProfile { profile } => reported(hub.save_profile(&profile), reply),
         PhoneMsg::UpdateProfile { id, profile } => reported(hub.update_profile(id, &profile), reply),
         PhoneMsg::DeleteProfile { id } => reported(hub.delete_profile(id), reply),
@@ -330,6 +363,56 @@ fn say_to_bot(hub: &Arc<Hub>, id: u64, text: &str, reply: &Sender<Event>) {
         Some(message) if message.status == Status::Failed => notice(reply, Tone::Error, message.text),
         _ if !answered => notice(reply, Tone::Info, BOT_STILL_ANSWERING),
         _ => {}
+    }
+}
+
+fn send_group_view(hub: &Hub, id: u64, reply: &Sender<Event>) {
+    match hub.group_view(id) {
+        Some(group) => {
+            let _ = reply.send(Event::Reply(BridgeMsg::Group(Box::new(group))));
+        }
+        None => notice(reply, Tone::Error, groups::UNKNOWN),
+    }
+}
+
+fn send_group(hub: &Arc<Hub>, id: u64, limit: Option<usize>, reply: &Sender<Event>) {
+    send_group_view(hub, id, reply);
+    send_group_chat(hub, id, limit, reply);
+}
+
+fn send_group_chat(hub: &Arc<Hub>, id: u64, limit: Option<usize>, reply: &Sender<Event>) {
+    match hub.group_chat(id, limit) {
+        Ok(messages) => {
+            let _ = reply.send(Event::Reply(BridgeMsg::GroupChat { id, messages }));
+        }
+        Err(problem) => notice(reply, Tone::Warn, problem),
+    }
+}
+
+fn say_to_group(hub: &Arc<Hub>, id: u64, text: &str, reply: &Sender<Event>) {
+    let first = match hub.say_to_group(id, text) {
+        Ok(first) => first,
+        Err(problem) => return notice(reply, Tone::Warn, problem),
+    };
+    let answered = hub.await_group(id, GROUP_SAY_WAIT);
+    let messages = match hub.group_chat_since(id, first) {
+        Ok(messages) => messages,
+        Err(problem) => return notice(reply, Tone::Warn, problem),
+    };
+    let failed: Vec<String> = messages
+        .iter()
+        .filter(|message| message.status == groupchat::Status::Failed)
+        .map(|message| match &message.bot {
+            Some(bot) => format!("{}: {}", bot.name, message.text),
+            None => message.text.clone(),
+        })
+        .collect();
+    let _ = reply.send(Event::Reply(BridgeMsg::GroupChat { id, messages }));
+    for problem in failed {
+        notice(reply, Tone::Warn, problem);
+    }
+    if !answered {
+        notice(reply, Tone::Info, GROUP_STILL_ANSWERING);
     }
 }
 

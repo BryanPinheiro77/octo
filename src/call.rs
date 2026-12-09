@@ -11,10 +11,11 @@ use crate::bots::Autonomy;
 use crate::chat::ChatItem;
 use crate::cli::print_json;
 use crate::commands::manage::describe;
+use crate::groupchat;
 use crate::prices::format_usd;
 use crate::pwa::actions;
 use crate::pwa::hub::{Event, Hub};
-use crate::pwa::protocol::{BotView, BridgeMsg, PhoneMsg, RunView, Tone, UsageEntry};
+use crate::pwa::protocol::{BotView, BridgeMsg, GroupView, PhoneMsg, RunView, Tone, UsageEntry};
 use crate::routines::RunResult;
 use crate::spendreport::{DayRow, SpendReport, Use};
 use crate::tui::format::duration_short;
@@ -208,6 +209,39 @@ fn describe_message(message: &Message) {
     }
 }
 
+fn describe_group_message(message: &groupchat::Message) {
+    let who = message.bot.as_ref().map_or("bot", |bot| bot.name.as_str());
+    match (message.author, message.status) {
+        (groupchat::Author::User, _) => println!("> {}", message.text),
+        (groupchat::Author::Coordinator, _) => println!("[coordinator] {}", message.text),
+        (groupchat::Author::Bot, groupchat::Status::Done) => match message.cost {
+            Some(cost) => println!("{who}: {} ({})", message.text, format_usd(cost)),
+            None => println!("{who}: {}", message.text),
+        },
+        (groupchat::Author::Bot, groupchat::Status::Queued) => println!("{who}: waiting for its turn"),
+        (groupchat::Author::Bot, groupchat::Status::Thinking) => println!("{who}: ..."),
+        (groupchat::Author::Bot, groupchat::Status::Failed) => println!("{who} failed: {}", message.text),
+    }
+}
+
+fn describe_group(group: &GroupView) -> String {
+    let members: Vec<String> = group.members.iter().map(|member| format!("#{member}")).collect();
+    let mut line = format!("#{} {} ({})", group.id, group.name, members.join(", "));
+    if let Some(lead) = group.lead {
+        line.push_str(&format!(", lead #{lead}"));
+    }
+    if group.archived {
+        line.push_str(", archived");
+    }
+    if group.spent_today > 0 {
+        line.push_str(&format!("; today {}", format_usd(group.spent_today)));
+    }
+    if !group.working.is_empty() || group.queued > 0 {
+        line.push_str(&format!("; {} working, {} waiting", group.working.len(), group.queued));
+    }
+    line
+}
+
 fn describe_bot(bot: &BotView, now: u64) -> String {
     let state = if !bot.enabled {
         "paused"
@@ -276,6 +310,25 @@ fn print_readable(reply: &BridgeMsg) -> bool {
             bots.iter().for_each(|bot| println!("{}", describe_bot(bot, now)));
         }
         BridgeMsg::Bot(bot) => print_bot(bot, now_ms()),
+        BridgeMsg::Groups { groups } => {
+            if groups.is_empty() {
+                println!("no groups");
+            }
+            groups.iter().for_each(|group| println!("{}", describe_group(group)));
+        }
+        BridgeMsg::Group(group) => {
+            println!("{}", describe_group(group));
+            if !group.instructions.is_empty() {
+                println!("instructions:");
+                group.instructions.lines().for_each(|line| println!("  {line}"));
+            }
+        }
+        BridgeMsg::GroupChat { messages, .. } => {
+            if messages.is_empty() {
+                println!("no messages yet");
+            }
+            messages.iter().for_each(describe_group_message);
+        }
         BridgeMsg::BotChat { messages, .. } => {
             if messages.is_empty() {
                 println!("no messages yet");

@@ -1247,6 +1247,8 @@ fn status_of(state: AgentState, since: u64, last_turn: Option<u64>) -> StatusRep
 struct Held {
     streams: Vec<TcpStream>,
     typed: Vec<String>,
+    typed_at: Vec<u64>,
+    answered_at: Vec<u64>,
     turns: usize,
     status: StatusReport,
 }
@@ -1292,6 +1294,7 @@ fn answer_turn(held: &Arc<Mutex<Held>>, script: &Script) {
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&script.transcript).unwrap();
     writeln!(file, "{user}\n{assistant}").unwrap();
     let idle = status_of(AgentState::Idle, now_ms(), Some(150));
+    held.answered_at.push(now_ms());
     held.status = idle.clone();
     broadcast(&mut held, &HolderMsg::Status(idle));
 }
@@ -1310,7 +1313,11 @@ fn serve(mut stream: TcpStream, held: Arc<Mutex<Held>>, script: Arc<Script>) {
     while let Ok(message) = ClientMsg::read(&mut stream) {
         match message {
             ClientMsg::Input(bytes) if bytes == b"\r" => answer_turn(&held, &script),
-            ClientMsg::Input(bytes) => held.lock().unwrap().typed.push(String::from_utf8_lossy(&bytes).into_owned()),
+            ClientMsg::Input(bytes) => {
+                let mut held = held.lock().unwrap();
+                held.typed.push(String::from_utf8_lossy(&bytes).into_owned());
+                held.typed_at.push(now_ms());
+            }
             ClientMsg::Peek => {
                 let empty = Snapshot { size: TermSize { rows: 24, cols: 80 }, data: Vec::new() };
                 let _ = stream.write_all(&HolderMsg::Snapshot(empty).to_frame());
@@ -1321,15 +1328,27 @@ fn serve(mut stream: TcpStream, held: Arc<Mutex<Held>>, script: Arc<Script>) {
 }
 
 fn fake_chat_agent(fx: &Fixture, answers: Vec<(&'static str, u64, u64)>, dies: bool) -> (u32, Arc<Mutex<Held>>) {
-    let agent = fx.agent(AgentKind::Claude, "reviewer chat");
+    fake_agent(fx, "reviewer chat", SESSION, answers, dies)
+}
+
+fn fake_agent(
+    fx: &Fixture,
+    name: &str,
+    session: &str,
+    answers: Vec<(&'static str, u64, u64)>,
+    dies: bool,
+) -> (u32, Arc<Mutex<Held>>) {
+    let agent = fx.agent(AgentKind::Claude, name);
     let mut record = fx.store.load_agent(agent).unwrap();
-    record.conversation_id = Some(SESSION.into());
+    record.conversation_id = Some(session.into());
     fx.store.save_agent(&record).unwrap();
     let projects = fx.dir.join("claude").join("projects").join("p");
     std::fs::create_dir_all(&projects).unwrap();
     let held = Arc::new(Mutex::new(Held {
         streams: Vec::new(),
         typed: Vec::new(),
+        typed_at: Vec::new(),
+        answered_at: Vec::new(),
         turns: 0,
         status: status_of(AgentState::Idle, 1, Some(1)),
     }));
@@ -1345,7 +1364,7 @@ fn fake_chat_agent(fx: &Fixture, answers: Vec<(&'static str, u64, u64)>, dies: b
         exe: None,
     };
     fsutil::write_json_atomic(&fx.store.home().runtime_file(agent), &runtime).unwrap();
-    let script = Arc::new(Script { agent, transcript: projects.join(format!("{SESSION}.jsonl")), answers, dies });
+    let script = Arc::new(Script { agent, transcript: projects.join(format!("{session}.jsonl")), answers, dies });
     let shared = Arc::clone(&held);
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -1510,4 +1529,268 @@ fn the_mascot_of_a_bot_is_changed_keeping_what_is_not_given() {
     assert_eq!(run(&fx, &["bot", "avatar", &id, "--style", "shiny"]).status.code(), Some(2));
     assert_eq!(run(&fx, &["bot", "avatar", &id, "--color", "#fff", "--no-color"]).status.code(), Some(2));
     assert_eq!(shown(&fx), ("owl_2".into(), Value::Null, "flat".into()), "a refused change leaves the mascot");
+}
+
+type Answers = Vec<(&'static str, u64, u64)>;
+
+struct Crew {
+    bots: Vec<String>,
+    group: String,
+    held: Vec<Arc<Mutex<Held>>>,
+}
+
+fn a_crew(fx: &Fixture, members: Vec<(&str, Answers)>, lead: Option<usize>) -> Crew {
+    repository(fx);
+    let (mut bots, mut held) = (Vec::new(), Vec::new());
+    for (number, (name, answers)) in members.into_iter().enumerate() {
+        let id = succeeds(fx, &["bot", "add", name, "-C", &fx.work(), "-i", &format!("you are {name}")])[0]["id"]
+            .to_string();
+        let session = format!("11111111-2222-3333-4444-{:012}", number + 1);
+        let (agent, one) = fake_agent(fx, &format!("{name} chat"), &session, answers, false);
+        bots::attach_chat(fx.store.home(), id.parse().unwrap(), Some(agent)).unwrap();
+        bots.push(id);
+        held.push(one);
+    }
+    let all = bots.join(",");
+    let mut args = vec!["group", "add", "crew", "-b", &all, "-i", "ship the release"];
+    if let Some(lead) = lead {
+        args.extend(["--lead", &bots[lead]]);
+    }
+    let group = succeeds(fx, &args)[0]["id"].to_string();
+    Crew { bots, group, held }
+}
+
+fn texts(replies: &[Value]) -> Vec<(String, String)> {
+    let chat = replies.iter().find(|reply| reply["type"] == "groupChat").unwrap();
+    chat["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| {
+            let who = message["bot"]["name"].as_str().unwrap_or(message["author"].as_str().unwrap());
+            (who.to_string(), message["text"].as_str().unwrap().to_string())
+        })
+        .collect()
+}
+
+fn typed_text(held: &Arc<Mutex<Held>>) -> String {
+    held.lock().unwrap().typed.concat()
+}
+
+#[test]
+fn a_group_is_created_listed_changed_archived_and_deleted_and_a_deleted_bot_leaves_it() {
+    let fx = fixture();
+    let crew = a_crew(&fx, vec![("Ann", vec![]), ("Bob", vec![])], Some(0));
+    let created = succeeds(&fx, &["group", "show", &crew.group]);
+    assert_eq!(created[0]["type"], "group");
+    assert_eq!(created[0]["name"], "crew");
+    assert_eq!(created[0]["instructions"], "ship the release");
+    assert_eq!(created[0]["lead"].to_string(), crew.bots[0]);
+    assert_eq!(created[0]["members"].as_array().unwrap().len(), 2);
+    assert_eq!(created[1], json!({"type": "groupChat", "id": crew.group.parse::<u64>().unwrap(), "messages": []}));
+    let listed = succeeds(&fx, &["group", "list"]);
+    assert_eq!(listed[0]["type"], "groups");
+    assert_eq!(listed[0]["groups"][0]["instructions"], "", "a list leaves the instructions out");
+    assert!(text(&run_text(&fx, &["group", "list"])).contains("crew"));
+
+    let renamed = succeeds(&fx, &["group", "edit", &crew.group, "--name", "team", "--no-lead"]);
+    assert_eq!((renamed[0]["name"].clone(), renamed[0]["lead"].clone()), ("team".into(), Value::Null));
+    let moved = succeeds(&fx, &["group", "edit", &crew.group, "-b", &crew.bots[1], "--lead", &crew.bots[1]]);
+    assert_eq!(moved[0]["members"].as_array().unwrap().len(), 1);
+    succeeds(&fx, &["group", "edit", &crew.group, "-b", &crew.bots.join(",")]);
+
+    let archived = succeeds(&fx, &["group", "archive", &crew.group]);
+    assert_eq!(archived[0]["archived"], true);
+    let blocked = fails(&fx, &["group", "say", &crew.group, "@Ann", "hi"]);
+    assert!(notice_text(&blocked).contains("archived"), "{blocked:?}");
+    assert_eq!(succeeds(&fx, &["group", "restore", &crew.group])[0]["archived"], false);
+
+    for args in [
+        &["group", "add", "TEAM", "-b", &crew.bots[0]][..],
+        &["group", "add", "other", "-b", "99"],
+        &["group", "add", "other", "-b", &crew.bots[0], "--lead", &crew.bots[1]],
+        &["group", "edit", "99", "--name", "x"],
+        &["group", "edit", &crew.group, "--lead", "99"],
+        &["group", "show", "99"],
+        &["group", "archive", "99"],
+        &["group", "say", "99", "hi"],
+        &["group", "rm", "99"],
+    ] {
+        assert!(refused(&fails(&fx, args)), "{args:?}");
+    }
+    assert_eq!(run(&fx, &["group", "add", "other"]).status.code(), Some(2));
+    assert_eq!(run(&fx, &["group", "say", &crew.group]).status.code(), Some(2));
+    assert_eq!(run(&fx, &["group", "edit", &crew.group, "--lead", "1", "--no-lead"]).status.code(), Some(2));
+
+    succeeds(&fx, &["group", "edit", &crew.group, "--lead", &crew.bots[0]]);
+    succeeds(&fx, &["bot", "rm", &crew.bots[0]]);
+    let after = succeeds(&fx, &["group", "show", &crew.group]);
+    assert_eq!(after[0]["members"].to_string(), format!("[{}]", crew.bots[1]));
+    assert_eq!(after[0]["lead"], Value::Null, "the lead left with its bot");
+
+    succeeds(&fx, &["group", "rm", &crew.group]);
+    assert_eq!(succeeds(&fx, &["group", "list"])[0]["groups"], json!([]));
+    assert!(text(&run_text(&fx, &["group", "list"])).contains("no groups"));
+}
+
+#[test]
+fn a_mention_goes_only_to_that_bot_and_everyone_goes_to_all_with_two_at_a_time() {
+    let fx = fixture();
+    let one = || vec![("Mine is done.", 1_000_000, 100_000)];
+    let crew = a_crew(
+        &fx,
+        vec![
+            ("Ann", vec![("Ann here.", 10, 10), ("Ann on it.", 20, 20)]),
+            ("Bob", vec![("Bob here.", 10, 10), ("Bob on it.", 20, 20)]),
+            ("Cid", one()),
+        ],
+        None,
+    );
+    let first = succeeds(&fx, &["group", "say", &crew.group, "@bob", "look", "at", "this"]);
+    let said = texts(&first);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[0], ("user".to_string(), "@bob look at this".to_string()));
+    assert_eq!(said[1], ("Bob".to_string(), "Bob here.".to_string()));
+    assert!(typed_text(&crew.held[1]).contains("look at this") && typed_text(&crew.held[1]).contains("\"crew\""));
+    assert!(crew.held[0].lock().unwrap().typed.is_empty() && crew.held[2].lock().unwrap().typed.is_empty());
+
+    let all = succeeds(&fx, &["group", "say", &crew.group, "@everyone", "what", "do", "you", "think?"]);
+    let said = texts(&all);
+    let bots_heard: Vec<&str> = said.iter().filter(|(who, _)| who != "user").map(|(who, _)| who.as_str()).collect();
+    assert_eq!(bots_heard.len(), 3, "{said:?}");
+    for name in ["Ann", "Bob", "Cid"] {
+        assert!(bots_heard.contains(&name), "{name} {said:?}");
+    }
+    assert!(typed_text(&crew.held[1]).contains("Bob here."), "a bot sees the group conversation so far");
+    let second_two = |at: usize| crew.held[at].lock().unwrap().answered_at.last().copied().unwrap();
+    let cid_typed = crew.held[2].lock().unwrap().typed_at[0];
+    assert!(cid_typed >= second_two(0).min(second_two(1)), "the third bot waited for one of the first two");
+    let costed = all[0]["messages"].as_array().unwrap().iter().find(|message| message["bot"]["name"] == "Cid").unwrap();
+    assert_eq!(costed["cost"], paid(1_000_000, 100_000));
+
+    let todos = succeeds(&fx, &["group", "say", &crew.group, "@TODOS", "again"]);
+    assert_eq!(texts(&todos).iter().filter(|(who, _)| who == "Ann").count(), 1);
+
+    let shown = text(&run_text(&fx, &["group", "say", &crew.group, "@Cid", "last", "word"]));
+    assert!(shown.contains("> @Cid last word"), "{shown}");
+    let spent = succeeds(&fx, &["group", "show", &crew.group])[0]["spentToday"].as_u64().unwrap();
+    assert!(spent >= paid(1_000_000, 100_000), "{spent}");
+    let cleared = succeeds(&fx, &["group", "clear", &crew.group]);
+    assert_eq!(cleared[0]["messages"], json!([]));
+    assert_eq!(succeeds(&fx, &["group", "history", &crew.group])[1]["messages"], json!([]));
+}
+
+fn routing_engine(fx: &Fixture) -> impl Fn(&str) + '_ {
+    let ps1 = "$prompt = [Console]::In.ReadToEnd()
+[IO.File]::WriteAllText(\"$PSScriptRoot\\routing-prompt.txt\", $prompt)
+[Console]::Out.Write((Get-Content \"$PSScriptRoot\\routing-answer.txt\" -Raw))
+";
+    let sh = "cat > \"$(dirname \"$0\")/routing-prompt.txt\"
+cat \"$(dirname \"$0\")/routing-answer.txt\"
+";
+    let (command, args) = if cfg!(windows) {
+        let script = fx.dir.join("routing.ps1");
+        std::fs::write(&script, ps1).unwrap();
+        let flags = ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"].map(String::from);
+        ("powershell.exe".to_string(), [flags.to_vec(), vec![script.to_string_lossy().into_owned()]].concat())
+    } else {
+        let script = fx.dir.join("routing.sh");
+        std::fs::write(&script, sh).unwrap();
+        ("/bin/sh".to_string(), vec![script.to_string_lossy().into_owned()])
+    };
+    fsutil::write_json_atomic(
+        &fx.store.home().config_file(),
+        &json!({ "claude_command": command, "claude_args": args, "codex_command": env!("CARGO_BIN_EXE_orkai") }),
+    )
+    .unwrap();
+    move |answer: &str| {
+        let result = json!({"type": "result", "is_error": false, "result": answer}).to_string();
+        std::fs::write(fx.dir.join("routing-answer.txt"), result).unwrap();
+    }
+}
+
+#[test]
+fn without_a_mention_the_lead_chooses_and_the_choice_shows_in_the_chat() {
+    let fx = fixture();
+    let crew = a_crew(
+        &fx,
+        vec![("Ann", vec![("Ann plans.", 10, 10)]), ("Bob", vec![("Bob builds.", 10, 10), ("Bob again.", 10, 10)])],
+        Some(0),
+    );
+    let answer = routing_engine(&fx);
+    answer(&format!("{{\"botIds\":[{}]}}", crew.bots[1]));
+    let chosen = texts(&succeed_say(&fx, &crew.group, "who builds the thing?"));
+    assert_eq!(chosen.len(), 3, "{chosen:?}");
+    assert_eq!(chosen[1], ("coordinator".to_string(), "Ann chose: Bob.".to_string()));
+    assert_eq!(chosen[2], ("Bob".to_string(), "Bob builds.".to_string()));
+    assert!(crew.held[0].lock().unwrap().typed.is_empty(), "the lead was not asked to answer");
+    let prompt = std::fs::read_to_string(fx.dir.join("routing-prompt.txt")).unwrap();
+    assert!(prompt.contains("who builds the thing?") && prompt.contains("Ann") && prompt.contains("Bob"), "{prompt}");
+    assert!(prompt.contains("ship the release"), "the group instructions guide the lead");
+
+    answer("I cannot decide");
+    let fallback = texts(&succeed_say(&fx, &crew.group, "hello there"));
+    assert!(fallback[1].1.contains("could not choose") && fallback[1].1.contains("goes to Ann"), "{fallback:?}");
+    assert_eq!(fallback[2], ("Ann".to_string(), "Ann plans.".to_string()));
+
+    succeeds(&fx, &["group", "edit", &crew.group, "--no-lead"]);
+    let before = crew.held[1].lock().unwrap().typed.len();
+    let lacking = texts(&succeed_say(&fx, &crew.group, "anyone there?"));
+    assert_eq!(lacking.len(), 2, "{lacking:?}");
+    assert!(lacking[1].1.starts_with("Lead required"), "{lacking:?}");
+    assert_eq!(crew.held[1].lock().unwrap().typed.len(), before, "nobody was asked");
+    let mention = texts(&succeed_say(&fx, &crew.group, "@Bob still works"));
+    assert_eq!(mention.last().unwrap(), &("Bob".to_string(), "Bob again.".to_string()), "a mention needs no lead");
+}
+
+fn succeed_say(fx: &Fixture, group: &str, text: &str) -> Vec<Value> {
+    succeeds(fx, &["group", "say", group, text])
+}
+
+#[test]
+fn a_bot_hands_work_to_another_only_by_naming_it_and_a_chain_of_hand_offs_stops_at_eight() {
+    let fx = fixture();
+    let crew = a_crew(
+        &fx,
+        vec![("Ann", vec![("@Bob please check the logs", 10, 10)]), ("Bob", vec![("The logs are clean.", 10, 10)])],
+        None,
+    );
+    let handed = texts(&succeed_say(&fx, &crew.group, "@Ann start"));
+    assert_eq!(handed.len(), 3, "{handed:?}");
+    assert_eq!(handed[2], ("Bob".to_string(), "The logs are clean.".to_string()));
+    assert!(typed_text(&crew.held[1]).contains("Message from Ann:"), "{}", typed_text(&crew.held[1]));
+    let chat = succeeds(&fx, &["group", "history", &crew.group]);
+    let messages = chat[1]["messages"].as_array().unwrap();
+    assert_eq!(
+        (messages[2]["handoff"].clone(), messages[2]["replyTo"].clone()),
+        (true.into(), messages[1]["id"].clone())
+    );
+
+    let fx = fixture();
+    let pingpong = |text: &'static str| (0..12).map(|_| (text, 10, 10)).collect::<Answers>();
+    let crew = a_crew(&fx, vec![("Ann", pingpong("@Bob ping")), ("Bob", pingpong("@Ann pong"))], None);
+    let looped = texts(&succeed_say(&fx, &crew.group, "@Ann begin"));
+    let turns = looped.iter().filter(|(who, _)| who == "Ann" || who == "Bob").count();
+    assert_eq!(turns, 9, "the request and eight hand-offs: {looped:?}");
+    assert_eq!(looped.last().unwrap().0, "coordinator");
+    assert!(looped.last().unwrap().1.contains("hand-off limit reached"), "{looped:?}");
+    assert_eq!(crew.held[0].lock().unwrap().typed.iter().filter(|part| part.contains("Message from")).count(), 5);
+    assert_eq!(crew.held[1].lock().unwrap().typed.iter().filter(|part| part.contains("Message from")).count(), 4);
+    let after = succeeds(&fx, &["group", "show", &crew.group]);
+    assert_eq!((after[0]["working"].clone(), after[0]["queued"].clone()), (json!([]), 0.into()));
+}
+
+#[test]
+fn a_paused_member_is_skipped_with_a_note_and_the_others_still_answer() {
+    let fx = fixture();
+    let crew = a_crew(&fx, vec![("Ann", vec![("Ann here.", 10, 10)]), ("Bob", vec![("Bob here.", 10, 10)])], None);
+    succeeds(&fx, &["bot", "pause", &crew.bots[1]]);
+    let said = texts(&succeed_say(&fx, &crew.group, "@everyone status?"));
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert_eq!(said[1], ("Ann".to_string(), "Ann here.".to_string()));
+    assert!(said[2].1.starts_with("Bob was skipped") && said[2].1.contains("paused"), "{said:?}");
+    assert!(crew.held[1].lock().unwrap().typed.is_empty());
+    let alone = texts(&succeed_say(&fx, &crew.group, "@Bob wake up"));
+    assert_eq!(alone.len(), 2, "{alone:?}");
+    assert!(alone[1].1.starts_with("Bob was skipped"));
 }

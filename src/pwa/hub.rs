@@ -56,6 +56,8 @@ use crate::util::{local_offset_ms, lock, now_ms};
 use crate::views::{self, Views};
 use crate::worktree::{ChangeWatcher, Changes};
 
+mod group_turns;
+
 pub const WATCH_EVERY: Duration = Duration::from_millis(500);
 const RESCAN_EVERY: Duration = Duration::from_secs(1);
 const SCAN_EVERY: Duration = Duration::from_secs(2);
@@ -423,6 +425,7 @@ struct Inner {
     checks_after: AgentId,
     routines_at: Option<Instant>,
     chatting: Option<HashSet<u64>>,
+    grouping: Option<HashSet<u64>>,
     trash_at: Option<Instant>,
     relaunching: HashSet<AgentId>,
     continuing: HashSet<AgentId>,
@@ -848,6 +851,7 @@ impl Hub {
         let chat_agent = self.bots().find(id).and_then(|bot| bot.chat_agent);
         self.change_bots(|bots| bots.remove(id))?;
         let _ = bots::forget(self.store.home(), id);
+        let _ = crate::groups::edit(self.store.home(), |groups| Ok(groups.forget_bot(id)));
         self.unmark_chatting(id);
         self.retire_chat_agent(chat_agent);
         Ok(())
@@ -1782,6 +1786,7 @@ impl Hub {
             self.continue_exhausted();
             self.run_routines();
             self.settle_chats();
+            self.settle_groups();
             self.run_trash();
             self.refresh_config();
             self.refresh_scan();

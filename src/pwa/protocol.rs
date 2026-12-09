@@ -8,6 +8,8 @@ use crate::bots::{self, Autonomy, AvatarStyle, Triggers};
 use crate::chat::ChatItem;
 use crate::config::DEFAULT_PLAN_WARN_PERCENT;
 use crate::folders::{MakeProblem, PlaceKind};
+use crate::groupchat;
+use crate::groups;
 use crate::model::{AgentId, AgentKind, AgentState, TestState};
 use crate::mute::{Focus, FocusOn, Rule, Target};
 use crate::notify::{Alert, Cause, Facts};
@@ -194,6 +196,35 @@ pub enum PhoneMsg {
         text: String,
     },
     BotChatClear {
+        id: u64,
+    },
+    Groups,
+    Group {
+        id: u64,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    SaveGroup {
+        group: groups::Draft,
+    },
+    UpdateGroup {
+        id: u64,
+        group: groups::Change,
+    },
+    DeleteGroup {
+        id: u64,
+    },
+    ArchiveGroup {
+        id: u64,
+    },
+    RestoreGroup {
+        id: u64,
+    },
+    GroupSay {
+        id: u64,
+        text: String,
+    },
+    GroupChatClear {
         id: u64,
     },
     SaveProfile {
@@ -599,6 +630,14 @@ pub enum BridgeMsg {
         id: u64,
         messages: Vec<botchat::Message>,
     },
+    Groups {
+        groups: Vec<GroupView>,
+    },
+    Group(Box<GroupView>),
+    GroupChat {
+        id: u64,
+        messages: Vec<groupchat::Message>,
+    },
     Profile(Profile),
     Consumption(Breakdown),
     Spend(Box<SpendReport>),
@@ -844,6 +883,30 @@ impl RunView {
             unpriced: run.unpriced,
         }
     }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupView {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub instructions: String,
+    pub members: Vec<u64>,
+    #[serde(default)]
+    pub lead: Option<u64>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub spent_today: u64,
+    #[serde(default)]
+    pub working: Vec<u64>,
+    #[serde(default)]
+    pub queued: usize,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1233,6 +1296,35 @@ mod tests {
             (r#"{"type":"botChat","id":2,"limit":20}"#, PhoneMsg::BotChat { id: 2, limit: Some(20) }),
             (r#"{"type":"botSay","id":2,"text":"hello"}"#, PhoneMsg::BotSay { id: 2, text: "hello".into() }),
             (r#"{"type":"botChatClear","id":2}"#, PhoneMsg::BotChatClear { id: 2 }),
+            (r#"{"type":"groups"}"#, PhoneMsg::Groups),
+            (r#"{"type":"group","id":3}"#, PhoneMsg::Group { id: 3, limit: None }),
+            (r#"{"type":"group","id":3,"limit":10}"#, PhoneMsg::Group { id: 3, limit: Some(10) }),
+            (
+                r#"{"type":"saveGroup","group":{"name":"Crew","members":[1,2],"lead":1}}"#,
+                PhoneMsg::SaveGroup {
+                    group: groups::Draft {
+                        name: "Crew".into(),
+                        instructions: String::new(),
+                        members: vec![1, 2],
+                        lead: Some(1),
+                    },
+                },
+            ),
+            (
+                r#"{"type":"updateGroup","id":3,"group":{"name":"Team","clearLead":true}}"#,
+                PhoneMsg::UpdateGroup {
+                    id: 3,
+                    group: groups::Change { name: Some("Team".into()), clear_lead: true, ..groups::Change::default() },
+                },
+            ),
+            (r#"{"type":"deleteGroup","id":3}"#, PhoneMsg::DeleteGroup { id: 3 }),
+            (r#"{"type":"archiveGroup","id":3}"#, PhoneMsg::ArchiveGroup { id: 3 }),
+            (r#"{"type":"restoreGroup","id":3}"#, PhoneMsg::RestoreGroup { id: 3 }),
+            (
+                r#"{"type":"groupSay","id":3,"text":"@everyone hi"}"#,
+                PhoneMsg::GroupSay { id: 3, text: "@everyone hi".into() },
+            ),
+            (r#"{"type":"groupChatClear","id":3}"#, PhoneMsg::GroupChatClear { id: 3 }),
             (
                 r#"{"type":"saveProfile","profile":{"name":"Reviewer","agent":"claude","model":"claude-opus-5-5","effort":"high","instructions":"review"}}"#,
                 PhoneMsg::SaveProfile { profile: profile_draft() },
@@ -1744,6 +1836,61 @@ mod tests {
         assert_eq!(
             (sent["messages"][1]["author"].clone(), sent["messages"][1]["cost"].clone()),
             ("bot".into(), 90.into())
+        );
+        assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), reply);
+    }
+
+    fn group_view() -> GroupView {
+        GroupView {
+            id: 3,
+            name: "Crew".into(),
+            instructions: "ship it".into(),
+            members: vec![1, 2],
+            lead: Some(1),
+            archived: false,
+            spent_today: 700,
+            working: vec![2],
+            queued: 1,
+            created_at: 5,
+            updated_at: 6,
+        }
+    }
+
+    #[test]
+    fn a_group_is_sent_with_its_members_and_what_is_working_and_reads_back() {
+        let view = group_view();
+        let sent = serde_json::to_value(BridgeMsg::Group(Box::new(view.clone()))).unwrap();
+        assert_eq!(
+            (sent["type"].clone(), sent["id"].clone(), sent["lead"].clone()),
+            ("group".into(), 3.into(), 1.into())
+        );
+        assert_eq!(
+            (sent["spentToday"].clone(), sent["working"].clone(), sent["queued"].clone()),
+            (700.into(), serde_json::json!([2]), 1.into())
+        );
+        assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), BridgeMsg::Group(Box::new(view.clone())));
+        let listed = serde_json::to_value(BridgeMsg::Groups { groups: vec![view.clone()] }).unwrap();
+        assert_eq!(listed["type"], "groups");
+        assert_eq!(serde_json::from_value::<BridgeMsg>(listed).unwrap(), BridgeMsg::Groups { groups: vec![view] });
+        let minimal: GroupView = serde_json::from_str(r#"{"id":1,"name":"a","members":[]}"#).unwrap();
+        assert_eq!((minimal.lead, minimal.archived, minimal.working.len(), minimal.queued), (None, false, 0, 0));
+    }
+
+    #[test]
+    fn a_group_chat_is_sent_with_who_said_what_and_reads_back() {
+        let mut chat = groupchat::Chat::default();
+        let root = chat.say("@everyone hi", 5).unwrap();
+        chat.note("Ann chose: Bob.", Some(root), 6);
+        chat.queue(groupchat::BotRef { id: 2, name: "Bob".into() }, root, root, false, 7);
+        let reply = BridgeMsg::GroupChat { id: 3, messages: chat.tail(None) };
+        let sent = serde_json::to_value(&reply).unwrap();
+        assert_eq!((sent["type"].clone(), sent["id"].clone()), ("groupChat".into(), 3.into()));
+        let authors: Vec<&str> =
+            sent["messages"].as_array().unwrap().iter().map(|m| m["author"].as_str().unwrap()).collect();
+        assert_eq!(authors, ["user", "coordinator", "bot"]);
+        assert_eq!(
+            (sent["messages"][2]["bot"]["name"].clone(), sent["messages"][2]["status"].clone()),
+            ("Bob".into(), "queued".into())
         );
         assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), reply);
     }

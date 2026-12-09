@@ -17,6 +17,7 @@ use crate::spend::MAX_PERIOD_DAYS;
 
 mod bot;
 mod device;
+mod group;
 mod local;
 pub(crate) mod manage;
 mod orchestrate;
@@ -25,6 +26,7 @@ mod parity;
 
 use bot::BotCommand;
 use device::DeviceCommand;
+use group::GroupCommand;
 use local::{AgentsCommand, DefenderCommand, Local, SettingsCommand};
 use manage::{FocusCommand, Listing, MuteCommand, Patch, ProfileCommand, RoutineCommand, ViewCommand};
 use orchestrate::OrchestratorCommand;
@@ -475,6 +477,11 @@ pub enum Remote {
         #[command(subcommand)]
         command: BotCommand,
     },
+    #[command(about = "Manage groups of bots that answer together")]
+    Group {
+        #[command(subcommand)]
+        command: GroupCommand,
+    },
     #[command(about = "Manage scheduled routines")]
     Routine {
         #[command(subcommand)]
@@ -608,6 +615,7 @@ impl Remote {
                 PhoneMsg::Trust { cwd: place.folder(&cwd)?, command }
             }
             Remote::Bot { command } => return command.request(place),
+            Remote::Group { command } => return command.request(),
             Remote::Routine { command } => return command.request(place),
             Remote::Profile { command } => return command.request(),
             Remote::View { command } => return Ok(command.request()),
@@ -1304,6 +1312,59 @@ mod tests {
             &["bot", "chat", "2", "--history", "--clear"],
             &["bot", "chat", "2", "--limit", "5"],
             &["bot", "chat", "x", "hi"],
+        ] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_group_is_made_changed_and_talked_to_with_the_bots_given_by_id() {
+        use crate::groups;
+        assert_eq!(
+            message(&["group", "add", "Crew", "-b", "1,2", "--bot", "3", "--lead", "2", "-i", "ship"]),
+            PhoneMsg::SaveGroup {
+                group: groups::Draft {
+                    name: "Crew".into(),
+                    instructions: "ship".into(),
+                    members: vec![1, 2, 3],
+                    lead: Some(2)
+                }
+            }
+        );
+        assert_eq!(
+            message(&["group", "edit", "4", "--name", "Team", "--no-lead", "-b", "1"]),
+            PhoneMsg::UpdateGroup {
+                id: 4,
+                group: groups::Change {
+                    name: Some("Team".into()),
+                    members: Some(vec![1]),
+                    clear_lead: true,
+                    ..groups::Change::default()
+                }
+            }
+        );
+        assert_eq!(
+            message(&["group", "edit", "4"]),
+            PhoneMsg::UpdateGroup { id: 4, group: groups::Change::default() },
+            "nothing given changes nothing"
+        );
+        assert_eq!(message(&["group", "list"]), PhoneMsg::Groups);
+        assert_eq!(message(&["group", "show", "4"]), PhoneMsg::Group { id: 4, limit: None });
+        assert_eq!(message(&["group", "history", "4", "--limit", "5"]), PhoneMsg::Group { id: 4, limit: Some(5) });
+        assert_eq!(message(&["group", "archive", "4"]), PhoneMsg::ArchiveGroup { id: 4 });
+        assert_eq!(message(&["group", "restore", "4"]), PhoneMsg::RestoreGroup { id: 4 });
+        assert_eq!(message(&["group", "rm", "4"]), PhoneMsg::DeleteGroup { id: 4 });
+        assert_eq!(message(&["group", "clear", "4"]), PhoneMsg::GroupChatClear { id: 4 });
+        assert_eq!(
+            message(&["group", "say", "4", "@Ann", "and", "@Bob", "look"]),
+            PhoneMsg::GroupSay { id: 4, text: "@Ann and @Bob look".into() }
+        );
+        for args in [
+            &["group", "add", "Crew"][..],
+            &["group", "add", "Crew", "-b", "x"],
+            &["group", "say", "4"],
+            &["group", "edit", "4", "--lead", "1", "--no-lead"],
+            &["group", "show", "x"],
         ] {
             assert!(parsed(args).is_err(), "{args:?}");
         }
