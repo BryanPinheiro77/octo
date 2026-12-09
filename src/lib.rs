@@ -9,6 +9,7 @@ pub mod client;
 pub mod clipboard;
 pub mod commands;
 pub mod config;
+pub mod connectors;
 pub mod defender;
 pub mod devices;
 pub mod focus;
