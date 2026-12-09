@@ -23,6 +23,17 @@ use crate::views::SavedView;
 pub const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct DiffNote {
+    pub path: String,
+    pub line: u32,
+    #[serde(default)]
+    pub old: bool,
+    #[serde(default)]
+    pub quote: String,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Greeting {
     Hello { version: u32, key: String },
@@ -244,6 +255,12 @@ pub enum PhoneMsg {
     },
     Merge {
         agent: AgentId,
+    },
+    ReviewNotes {
+        agent: AgentId,
+        notes: Vec<DiffNote>,
+        #[serde(default)]
+        summary: String,
     },
     Peek {
         agents: Vec<AgentId>,
@@ -895,6 +912,38 @@ mod tests {
     use super::*;
     use crate::mute::Channel;
     use crate::routines::{LastRun, Missed, Schedule};
+
+    #[test]
+    fn review_notes_round_trip_and_default_optional_fields() {
+        let text = r#"{"type":"reviewNotes","agent":7,"notes":[{"path":"a.rs","line":10,"text":"fix"}]}"#;
+        let message: PhoneMsg = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            message,
+            PhoneMsg::ReviewNotes {
+                agent: 7,
+                notes: vec![DiffNote {
+                    path: "a.rs".into(),
+                    line: 10,
+                    old: false,
+                    quote: String::new(),
+                    text: "fix".into()
+                }],
+                summary: String::new()
+            }
+        );
+        let message = PhoneMsg::ReviewNotes {
+            agent: 7,
+            notes: vec![DiffNote {
+                path: "a.rs".into(),
+                line: 10,
+                old: true,
+                quote: "removed".into(),
+                text: "fix".into(),
+            }],
+            summary: "overall".into(),
+        };
+        assert_eq!(serde_json::from_str::<PhoneMsg>(&serde_json::to_string(&message).unwrap()).unwrap(), message);
+    }
 
     #[test]
     fn a_phone_has_no_message_that_installs_an_agent() {

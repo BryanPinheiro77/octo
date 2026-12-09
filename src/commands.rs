@@ -190,6 +190,14 @@ pub enum AgentCommand {
     Diff { id: AgentId },
     #[command(about = "Merge an agent's worktree branch back")]
     Merge { id: AgentId },
+    #[command(about = "Send diff review notes as one task to an agent")]
+    Review {
+        id: AgentId,
+        #[arg(long = "note", value_parser = validate_note)]
+        notes: Vec<String>,
+        #[arg(long)]
+        summary: Option<String>,
+    },
     #[command(about = "Show the last test run of an agent")]
     Tests { id: AgentId },
     #[command(about = "Show an agent's details: changes, commits, overlaps, subagents")]
@@ -235,6 +243,23 @@ pub enum AgentCommand {
     },
 }
 
+fn parse_note(value: &str) -> Result<crate::pwa::protocol::DiffNote, String> {
+    let invalid = || "expected path:line=text (use path:-line=text for a removed line)".to_string();
+    let (location, text) = value.split_once('=').ok_or_else(invalid)?;
+    let (path, number) = location.rsplit_once(':').ok_or_else(invalid)?;
+    let old = number.starts_with('-');
+    let digits = number.strip_prefix('-').unwrap_or(number);
+    if path.trim().is_empty() || text.trim().is_empty() || !digits.bytes().all(|ch| ch.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let line = digits.parse::<u32>().ok().filter(|line| *line > 0).ok_or_else(invalid)?;
+    Ok(crate::pwa::protocol::DiffNote { path: path.into(), line, old, quote: String::new(), text: text.into() })
+}
+
+fn validate_note(value: &str) -> Result<String, String> {
+    parse_note(value).map(|_| value.to_string())
+}
+
 impl AgentCommand {
     fn message(self) -> PhoneMsg {
         match self {
@@ -248,6 +273,11 @@ impl AgentCommand {
             AgentCommand::Erase { id } => PhoneMsg::Erase { agent: id },
             AgentCommand::Diff { id } => PhoneMsg::Diff { agent: id },
             AgentCommand::Merge { id } => PhoneMsg::Merge { agent: id },
+            AgentCommand::Review { id, notes, summary } => PhoneMsg::ReviewNotes {
+                agent: id,
+                notes: notes.iter().map(|note| parse_note(note).expect("clap validated the note")).collect(),
+                summary: summary.unwrap_or_default(),
+            },
             AgentCommand::Tests { id } => PhoneMsg::Tests { agent: id },
             AgentCommand::Details { id } => PhoneMsg::Details { agent: id },
             AgentCommand::Chat { id, session, from } => PhoneMsg::Chat { agent: id, session, from },
@@ -765,6 +795,53 @@ mod tests {
         match parsed(args).unwrap() {
             Request::Message(message) => message,
             other => panic!("{other:?} is not a message"),
+        }
+    }
+
+    #[test]
+    fn review_command_parses_notes_and_summary() {
+        use crate::pwa::protocol::DiffNote;
+        assert_eq!(
+            message(&[
+                "agent",
+                "review",
+                "3",
+                "--note",
+                "src/a.rs:42=fix=it",
+                "--note",
+                "C:/b.rs:-10=restore",
+                "--summary",
+                "overall"
+            ]),
+            PhoneMsg::ReviewNotes {
+                agent: 3,
+                notes: vec![
+                    DiffNote {
+                        path: "src/a.rs".into(),
+                        line: 42,
+                        old: false,
+                        quote: String::new(),
+                        text: "fix=it".into()
+                    },
+                    DiffNote {
+                        path: "C:/b.rs".into(),
+                        line: 10,
+                        old: true,
+                        quote: String::new(),
+                        text: "restore".into()
+                    },
+                ],
+                summary: "overall".into()
+            }
+        );
+        assert_eq!(
+            message(&["agent", "review", "3", "--summary", "overall"]),
+            PhoneMsg::ReviewNotes { agent: 3, notes: vec![], summary: "overall".into() }
+        );
+        for invalid in ["oops", "a:0=x", "a:+1=x", "a:4294967296=x", ":1=x", "a:1=", "a:-=x"] {
+            let error = parsed(&["agent", "review", "3", "--note", invalid]).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+            assert!(error.to_string().contains("expected path:line=text"));
         }
     }
 

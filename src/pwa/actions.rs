@@ -102,6 +102,7 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         PhoneMsg::MakeFolder { parent, name, seq } => make_folder(&parent, &name, seq, reply),
         PhoneMsg::Diff { agent } => diff(hub, agent, reply),
         PhoneMsg::Merge { agent } => merge(hub, agent, reply),
+        PhoneMsg::ReviewNotes { agent, notes, summary } => review_notes(hub, agent, notes, summary, reply),
         PhoneMsg::Peek { agents, rows } => peek(hub, agents, rows, reply),
         PhoneMsg::Details { agent } => details(hub, agent, reply),
         PhoneMsg::Chat { agent, session, from } => chat(hub, agent, session, from, reply),
@@ -1591,6 +1592,27 @@ fn diff(hub: &Hub, agent: AgentId, reply: &Sender<Event>) {
             Err(err) => notice(&reply, Tone::Error, format!("could not read the changes: {err}")),
         }
     });
+}
+
+fn review_notes(
+    hub: &Arc<Hub>,
+    agent: AgentId,
+    notes: Vec<crate::pwa::protocol::DiffNote>,
+    summary: String,
+    reply: &Sender<Event>,
+) {
+    let Some(record) = hub.record(agent) else { return };
+    let branch = match &record.worktree {
+        Some(worktree) => Ok(worktree.branch.clone()),
+        None => worktree::folder(&record.cwd).map(|folder| folder.branch).map_err(|err| err.to_string()),
+    };
+    let result = branch
+        .and_then(|branch| crate::review::notes_task(&branch, &notes, &summary))
+        .and_then(|text| queue::enqueue(hub, reply, agent, &text, true));
+    match result {
+        Ok(()) => notice(reply, Tone::Success, format!("sent {} notes to {}", notes.len(), record.name)),
+        Err(err) => notice(reply, Tone::Warn, err),
+    }
 }
 
 fn merge(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {

@@ -1009,6 +1009,16 @@ export const PT = {
 const CONTINUED_ACTIONS = { merge: 'faça o merge', commit: 'faça o commit', 'open the pull request': 'abra o pull request' };
 
 export const HUB = [
+  [/^there are no review notes or general observation to send$/, () => 'não há notas de revisão nem observação geral para enviar'],
+  [/^send at most (\d+) review notes$/, ([, n]) => `envie no máximo ${n} notas de revisão`],
+  [/^the general observation exceeds (\d+) characters$/, ([, n]) => `a observação geral excede ${n} caracteres`],
+  [/^each review note needs a path, a positive line number and text$/, () => 'cada nota precisa de um caminho, um número de linha positivo e texto'],
+  [/^a review note exceeds (\d+) characters$/, ([, n]) => `uma nota de revisão excede ${n} caracteres`],
+  [/^a quoted line exceeds (\d+) characters$/, ([, n]) => `uma linha citada excede ${n} caracteres`],
+  [/^the review task exceeds (\d+) characters; shorten it or send fewer notes$/, ([, n]) => `a tarefa de revisão excede ${n} caracteres; reduza o texto ou envie menos notas`],
+
+  [/^sent (.+) notes to (.+)$/, ([, count, name]) => `enviadas ${count} notas para ${name}`],
+
   [/^choose an engine for Octo in its settings$/, () => 'escolha um motor para o Octo nas configurações dele'],
   [/^Octo's answer did not take; answer it yourself$/, () => 'a resposta do Octo não surtiu efeito; responda você'],
   [/^Octo is busy; try again$/, () => 'o Octo está ocupado; tente de novo'],

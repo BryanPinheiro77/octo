@@ -67,6 +67,7 @@ const PARITY: &[(&str, Parity)] = &[
     ("MakeFolder", Parity::Command(&["make-folder", "parent", "name"])),
     ("Diff", Parity::Command(&["agent", "diff", "1"])),
     ("Merge", Parity::Command(&["agent", "merge", "1"])),
+    ("ReviewNotes", Parity::Command(&["agent", "review", "1", "--note", "a.rs:1=text"])),
     ("Peek", Parity::Command(&["agent", "peek", "1"])),
     ("Details", Parity::Command(&["agent", "details", "1"])),
     ("Chat", Parity::Command(&["agent", "chat", "1"])),

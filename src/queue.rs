@@ -210,7 +210,13 @@ fn sending(hub: &Arc<Hub>, reply: &Sender<Event>, send: impl FnOnce(&Hub) -> Res
     });
 }
 
-fn enqueue(hub: &Arc<Hub>, reply: &Sender<Event>, agent: AgentId, text: &str, now: bool) -> Result<(), String> {
+pub(crate) fn enqueue(
+    hub: &Arc<Hub>,
+    reply: &Sender<Event>,
+    agent: AgentId,
+    text: &str,
+    now: bool,
+) -> Result<(), String> {
     let text = clean(text)?;
     let view = running_ai(hub, agent)?;
     if now && !holds(&view) {
