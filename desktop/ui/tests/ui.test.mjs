@@ -6577,6 +6577,12 @@ class ConnectorElement extends FakeElement {
 
   select() {}
 
+  remove() {}
+
+  removeEventListener(name) {
+    this.listeners.delete(name);
+  }
+
   closest() {
     return null;
   }
@@ -6899,7 +6905,7 @@ test('the Connectors page is wired as a tab, a sidebar line above Spend, and the
   assert.match(main, /case 'connectors':\n\s*onConnectors\(message\);/);
   assert.match(main, /case 'connectorLogin':\n\s*onConnectorLogin\(message\);/);
   assert.match(main, /case 'connectorTest':\n\s*onConnectorTest\(message\);/);
-  assert.match(main, /if \(!connectorNotice\(message\)\) toast\(hubText\(message\.text\), message\.tone\);/);
+  assert.match(main, /if \(!connectorNotice\(message\) && !channelNotice\(message\)\) toast\(hubText\(message\.text\), message\.tone\);/);
   assert.match(main, /\$\('open-connectors'\)\.addEventListener\('click', \(\) => openPage\(CONNECTORS_TAB\)\);/);
   assert.match(main, /refreshSpendLine\(\);\n\s*askConnectors\(\);/, 'the count is asked for as soon as the core says hello');
   assert.match(main, /setInterval\(\(\) => state\.overview && askConnectors\(\), CONNECTORS_REFRESH_MS\)/);
@@ -6951,4 +6957,355 @@ test('the Connectors page is in Portuguese, including the messages of the core',
     assert.ok(HUB.some(([pattern]) => pattern.test(message)), message);
     assert.notEqual(translateHub('pt-BR', message), message, message);
   }
+});
+
+test('the check of a bot keeps the limits of the core, is empty for no check and is validated before saving', async () => {
+  const bots = await import('../js/bots.js');
+  const core = rust('src/botcheck.rs');
+  const number = (name) => Number(core.match(new RegExp(`pub const ${name}: (?:u64|usize) = ([0-9_]+);`))[1].replace(/_/g, ''));
+  assert.equal(bots.DEFAULT_CHECK_TIMEOUT, number('DEFAULT_TIMEOUT_SECS'));
+  assert.equal(bots.MAX_CHECK_TIMEOUT, number('MAX_TIMEOUT_SECS'));
+  assert.equal(bots.MAX_CHECK_COMMAND, number('MAX_COMMAND_CHARS'));
+  const ok = { ...bots.emptyForm('claude', '/w'), name: 'Triage', instructions: 'go' };
+  assert.equal(bots.draftOf(ok).check, null, 'an empty command is no check');
+  assert.equal(bots.draftOf({ ...ok, checkCommand: '   ', checkTimeout: '9999' }).check, null, 'the timeout of an empty command is not read');
+  assert.equal(bots.validateForm({ ...ok, checkTimeout: '9999' }, []), null);
+  const checked = { ...ok, checkCommand: ' ./watch.sh ', checkTimeout: '90' };
+  assert.deepEqual(bots.draftOf(checked).check, { command: './watch.sh', timeoutSecs: 90 });
+  assert.equal(bots.validateForm(checked, []), null);
+  for (const bad of ['0', '601', '-5', '1.5', '', 'abc']) assert.equal(bots.validateForm({ ...checked, checkTimeout: bad }, []).field, 'check-timeout', bad);
+  for (const good of ['1', '600']) assert.equal(bots.validateForm({ ...checked, checkTimeout: good }, []), null, good);
+  assert.equal(bots.validateForm({ ...checked, checkCommand: 'x'.repeat(1_025) }, []).field, 'check');
+  assert.equal(bots.validateForm({ ...checked, checkCommand: 'x'.repeat(1_024) }, []), null);
+  const form = bots.formOf(botView({ check: { command: './watch.sh', timeoutSecs: 30 } }));
+  assert.deepEqual([form.checkCommand, form.checkTimeout], ['./watch.sh', '30']);
+  assert.deepEqual(bots.updateBotMessage(1, form).bot.check, { command: './watch.sh', timeoutSecs: 30 });
+  const bare = bots.formOf(botView());
+  assert.deepEqual([bare.checkCommand, bare.checkTimeout], ['', '60']);
+  assert.equal(bots.saveBotMessage(bare).bot.check, null);
+});
+
+test('a run names what started it, and the webhook is one message per action', async () => {
+  const bots = await import('../js/bots.js');
+  assert.deepEqual(['manual', 'schedule', 'webhook', 'telegram'].map(bots.triggerText), ['Manual', 'Schedule', 'Webhook', 'Telegram']);
+  assert.equal(bots.triggerText(undefined), '', 'a run from before the field has no label');
+  assert.equal(bots.triggerText('carrier-pigeon'), '');
+  assert.equal(bots.triggerText('constructor'), '', 'not read from the prototype');
+  const protocol = rust('src/routines.rs').match(/pub enum RunTrigger \{([^}]*)\}/)[1].match(/\w+/g).map((name) => name.toLowerCase());
+  assert.deepEqual(protocol, ['manual', 'schedule', 'webhook', 'telegram'], 'every trigger of the core has a label');
+  assert.equal(bots.runText({ result: 'skippedCheck' }), 'Skipped: nothing new');
+  assert.equal(bots.runGlyph('skippedCheck'), '!');
+  assert.equal(bots.runTotals(botView({ history: [{ at: NOW, result: 'skippedCheck' }, { at: NOW, result: 'done' }] }), NOW).skipped, 1);
+  for (const action of ['on', 'off', 'rotate']) assert.deepEqual(bots.webhookMessage(4, action), { type: 'setBotWebhook', id: 4, action });
+  assert.match(rust('src/pwa/protocol.rs'), /pub enum WebhookAction \{\s*On,\s*Off,\s*Rotate,\s*\}/);
+});
+
+test('every Telegram action is one message of the protocol and a change carries only what changed', async () => {
+  const channels = await import('../js/channels.js');
+  assert.deepEqual(channels.telegramMessage(), { type: 'telegram' });
+  assert.deepEqual(channels.setTelegramTokenMessage('1:abc'), { type: 'setTelegramToken', token: '1:abc' });
+  assert.deepEqual(channels.telegramLinkMessage(), { type: 'telegramLink' });
+  assert.deepEqual(channels.setTelegramMessage({ enabled: true }), { type: 'setTelegram', enabled: true });
+  assert.deepEqual(channels.setTelegramMessage({ enabled: false }), { type: 'setTelegram', enabled: false });
+  assert.deepEqual(channels.setTelegramMessage({ defaultBot: 3 }), { type: 'setTelegram', defaultBot: 3 });
+  assert.deepEqual(channels.setTelegramMessage({ approvals: false }), { type: 'setTelegram', approvals: false });
+  assert.deepEqual(channels.removeTelegramContactMessage(-4), { type: 'removeTelegramContact', id: -4 });
+  assert.deepEqual(channels.removeTelegramMessage(), { type: 'removeTelegram' });
+  const protocol = rust('src/pwa/protocol.rs');
+  for (const type of ['telegram', 'setTelegramToken', 'telegramLink', 'setTelegram', 'removeTelegramContact', 'removeTelegram']) assert.ok(protocol.includes(`"type":"${type}"`), type);
+});
+
+test('the Telegram state is read from the view of the core, with no state of its own', async () => {
+  const channels = await import('../js/channels.js');
+  assert.equal(channels.telegramOf(null), null);
+  assert.equal(channels.telegramOf({ type: 'telegram' }), null);
+  const view = (extra) => channels.telegramOf({ type: 'telegram', configured: true, enabled: true, username: 'octo_bot', defaultBot: 2, approvals: true, contacts: [{ id: 5, name: 'Ana' }], linkingUntil: null, ...extra });
+  assert.deepEqual(view(), { configured: true, enabled: true, username: 'octo_bot', defaultBot: 2, approvals: true, contacts: [{ id: 5, name: 'Ana' }], problem: '' });
+  assert.deepEqual(channels.telegramOf({ configured: false, enabled: false, contacts: [], approvals: false }).contacts, []);
+  assert.deepEqual(['none', 'off', 'on', 'problem'], [channels.telegramState(null), channels.telegramState(view({ enabled: false })), channels.telegramState(view()), channels.telegramState(view({ problem: 'unreachable' }))]);
+  assert.equal(channels.telegramState(channels.telegramOf({ configured: false, enabled: false })), 'none');
+  assert.equal(channels.telegramStatusText(null), 'Not set up');
+  assert.equal(channels.telegramStatusText(view()), '@octo_bot · On');
+  assert.equal(channels.telegramStatusText(view({ enabled: false })), '@octo_bot · Off');
+  assert.equal(channels.telegramStatusText(view({ problem: 'x' })), '@octo_bot · problem');
+  assert.equal(channels.linkInstruction('012345', 'octo_bot'), 'Send /link 012345 to @octo_bot in Telegram');
+  assert.equal(channels.linkLeft(1_000, 400), 600);
+  assert.equal(channels.linkLeft(1_000, 5_000), 0);
+  assert.deepEqual(channels.defaultBotChoices([{ id: 1, name: 'A' }, { id: 2, name: 'B' }], 2), [['1', 'A'], ['2', 'B']]);
+  assert.deepEqual(channels.defaultBotChoices([{ id: 1, name: 'A' }], 9), [['9', 'Removed bot'], ['1', 'A']]);
+  assert.equal(channels.tokenProblem('  '), 'Paste the token from @BotFather.');
+  assert.equal(channels.tokenProblem(' 1:abc '), '');
+});
+
+const holdsText = (root, secret) => root.all(() => true).some((node) => node.text.includes(secret) || [...node.attributes.values()].some((value) => String(value).includes(secret)) || node.value === secret);
+
+const settled = async () => {
+  for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+};
+
+const botList = [{ id: 1, name: 'Triage' }, { id: 2, name: 'Watch' }];
+const telegramView = (extra) => ({ type: 'telegram', configured: true, enabled: true, username: 'octo_bot', defaultBot: 2, approvals: true, contacts: [{ id: 5, name: 'Ana' }], linkingUntil: null, ...extra });
+
+async function paintChannels(context) {
+  const painted = await paintConnectors(context);
+  const channels = await import('../js/channelsview.js');
+  channels.onTelegram({ type: 'telegram', configured: false, enabled: false, contacts: [] });
+  context.after(() => channels.onTelegram({ type: 'telegram', configured: false, enabled: false, contacts: [] }));
+  const panel = () => channels.channelsPanel(botList);
+  const flip = (root, label) => {
+    const [control] = root.all((node) => node.attributes.get('role') === 'switch' && node.attributes.get('aria-label') === label);
+    assert.ok(control, `no switch "${label}"`);
+    control.listeners.get('click')({ currentTarget: control });
+    context.mock.timers.tick(500);
+  };
+  return { ...painted, channels, panel, flip };
+}
+
+test('the Telegram panel offers the token first, then the status, the switches, the default bot and the contacts', async (context) => {
+  const { channels, panel, flip, asked, press, dialog } = await paintChannels(context);
+  assert.match(panel().text, /Telegram.*Not set up/);
+  assert.match(panel().text, /Set token/);
+  channels.onTelegram(telegramView({ enabled: false }));
+  let root = panel();
+  assert.match(root.text, /Telegram@octo_bot · Off/);
+  assert.match(root.text, /Linked contacts/);
+  assert.match(root.text, /Ana/);
+  const choose = root.all((node) => node.tag === 'select')[0];
+  assert.deepEqual(choose.all((node) => node.tag === 'option').map((node) => [node.attributes.get('value'), node.attributes.has('selected')]), [['1', false], ['2', true]]);
+  assert.equal(root.all((node) => node.tag === 'button' && node.text === 'Link a contact')[0].attributes.get('disabled'), '', 'no link code while Telegram is off');
+  flip(root, 'Listening');
+  assert.deepEqual(asked.at(-1), { type: 'setTelegram', enabled: true });
+  flip(root, 'Approvals in Telegram');
+  assert.deepEqual(asked.at(-1), { type: 'setTelegram', approvals: false });
+  choose.listeners.get('change')({ target: { value: '1' } });
+  assert.deepEqual(asked.at(-1), { type: 'setTelegram', defaultBot: 1 });
+  const before = asked.length;
+  choose.listeners.get('change')({ target: { value: '' } });
+  assert.equal(asked.length, before, 'an empty choice sends nothing');
+  channels.onTelegram(telegramView({ problem: 'Telegram is unreachable', defaultBot: null }));
+  root = panel();
+  assert.match(root.text, /@octo_bot · problem/);
+  assert.match(root.text, /Telegram is unreachable/);
+  assert.equal(root.all((node) => node.tag === 'select')[0].all((node) => node.tag === 'option')[0].text, 'Choose a bot');
+  press(root, 'Remove Telegram');
+  assert.equal(dialog.open, true);
+  assert.match(dialog.text, /Remove Telegram\?/);
+  press(dialog, 'Remove');
+  await settled();
+  assert.deepEqual(asked.at(-1), { type: 'removeTelegram' });
+  const trash = panel().all((node) => node.attributes.get('aria-label') === 'Remove Ana?')[0];
+  trash.listeners.get('click')();
+  assert.match(dialog.text, /Remove Ana\?/);
+  press(dialog, 'Remove');
+  await settled();
+  assert.deepEqual(asked.at(-1), { type: 'removeTelegramContact', id: 5 });
+});
+
+test('the token goes to the core once, the field is cleared at once, and a refusal is shown in the dialog', async (context) => {
+  const { channels, panel, asked, press, dialog, byClass } = await paintChannels(context);
+  press(panel(), 'Set token');
+  assert.equal(dialog.open, true);
+  const [key] = dialog.all((node) => node.tag === 'input');
+  assert.equal(key.attributes.get('type'), 'password', 'never echoed');
+  assert.equal(key.attributes.get('autocomplete'), 'off');
+  press(dialog, 'Save token');
+  assert.match(dialog.text, /Paste the token from @BotFather\./);
+  assert.equal(asked.filter((message) => message.type === 'setTelegramToken').length, 0, 'an empty token is not sent');
+  key.value = '  123456:secret-token  ';
+  press(dialog, 'Save token');
+  assert.deepEqual(asked.at(-1), { type: 'setTelegramToken', token: '123456:secret-token' });
+  assert.equal(key.value, '', 'cleared right after the send');
+  assert.equal(key.disabled, true);
+  assert.match(dialog.text, /Checking the token…/);
+  assert.equal(holdsText(dialog, 'secret-token'), false, 'the token is nowhere in the dialog');
+  assert.equal(channels.channelNotice({ type: 'notice', tone: 'warn', text: 'that does not look like a bot token; copy it from @BotFather' }), true, 'the dialog shows it, no second toast');
+  assert.match(dialog.text, /that does not look like a bot token/);
+  assert.equal(key.disabled, false, 'it can be tried again');
+  assert.equal(channels.channelNotice({ type: 'notice', tone: 'info', text: 'fine' }), false);
+  key.value = '123456:other-token';
+  press(dialog, 'Save token');
+  channels.onTelegram(telegramView());
+  assert.equal(dialog.open, false, 'the dialog closes when the core answers with the new state');
+  assert.equal(channels.channelNotice({ type: 'notice', tone: 'warn', text: 'late' }), false, 'no dialog, so the toast shows it');
+  assert.equal(byClass('bots-note').length, 0);
+});
+
+test('a link code is shown with its instruction, counts down, asks again while open and closes when the contact appears', async (context) => {
+  const { channels, panel, asked, press, dialog } = await paintChannels(context);
+  channels.onTelegram(telegramView({ contacts: [] }));
+  press(panel(), 'Link a contact');
+  assert.deepEqual(asked.at(-1), { type: 'telegramLink' });
+  assert.equal(dialog.open, false, 'the dialog waits for the code');
+  channels.onTelegramLink({ type: 'telegramLink', code: '012345', expiresAt: Date.now() + 600_000 });
+  assert.equal(dialog.open, true);
+  assert.match(dialog.text, /Send \/link 012345 to @octo_bot in Telegram/);
+  assert.match(dialog.text, /The code works for (9:5\d|10:00)/);
+  const asks = () => asked.filter((message) => message.type === 'telegram').length;
+  const before = asks();
+  context.mock.timers.tick(3_000);
+  assert.equal(asks(), before + 1, 'it looks for the new contact while the code is open');
+  channels.onTelegram(telegramView({ contacts: [{ id: 9, name: 'Bia' }] }));
+  assert.equal(dialog.open, false);
+  context.mock.timers.tick(9_000);
+  assert.equal(asks(), before + 1, 'the polling ends with the dialog');
+  channels.onTelegramLink({ type: 'telegramLink', code: '999999', expiresAt: Date.now() + 1 });
+  assert.equal(dialog.open, false, 'a code nobody asked for is ignored');
+});
+
+test('an expired link code says so and stops asking', async (context) => {
+  const { channels, panel, asked, press, dialog } = await paintChannels(context);
+  channels.onTelegram(telegramView({ contacts: [] }));
+  press(panel(), 'Link a contact');
+  channels.onTelegramLink({ type: 'telegramLink', code: '012345', expiresAt: Date.now() - 1 });
+  assert.match(dialog.text, /The code expired\. Close this and make a new one\./);
+  const before = asked.length;
+  context.mock.timers.tick(3_000);
+  assert.equal(asked.length, before, 'no more asks');
+  press(dialog, 'Close');
+  assert.equal(dialog.open, false);
+});
+
+test('the webhook of a bot is off, on with an address to copy, or on without remote access', async (context) => {
+  const { asked, copied, press, dialog } = await paintConnectors(context);
+  const { webhookControl } = await import('../js/webhookview.js');
+  let changes = 0;
+  const changed = () => { changes += 1; };
+  const flip = (root) => {
+    const control = root.all((node) => node.attributes.get('role') === 'switch')[0];
+    control.listeners.get('click')({ currentTarget: control });
+    context.mock.timers.tick(500);
+    return control;
+  };
+  assert.match(webhookControl(null, changed).text, /Save the bot first/);
+  const off = webhookControl(botView({ webhook: null }), changed);
+  assert.equal(off.all((node) => node.tag === 'input').length, 0);
+  assert.equal(flip(off).attributes.get('aria-checked'), 'true');
+  assert.deepEqual(asked.at(-1), { type: 'setBotWebhook', id: 1, action: 'on' });
+  assert.equal(changes, 1, 'the bot is read again to see the address');
+  const on = webhookControl(botView({ webhook: { path: '/hook/abc', url: 'https://x.octo.marujo.dev/hook/abc' } }), changed);
+  const [address] = on.all((node) => node.tag === 'input');
+  assert.equal(address.attributes.get('value'), 'https://x.octo.marujo.dev/hook/abc');
+  assert.equal(address.attributes.has('readonly'), true);
+  press(on, 'Copy');
+  assert.deepEqual(copied, ['https://x.octo.marujo.dev/hook/abc']);
+  flip(on);
+  assert.deepEqual(asked.at(-1), { type: 'setBotWebhook', id: 1, action: 'off' });
+  press(on, 'Rotate token');
+  assert.equal(dialog.open, true);
+  assert.match(dialog.text, /Rotate the webhook token\?/);
+  const before = asked.length;
+  press(dialog, 'Rotate');
+  await settled();
+  assert.deepEqual(asked.at(-1), { type: 'setBotWebhook', id: 1, action: 'rotate' });
+  assert.equal(asked.length, before + 1);
+  const offline = webhookControl(botView({ webhook: { path: '/hook/abc', url: null } }), changed);
+  assert.equal(offline.all((node) => node.tag === 'input').length, 0);
+  assert.match(offline.text, /Start remote access to use webhooks/);
+});
+
+test('turning a webhook on or rotating it shows the token once, with a copy button, and nothing keeps it after the dialog closes', async (context) => {
+  const { dialog, copied, press } = await paintConnectors(context);
+  const { onBotWebhook } = await import('../js/webhookview.js');
+  const holds = (secret) => holdsText(dialog, secret);
+  onBotWebhook({ type: 'botWebhook', id: 1 });
+  onBotWebhook({ type: 'botWebhook', id: 1, token: '' });
+  assert.equal(dialog.open, false, 'no token, no dialog');
+  onBotWebhook({ type: 'botWebhook', id: 1, token: 'tok-1234-secret' });
+  assert.equal(dialog.open, true);
+  assert.match(dialog.text, /Webhook token/);
+  assert.match(dialog.text, /Paste it as the secret in GitHub, or send it as `Authorization: Bearer <token>`\. It is not shown again\./);
+  assert.equal(holds('tok-1234-secret'), true);
+  press(dialog, 'Copy');
+  assert.deepEqual(copied, ['tok-1234-secret']);
+  press(dialog, 'Done');
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.children.length, 0, 'the dialog is emptied');
+  assert.equal(holds('tok-1234-secret'), false);
+});
+
+test('the bot editor has a Triggers section with the schedule, the webhook and the check, and the Channels panel sits under the bot list', () => {
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.match(view, /group\(t\('Triggers'\), triggerControl\(\)\)/);
+  assert.match(view, /webhookControl\(editor\.bot, \(\) => ask\(editor\.id\)\)/);
+  assert.match(view, /checkControl\(\)\);\n\s*return h\('div', \{ class: 'bots-trigger' \}/);
+  assert.match(view, /form\.checkCommand = event\.target\.value/);
+  assert.match(view, /form\.checkTimeout = event\.target\.value/);
+  assert.match(view, /'data-field': 'check'/);
+  assert.match(view, /'data-field': 'check-timeout'/);
+  assert.match(view, /Exit 0 runs the bot, exit 1 skips it with no cost, anything else fails\. Runs only in a repository trusted with `octo trust`\./);
+  assert.match(view, /h\('div', \{ class: 'bots-channels' \}, h\('span', \{ class: 'caps' \}, t\('Channels'\)\), channelsPanel\(bots\)\)/);
+  assert.match(view, /send\(botsMessage\(\)\);\n\s*askTelegram\(\);/, 'the Telegram state is asked for with the bots');
+  assert.match(view, /run\.trigger \? h\('span', \{ class: 'bots-run-trigger' \}, triggerText\(run\.trigger\)\) : null/);
+  assert.match(view, /editor\.bot = \{ \.\.\.editor\.bot, webhook: view\.webhook \|\| null \};\n\s*redrawEditor\(\);/, 'the editor shows the address as soon as the core makes it');
+  assert.match(view, /channelsSignature\(\)\]\);/, 'the list repaints when Telegram changes');
+  assert.match(css, /\.bots-channels \{/);
+  assert.match(css, /\.bots-run-trigger \{/);
+  assert.match(css, /\.bots-check-timeout \{/);
+});
+
+test('the triggers and channels are wired to the messages of the core, and a remote computer never shows them', () => {
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  assert.match(main, /case 'botWebhook':\n\s*onBotWebhook\(message\);/);
+  assert.match(main, /case 'telegram':\n\s*onTelegram\(message\);\n\s*renderBots\(\);/);
+  assert.match(main, /case 'telegramLink':\n\s*onTelegramLink\(message\);/);
+  assert.match(view, /if \(remote\(\)\) \{\n\s*if \(painted !== 'remote'\) \{[\s\S]*?Bots belong to each computer/, 'a remote computer shows a note instead of the editor, so no remote change of a check or webhook is possible');
+  assert.match(view, /function ask\(id = null\) \{\n\s*if \(remote\(\)/);
+  const protocol = rust('src/pwa/protocol.rs');
+  for (const type of ['botWebhook', 'telegramLink']) assert.match(protocol, new RegExp(`"type":\\s*"${type}"`), type);
+});
+
+test('the token of Telegram and the token of a webhook are never logged, stored or put into markup', () => {
+  for (const file of ['channelsview.js', 'webhookview.js']) {
+    const source = readFileSync(join(REPO, `desktop/ui/js/${file}`), 'utf8');
+    assert.doesNotMatch(source, /console\./, file);
+    assert.doesNotMatch(source, /localStorage|sessionStorage|storage\./, file);
+    assert.doesNotMatch(source, /innerHTML|html:/, file);
+  }
+  const channels = readFileSync(join(REPO, 'desktop/ui/js/channelsview.js'), 'utf8');
+  assert.match(channels, /send\(setTelegramTokenMessage\(refs\.key\.value\.trim\(\)\)\);\n\s*refs\.key\.value = '';/);
+  assert.match(channels, /type: 'password'/);
+  assert.doesNotMatch(channels, /flow\.(token|key|secret)\b|store\.(token|key)/, 'the token is not kept in the state');
+  const webhook = readFileSync(join(REPO, 'desktop/ui/js/webhookview.js'), 'utf8');
+  assert.match(webhook, /dialog\.addEventListener\('close', \(\) => dialog\.replaceChildren\(\), \{ once: true \}\);/);
+  assert.doesNotMatch(webhook, /store|window\.|globalThis/, 'no module state holds the token');
+});
+
+test('the triggers and the Telegram panel are in Portuguese, including the messages of the core', async () => {
+  const { PT, HUB, translateHub } = await import('../js/i18n.js');
+  for (const file of ['channels.js', 'channelsview.js', 'webhookview.js', 'bots.js']) {
+    const source = readFileSync(join(REPO, `desktop/ui/js/${file}`), 'utf8');
+    for (const [, key] of source.matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)) assert.ok(Object.hasOwn(PT, key), `no Portuguese for: ${key}`);
+  }
+  const bots = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8').split('function triggerControl() {')[1].split('function capControl() {')[0];
+  for (const [, key] of bots.matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)) assert.ok(Object.hasOwn(PT, key), `no Portuguese for: ${key}`);
+  assert.equal(PT.Triggers, 'Gatilhos');
+  assert.equal(PT['Check script'], 'Script de verificação');
+  assert.equal(PT['Rotate the webhook token?'], 'Trocar o token do webhook?');
+  for (const message of [
+    'the check of a bot can only be set or changed on this computer, not from a phone or another device',
+    'the command of the check can have up to 1024 characters',
+    'the timeout of the check is between 1 and 600 seconds',
+    'write the command of the check',
+    'Check found nothing new',
+    'that does not look like a bot token; copy it from @BotFather',
+    'set the bot token first: octo channel telegram set-token',
+    'that contact is not linked',
+    'too many linked contacts; remove one first',
+    'turn the Telegram channel on first: octo channel telegram on',
+    'the webhook of that bot is already on; rotate it to get a new token',
+    'turn a webhook on or rotate its token on the computer; a phone can only turn it off',
+    'set the Telegram token and make link codes on the computer; a phone cannot do it',
+  ]) {
+    assert.ok(HUB.some(([pattern]) => pattern.test(message)), message);
+    assert.notEqual(translateHub('pt-BR', message), message, message);
+  }
+  const core = rust('src/botcheck.rs') + rust('src/channels.rs') + rust('src/telegram.rs') + rust('src/pwa/actions.rs') + rust('src/bots.rs');
+  for (const text of ['that contact is not linked', 'too many linked contacts; remove one first', 'the check of a bot can only be set or changed on this computer', 'the webhook of that bot is already on; rotate it to get a new token']) assert.ok(core.includes(text), `the core no longer says: ${text}`);
+});
+
+test('the desktop and the site copy of the app stay identical for the triggers and channels', () => {
+  const same = (path) => assert.equal(readFileSync(join(REPO, 'desktop/ui', path), 'utf8'), readFileSync(join(REPO, 'site-next/app/ui', path), 'utf8'), path);
+  for (const path of ['js/bots.js', 'js/botsview.js', 'js/channels.js', 'js/channelsview.js', 'js/webhookview.js', 'js/main.js', 'js/i18n.js', 'styles.css']) same(path);
 });

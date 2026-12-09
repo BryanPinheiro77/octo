@@ -269,11 +269,15 @@ export type BotAutonomy = 'folderOnly' | 'askBefore' | 'fullAccess';
 export type BotRunResult = 'running' | 'done' | 'passed' | 'testsFailed' | 'failed' | 'skippedRunning' | 'skippedCap' | 'skippedCheck';
 export type BotSchedule = { kind: 'daily'; at: number } | { kind: 'weekdays'; days: number[]; at: number } | { kind: 'every'; hours: number };
 export type BotTriggers = { manual: boolean; schedules: BotSchedule[] };
+export type BotRunTrigger = 'manual' | 'schedule' | 'webhook' | 'telegram';
+export type BotCheck = { command: string; timeoutSecs: number };
+export type BotWebhook = { path: string; url?: string | null };
 
 export type BotRun = {
   at: number;
   agent?: number | null;
   result: BotRunResult;
+  trigger?: BotRunTrigger | null;
   note: string;
   ended?: number | null;
   duration?: number | null;
@@ -292,6 +296,8 @@ export type BotView = {
   autonomy: BotAutonomy;
   effectiveAutonomy: BotAutonomy;
   triggers: BotTriggers;
+  check?: BotCheck | null;
+  webhook?: BotWebhook | null;
   dailyCap?: number | null;
   spentToday: number;
   avatarSeed?: string;
@@ -385,6 +391,18 @@ export type ConnectionView = {
   createdAt: number;
   updatedAt: number;
 };
+export type TelegramContact = { id: number; name: string };
+export type TelegramMsg = {
+  type: 'telegram';
+  configured: boolean;
+  enabled: boolean;
+  username: string;
+  defaultBot?: number | null;
+  approvals: boolean;
+  contacts: TelegramContact[];
+  linkingUntil?: number | null;
+  problem?: string;
+};
 export type ConnectorsMsg = { type: 'connectors'; catalog: CatalogEntry[]; connections: ConnectionView[] };
 export type ConnectorLoginMsg = { type: 'connectorLogin'; id: string; url: string };
 export type ConnectorTestMsg = { type: 'connectorTest'; id: string; tools: number };
@@ -414,6 +432,7 @@ export type BridgeMsg =
   | ConnectorsMsg
   | ConnectorLoginMsg
   | ConnectorTestMsg
+  | TelegramMsg
   | AttachedMsg;
 
 export type PushTo = { token: string; device: string };
@@ -484,4 +503,7 @@ export type PhoneMsg =
   | { type: 'groupSay'; id: number; text: string }
   | { type: 'connectors' }
   | { type: 'connectConnector' | 'disconnectConnector' | 'testConnector'; id: string }
-  | { type: 'setConnectorEnabled'; id: string; enabled: boolean };
+  | { type: 'setConnectorEnabled'; id: string; enabled: boolean }
+  | { type: 'setBotWebhook'; id: number; action: 'off' }
+  | { type: 'telegram' }
+  | { type: 'setTelegram'; enabled?: boolean; defaultBot?: number; approvals?: boolean };

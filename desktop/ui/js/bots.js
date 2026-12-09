@@ -19,6 +19,9 @@ export const AUTONOMY_LEVELS = ['folderOnly', 'askBefore', 'fullAccess'];
 export const AVATAR_STYLES = ['flat', 'plush'];
 export const CANDIDATES = 12;
 export const MOODS_SHOWN = ['working', 'waiting', 'failed', 'asleep'];
+export const DEFAULT_CHECK_TIMEOUT = 60;
+export const MAX_CHECK_TIMEOUT = 600;
+export const MAX_CHECK_COMMAND = 1024;
 
 const CAP_DIGITS = 6;
 const MAX_CAP_WHOLE_DIGITS = 9;
@@ -121,7 +124,8 @@ export function emptyForm(agent, folder = '') {
     connectors: [],
     cap: '',
     missed: 'skip',
-    check: null,
+    checkCommand: '',
+    checkTimeout: String(DEFAULT_CHECK_TIMEOUT),
   };
 }
 
@@ -142,7 +146,8 @@ export function formOf(bot) {
     connectors: [...(bot.connectors || [])],
     cap: capText(bot.dailyCap),
     missed: bot.missed,
-    check: bot.check || null,
+    checkCommand: bot.check ? bot.check.command : '',
+    checkTimeout: String(bot.check ? bot.check.timeoutSecs : DEFAULT_CHECK_TIMEOUT),
   };
 }
 
@@ -160,8 +165,22 @@ export function draftOf(form) {
     connectors: [...form.connectors],
     dailyCap: parseCap(form.cap).micros ?? null,
     missed: form.missed,
-    check: form.check ?? null,
+    check: checkOf(form),
   };
+}
+
+export function checkOf(form) {
+  const command = form.checkCommand.trim();
+  return command ? { command, timeoutSecs: Number(form.checkTimeout) } : null;
+}
+
+export function checkProblem(form) {
+  const command = form.checkCommand.trim();
+  if (!command) return null;
+  if ([...command].length > MAX_CHECK_COMMAND) return { field: 'check', message: t('The check command can have up to {max} characters', { max: MAX_CHECK_COMMAND }) };
+  const timeout = Number(form.checkTimeout);
+  if (!/^\d+$/.test(String(form.checkTimeout).trim()) || timeout < 1 || timeout > MAX_CHECK_TIMEOUT) return { field: 'check-timeout', message: t('The check timeout is 1 to {max} seconds', { max: MAX_CHECK_TIMEOUT }) };
+  return null;
 }
 
 function scheduleProblem(entry, index) {
@@ -198,7 +217,7 @@ export function validateForm(form, bots = [], editing = null) {
   }
   const cap = parseCap(form.cap);
   if (cap.error) return { field: 'cap', message: cap.error };
-  return null;
+  return checkProblem(form);
 }
 
 export const saveBotMessage = (form) => ({ type: 'saveBot', bot: draftOf(form) });
@@ -209,6 +228,7 @@ export const pauseBotMessage = (id) => ({ type: 'pauseBot', id });
 export const resumeBotMessage = (id) => ({ type: 'resumeBot', id });
 export const approveBotMessage = (id) => ({ type: 'approveBot', id });
 export const denyBotMessage = (id) => ({ type: 'denyBot', id });
+export const webhookMessage = (id, action) => ({ type: 'setBotWebhook', id, action });
 export const botsMessage = () => ({ type: 'bots' });
 export const botMessage = (id) => ({ type: 'bot', id });
 export const chatMessage = (id) => ({ type: 'botChat', id, limit: CHAT_PAGE });
@@ -264,6 +284,11 @@ export function runGlyph(result) {
   if (SKIPPED.includes(result)) return '!';
   if (result === 'running') return '⠋';
   return '–';
+}
+
+export function triggerText(trigger) {
+  const labels = { manual: t('Manual'), schedule: t('Schedule'), webhook: t('Webhook'), telegram: t('Telegram') };
+  return Object.hasOwn(labels, trigger) ? labels[trigger] : '';
 }
 
 export function runText(run) {

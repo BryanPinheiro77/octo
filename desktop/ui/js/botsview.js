@@ -1,4 +1,5 @@
 import { askModelsOf } from './composer.js';
+import { askTelegram, channelsPanel, channelsSignature } from './channelsview.js';
 import { botConnectorRows, botConnectorsCount, botCanUseConnectors, toggleBotConnector, CONNECTORS_TAB } from './connectors.js';
 import { askConnectors, connectorCheck, connectorTile, connectorsList, connectorsLoaded } from './connectorsview.js';
 import { activeDevice } from './device.js';
@@ -16,11 +17,12 @@ import { segmented, toggle } from './settings.js';
 import { SPEND_NO_PRICE, money } from './spendview.js';
 import { currentWhere, findAgent, modelsOf, state } from './state.js';
 import { send } from './transport.js';
+import { webhookControl } from './webhookview.js';
 import {
-  AUTONOMY_LEVELS, AVATAR_STYLES, BOTS_REFRESH_MS, BOTS_TAB, CANDIDATES, CHAT_POLL_MS, MAX_BOTS, MAX_BOT_FOLDER, MAX_BOT_NAME, MAX_BOT_SCHEDULES, MOODS_SHOWN,
+  AUTONOMY_LEVELS, AVATAR_STYLES, BOTS_REFRESH_MS, BOTS_TAB, CANDIDATES, CHAT_POLL_MS, MAX_BOTS, MAX_BOT_FOLDER, MAX_BOT_NAME, MAX_BOT_SCHEDULES, MAX_CHECK_COMMAND, MAX_CHECK_TIMEOUT, MOODS_SHOWN,
   approveBotMessage, autonomyChip, autonomyHint, autonomyText, avatarMessage, botMessage, botMood, botsMessage, botsOf, capShare, chatBlocked, chatHint, chatMessage, clearChatMessage, confinementWarning, deleteBotMessage,
   denyBotMessage, emptyForm, formOf, isPaused, lastLine, mergeChat, needsCount, needsYou, newScheduleEntry, pauseBotMessage, resumeBotMessage, runBotMessage, runGlyph, runTotals, sayMessage,
-  saveBotMessage, scheduleLine, statusColor, thinking, updateBotMessage, validateForm, validateSay,
+  saveBotMessage, scheduleLine, statusColor, thinking, triggerText, updateBotMessage, validateForm, validateSay,
 } from './bots.js';
 
 const TONES = { good: 't-green', bad: 't-red', busy: 't-working', waiting: 't-yellow', quiet: 't-faint' };
@@ -84,6 +86,7 @@ function ask(id = null) {
   if (remote() || !state.overview) return;
   lastAsk = Date.now();
   send(botsMessage());
+  askTelegram();
   askGroups();
   const wantedId = id === null && state.active === BOTS_TAB && screen.id !== undefined && ['history', 'chat'].includes(screen.name) ? screen.id : id;
   if (wantedId !== null) send(botMessage(wantedId));
@@ -132,6 +135,10 @@ export function onBot(view) {
     if (done.id === null) send(avatarMessage(view.id, done.avatar));
     go({ name: 'history', id: view.id });
     return;
+  }
+  if (editor && editor.id === view.id && screen.name === 'edit' && JSON.stringify(editor.bot.webhook || null) !== JSON.stringify(view.webhook || null)) {
+    editor.bot = { ...editor.bot, webhook: view.webhook || null };
+    redrawEditor();
   }
   if (wanted === view.id && screen.name === 'edit') {
     wanted = null;
@@ -343,6 +350,7 @@ function listScreen() {
       bots.map(listRow),
     ),
     h('div', { class: 'bots-footnote' }, svg(ICON_NOTICE), h('span', null, t('Costs are at API prices. A bot that reaches its daily cap is paused and you get an alert.'))),
+    h('div', { class: 'bots-channels' }, h('span', { class: 'caps' }, t('Channels')), channelsPanel(bots)),
   ];
 }
 
@@ -394,7 +402,7 @@ function runRows(bot) {
         'button',
         { class: 'bots-run-main', type: 'button', 'aria-expanded': String(open), onclick: () => { if (open) openRuns.delete(key); else openRuns.add(key); painted = ''; renderBots(); } },
         h('span', { class: `bots-run-status ${TONES[runTone(run, waiting)]}` }, h('span', { class: 'bots-glyph', dataset: run.result === 'running' && !waiting ? { spin: '1' } : {} }, waiting ? '‖' : runGlyph(run.result)), ' ', status),
-        h('span', { class: 'bots-run-started' }, whenText(run.at, now())),
+        h('span', { class: 'bots-run-started' }, whenText(run.at, now()), run.trigger ? h('span', { class: 'bots-run-trigger' }, triggerText(run.trigger)) : null),
         h('span', { class: 'bots-run-took' }, run.duration === null || run.duration === undefined ? '–' : duration(run.duration)),
         h('span', { class: 'bots-run-cost' }, costCell(run)),
         h('span', { class: 'bots-run-result' }, summary),
@@ -583,7 +591,22 @@ function triggerControl() {
       h('div', { class: 'bots-subfield' }, h('span', { class: 'bots-label' }, t('If the computer was off')), h('div', { class: 'segmented', role: 'group', 'aria-label': t('If the computer was off') }, ...MISSED_POLICIES.map((policy) => h('button', { type: 'button', 'aria-pressed': String(form.missed === policy), onclick: () => { form.missed = policy; redrawEditor(); } }, texts[policy])))),
     );
   }
+  parts.push(h('div', { class: 'bots-subfield bots-webhook-field' }, h('span', { class: 'bots-label' }, t('Webhook')), webhookControl(editor.bot, () => ask(editor.id))), checkControl());
   return h('div', { class: 'bots-trigger' }, ...parts);
+}
+
+function checkControl() {
+  const { form } = editor;
+  const command = h('input', { class: 'field', type: 'text', spellcheck: 'false', value: form.checkCommand, maxlength: String(MAX_CHECK_COMMAND), 'data-field': 'check', placeholder: t('Command that looks for something new'), 'aria-label': t('Check script'), oninput: (event) => { form.checkCommand = event.target.value; } });
+  const timeout = h('input', { class: 'field bots-check-timeout', type: 'number', min: '1', max: String(MAX_CHECK_TIMEOUT), value: form.checkTimeout, 'data-field': 'check-timeout', 'aria-label': t('Check timeout in seconds'), oninput: (event) => { form.checkTimeout = event.target.value; } });
+  return h(
+    'div',
+    { class: 'bots-subfield bots-check' },
+    h('span', { class: 'bots-label' }, t('Check script')),
+    command,
+    h('div', { class: 'routine-line' }, h('span', { class: 't-muted' }, t('Stop it after')), timeout, h('span', { class: 't-muted' }, t('seconds'))),
+    h('p', { class: 'bots-hint' }, t('Exit 0 runs the bot, exit 1 skips it with no cost, anything else fails. Runs only in a repository trusted with `octo trust`.')),
+  );
 }
 
 function capControl() {
@@ -709,7 +732,7 @@ function editorScreen() {
         modelControls(),
         group(t('Project folder'), folderControl()),
         group(t('Autonomy'), autonomyControl()),
-        group(t('Trigger'), triggerControl()),
+        group(t('Triggers'), triggerControl()),
         group(t('Daily spend cap'), capControl()),
       ),
     ),
@@ -878,7 +901,7 @@ export function renderBots() {
     return;
   }
   const waiting = bot && screen.name === 'history' ? findAgent(bot.waiting) : null;
-  const signature = JSON.stringify([screen, store.listed, store.list, bot, [...openRuns], language(), Math.floor(now() / 15_000), waiting && waiting.activity]);
+  const signature = JSON.stringify([screen, store.listed, store.list, bot, [...openRuns], language(), Math.floor(now() / 15_000), waiting && waiting.activity, channelsSignature()]);
   if (painted === signature) return;
   painted = signature;
   dropMascots('page');

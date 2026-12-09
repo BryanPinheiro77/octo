@@ -156,7 +156,7 @@ describe('the feed of the groups', () => {
     const { source, sent, hear } = fake('0.2.63');
     const feed = new BotsFeed(source);
     feed.open();
-    expect(sent).toEqual([{ type: 'bots' }, { type: 'groups' }]);
+    expect(sent).toEqual([{ type: 'bots' }, { type: 'groups' }, { type: 'telegram' }]);
     hear({ type: 'groups', groups: [group()] });
     expect(feed.store.get().groups).toEqual([group()]);
     feed.close();

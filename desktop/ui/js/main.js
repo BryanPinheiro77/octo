@@ -40,6 +40,8 @@ import { initSearchView, onSearchResults } from './searchview.js';
 import { onModelsHeard, onProfile } from './profilesview.js';
 import { BOTS_TAB } from './bots.js';
 import { onGroup, onGroupChat, onGroups } from './groupsview.js';
+import { channelNotice, onTelegram, onTelegramLink } from './channelsview.js';
+import { onBotWebhook } from './webhookview.js';
 import { botsBadge, botsList, initBots, onBot, onBotChat, onBots, onBotsConnectors, onBotsModels, openBot, refreshBots, renderBots, renderBotsNav, showBots, watchBotAgents } from './botsview.js';
 import { onTrash, trashShown } from './trashview.js';
 import { trashMessage, trashedNotice } from './trash.js';
@@ -450,7 +452,7 @@ function onMessage(message) {
       showActivity(message);
       break;
     case 'notice':
-      if (!connectorNotice(message)) toast(hubText(message.text), message.tone);
+      if (!connectorNotice(message) && !channelNotice(message)) toast(hubText(message.text), message.tone);
       break;
     case 'folders':
       showFolders(message);
@@ -529,6 +531,16 @@ function onMessage(message) {
       onSpend(message);
       renderSpendLine();
       if (state.active === SPEND_TAB) renderSpend();
+      break;
+    case 'botWebhook':
+      onBotWebhook(message);
+      break;
+    case 'telegram':
+      onTelegram(message);
+      renderBots();
+      break;
+    case 'telegramLink':
+      onTelegramLink(message);
       break;
     case 'connectors':
       onConnectors(message);

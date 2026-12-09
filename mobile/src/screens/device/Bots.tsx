@@ -1,10 +1,11 @@
+import * as Clipboard from 'expo-clipboard';
 import { useState } from 'react';
 import { FlatList, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { label } from '../../core/agents';
 import type { BotAction } from '../../core/bots';
-import { autonomyText, botLine, botMood, canSay, capLine, costText, durationText, entryLine, MAX_SAY_CHARS, nameColor, needsApproval, pausedBot, runCounts, runLine, scheduleLine, spentTotal, thinkingIn, triggerText, whenText } from '../../core/bots';
+import { autonomyText, botLine, botMood, canSay, capLine, checkLine, costText, durationText, entryLine, MAX_SAY_CHARS, nameColor, needsApproval, pausedBot, runCounts, runLine, scheduleLine, spentTotal, startedBy, telegramLine, thinkingIn, triggerText, webhookLine, whenText } from '../../core/bots';
 import type { BotsFeed } from '../../core/bots';
 import { visibleGroups } from '../../core/groups';
 import type { Asked } from '../../core/model';
@@ -25,6 +26,7 @@ import { useKeyboard } from '../../ui/keyboard';
 import { Mascot } from '../../ui/Mascot';
 import { Note } from '../../ui/Option';
 import { Press } from '../../ui/Press';
+import { toast } from '../../ui/Toast';
 import { useFollow } from './Chat';
 import { GroupChat, GroupRow } from './Groups';
 
@@ -122,6 +124,18 @@ const styles = (t: Theme) =>
     entryTitle: { ...sans(16, 700, 20), color: t.text },
     entrySub: { ...mono(12, 400, 16), color: t.textMuted },
     chevron: { ...sans(18), color: t.textFaint, flexShrink: 0 },
+    block: { gap: 10, paddingHorizontal: 18, paddingVertical: 12, borderTopWidth: 1, borderTopColor: t.border },
+    blockRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+    blockText: { flex: 1, minWidth: 0, gap: 2 },
+    blockTitle: { ...sans(16, 700, 20), color: t.text },
+    blockSub: { ...mono(12, 400, 16), color: t.textMuted },
+    urlRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    url: { flex: 1, minWidth: 0, ...mono(12, 400, 16), color: t.text },
+    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    chip: { paddingVertical: 6, paddingHorizontal: 12, borderRadius: 14, backgroundColor: t.surface, borderWidth: 1, borderColor: t.border },
+    chipOn: { backgroundColor: t.surfaceRaised, borderColor: t.borderStrong },
+    chipText: { ...sans(14, 600, 18), color: t.textMuted },
+    chipTextOn: { color: t.text },
   });
 
 function Top({ title, sub, onBack, children }: { title: string; sub: string; onBack: () => void; children?: React.ReactNode }) {
@@ -162,6 +176,90 @@ export function BotsEntry({ feed }: { feed: BotsFeed }) {
       </View>
       <Text style={s.chevron}>›</Text>
     </Press>
+  );
+}
+
+function copy(text: string, done: string) {
+  Clipboard.setStringAsync(text).then(
+    () => toast(done, 'success'),
+    () => toast('Could not copy', 'error'),
+  );
+}
+
+function Triggers({ bot, feed }: { bot: BotView; feed: BotsFeed }) {
+  const s = useStyles(styles);
+  const webhook = webhookLine(bot);
+  const check = checkLine(bot);
+  return (
+    <>
+      <View style={s.head}>
+        <Text style={s.caps}>TRIGGERS</Text>
+      </View>
+      <View style={s.block}>
+        <Text style={s.blockTitle}>Schedule</Text>
+        <Text style={s.blockSub}>{triggerText(bot)}</Text>
+      </View>
+      <View style={s.block}>
+        <View style={s.blockRow}>
+          <View style={s.blockText}>
+            <Text style={s.blockTitle}>Webhook</Text>
+            <Text style={s.blockSub}>{webhook.text}</Text>
+          </View>
+          {webhook.on ? <Switch on flip={() => feed.turnWebhookOff(bot.id)} label={`turn off the webhook of ${bot.name}`} /> : null}
+        </View>
+        {webhook.url ? (
+          <View style={s.urlRow}>
+            <Text style={s.url} selectable numberOfLines={2}>
+              {webhook.url}
+            </Text>
+            <Button kind="ghost" text="Copy" onPress={() => copy(webhook.url || '', 'Webhook address copied')} />
+          </View>
+        ) : null}
+      </View>
+      {check ? (
+        <View style={s.block}>
+          <Text style={s.blockTitle}>Check script</Text>
+          <Text style={s.blockSub} selectable>
+            {check}
+          </Text>
+          <Text style={s.blockSub}>Change it in Octo on the computer.</Text>
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+function Telegram({ bots, feed }: { bots: BotView[]; feed: BotsFeed }) {
+  const s = useStyles(styles);
+  const t = useTheme();
+  const view = useSelect(feed.store, state => state.telegram);
+  const line = telegramLine(view);
+  return (
+    <>
+      <View style={s.head}>
+        <Text style={s.caps}>TELEGRAM</Text>
+      </View>
+      <View style={s.block}>
+        <View style={s.blockRow}>
+          <View style={s.blockText}>
+            <Text style={[s.blockTitle, { color: toneColor(t, line.tone) }]}>{line.text}</Text>
+          </View>
+          {view && view.configured ? <Switch on={view.enabled} flip={() => feed.setTelegram({ enabled: !view.enabled })} label={view.enabled ? 'turn Telegram off' : 'turn Telegram on'} /> : null}
+        </View>
+        {view && view.configured && bots.length ? (
+          <>
+            <Text style={s.blockSub}>Default bot</Text>
+            <View style={s.chips}>
+              {bots.map(bot => (
+                <Press key={bot.id} style={[s.chip, view.defaultBot === bot.id && s.chipOn]} label={`default bot ${bot.name}`} onPress={() => feed.setTelegram({ defaultBot: bot.id })}>
+                  <Text style={[s.chipText, view.defaultBot === bot.id && s.chipTextOn]}>{bot.name}</Text>
+                </Press>
+              ))}
+            </View>
+          </>
+        ) : null}
+      </View>
+    </>
   );
 }
 
@@ -224,6 +322,7 @@ function List({ feed, host, previews, now }: { feed: BotsFeed; host: string; pre
               <Text style={s.caps}>today</Text>
             </View>
             {bots.length ? bots.map(bot => <Row key={bot.id} bot={bot} now={now} feed={feed} />) : <Text style={s.empty}>No bots yet. Create one in Octo on the computer, or with octo bot add.</Text>}
+            <Telegram bots={bots} feed={feed} />
             {shown.length ? (
               <>
                 <View style={s.head}>
@@ -259,7 +358,7 @@ function RunRow({ run, now, onAgent }: { run: BotRun; now: number; onAgent: (id:
   const [open, setOpen] = useState(false);
   const line = runLine(run);
   const color = toneColor(t, line.tone);
-  const sub = [whenText(run.at, now), run.duration ? durationText(run.duration) : ''].filter(Boolean).join(' · ');
+  const sub = [whenText(run.at, now), startedBy(run), run.duration ? durationText(run.duration) : ''].filter(Boolean).join(' · ');
   return (
     <View style={s.run}>
       <Press style={s.runHead} label={line.text} onPress={() => setOpen(!open)}>
@@ -334,6 +433,7 @@ function History({ feed, bot, now, onAgent }: { feed: BotsFeed; bot: BotView; no
           </View>
           <Button kind="ghost" big text="Chat" onPress={() => feed.show('chat')} />
         </View>
+        <Triggers bot={bot} feed={feed} />
         <View style={s.head}>
           <Text style={s.caps}>RUNS</Text>
           <Text style={s.caps}>cost</Text>

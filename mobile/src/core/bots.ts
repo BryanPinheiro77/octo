@@ -6,7 +6,7 @@ import type { DeviceLink } from './link';
 import type { MascotMood } from './mascot';
 import { colorOf } from './mascot';
 import { canSayGroup, groupSayMessage, readGroup, readGroupChat, readGroups } from './groups';
-import type { BotMessage, BotRun, BotSchedule, BotView, BridgeMsg, GroupMessage, GroupView, PhoneMsg, Tone } from './protocol';
+import type { BotMessage, BotRun, BotRunTrigger, BotSchedule, BotView, BridgeMsg, GroupMessage, GroupView, PhoneMsg, TelegramMsg, Tone } from './protocol';
 import { money } from './spend';
 import { Store } from './store';
 
@@ -26,7 +26,11 @@ export type BotsState = {
   selectedGroup: number | null;
   groupDetail: GroupView | null;
   groupChat: GroupMessage[] | null;
+  telegram: TelegramView | null;
 };
+
+export type TelegramView = Omit<TelegramMsg, 'type'>;
+export type TelegramChange = { enabled?: boolean; defaultBot?: number };
 
 export type RunLine = {
   mark: string;
@@ -56,7 +60,7 @@ export const RECENT_MS = 10 * MINUTE_MS;
 export const CHAT_LIMIT = 50;
 export const MAX_SAY_CHARS = 8000;
 
-const INITIAL: BotsState = { screen: null, status: 'loading', bots: null, selected: null, detail: null, chat: null, sending: false, groups: null, selectedGroup: null, groupDetail: null, groupChat: null };
+const INITIAL: BotsState = { screen: null, status: 'loading', bots: null, selected: null, detail: null, chat: null, sending: false, groups: null, selectedGroup: null, groupDetail: null, groupChat: null, telegram: null };
 
 export function botsCapable(version: string | null): boolean {
   return atLeast(version, BOTS_SINCE);
@@ -68,6 +72,47 @@ export function botAction(type: BotAction, id: number): PhoneMsg {
 
 export function sayMessage(id: number, text: string): PhoneMsg {
   return { type: 'botSay', id, text: text.trim() };
+}
+
+const TRIGGER_NAMES: Record<BotRunTrigger, string> = { manual: 'Manual', schedule: 'Schedule', webhook: 'Webhook', telegram: 'Telegram' };
+
+export function startedBy(run: Pick<BotRun, 'trigger'>): string | null {
+  return run.trigger && Object.prototype.hasOwnProperty.call(TRIGGER_NAMES, run.trigger) ? TRIGGER_NAMES[run.trigger] : null;
+}
+
+export function webhookOffMessage(id: number): PhoneMsg {
+  return { type: 'setBotWebhook', id, action: 'off' };
+}
+
+export function webhookLine(bot: Pick<BotView, 'webhook'>): { on: boolean; url: string | null; text: string } {
+  if (!bot.webhook) return { on: false, url: null, text: 'Off. Turn it on from Octo on the computer.' };
+  const url = bot.webhook.url || null;
+  return { on: true, url, text: url ? 'On' : 'On, but remote access is off on the computer' };
+}
+
+export function checkLine(bot: Pick<BotView, 'check'>): string | null {
+  return bot.check ? `${bot.check.command} · stops after ${bot.check.timeoutSecs}s` : null;
+}
+
+export function readTelegram(message: BridgeMsg): TelegramView | null {
+  if (message.type !== 'telegram' || typeof message.configured !== 'boolean') return null;
+  const { type: _type, ...view } = message;
+  return { ...view, contacts: Array.isArray(view.contacts) ? view.contacts : [] };
+}
+
+export function telegramLine(view: TelegramView | null): { text: string; tone: TextTone } {
+  if (!view) return { text: 'Reading Telegram…', tone: 'faint' };
+  if (!view.configured) return { text: 'Not set up. Add the bot token in Octo on the computer.', tone: 'muted' };
+  const handle = view.username ? `@${view.username}` : 'Telegram';
+  if (view.problem) return { text: `${handle}: ${view.problem}`, tone: 'yellow' };
+  return { text: `${handle} · ${view.enabled ? 'on' : 'off'}`, tone: view.enabled ? 'green' : 'muted' };
+}
+
+export function telegramChange(change: TelegramChange): PhoneMsg {
+  const message: Extract<PhoneMsg, { type: 'setTelegram' }> = { type: 'setTelegram' };
+  if (change.enabled !== undefined) message.enabled = change.enabled;
+  if (change.defaultBot !== undefined) message.defaultBot = change.defaultBot;
+  return message;
 }
 
 export function readBots(message: BridgeMsg): BotView[] | null {
@@ -319,6 +364,16 @@ export class BotsFeed {
     this.refresher = setTimeout(() => this.request(), BOTS_REFRESH_MS);
   }
 
+  turnWebhookOff(id: number): void {
+    this.link.send(webhookOffMessage(id));
+    this.clearRefresher();
+    this.refresher = setTimeout(() => this.request(), BOTS_REFRESH_MS);
+  }
+
+  setTelegram(change: TelegramChange): void {
+    this.link.send(telegramChange(change));
+  }
+
   say(text: string): boolean {
     const state = this.store.get();
     if (state.selected === null || !canSay(state.chat, state.sending, text)) return false;
@@ -365,6 +420,7 @@ export class BotsFeed {
     if (screen === null || !this.capable()) return;
     this.link.send({ type: 'bots' });
     if (screen === 'list' || screen === 'group') this.link.send({ type: 'groups' });
+    if (screen === 'list') this.link.send({ type: 'telegram' });
     if (screen === 'group' && selectedGroup !== null) {
       this.link.send({ type: 'group', id: selectedGroup, limit: CHAT_LIMIT });
       return;
@@ -390,6 +446,11 @@ export class BotsFeed {
       const state = this.store.get();
       const listed = state.bots ? state.bots.map(item => (item.id === bot.id ? bot : item)) : state.bots;
       this.store.patch({ bots: listed, detail: bot.id === state.selected ? bot : state.detail });
+      return;
+    }
+    const telegram = readTelegram(message);
+    if (telegram) {
+      this.store.patch({ telegram });
       return;
     }
     const groups = readGroups(message);

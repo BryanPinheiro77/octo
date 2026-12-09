@@ -13,6 +13,7 @@ import {
   botsCapable,
   canSay,
   capLine,
+  checkLine,
   costText,
   durationText,
   entryLine,
@@ -22,14 +23,20 @@ import {
   readBot,
   readBots,
   readChat,
+  readTelegram,
   runCounts,
   runLine,
   SAY_WAIT_MS,
   sayMessage,
   scheduleLine,
   spentTotal,
+  startedBy,
+  telegramChange,
+  telegramLine,
   thinkingIn,
   triggerText,
+  webhookLine,
+  webhookOffMessage,
   whenText,
 } from '../src/core/bots';
 import { colorOf } from '../src/core/mascot';
@@ -247,7 +254,7 @@ describe('the feed of the bots', () => {
     const { source, sent, hear } = fake('0.2.63');
     const feed = new BotsFeed(source);
     feed.open();
-    expect(sent).toEqual([{ type: 'bots' }, { type: 'groups' }]);
+    expect(sent).toEqual([{ type: 'bots' }, { type: 'groups' }, { type: 'telegram' }]);
     expect(feed.store.get()).toMatchObject({ screen: 'list', status: 'loading' });
     jest.advanceTimersByTime(BOTS_WAIT_MS);
     expect(feed.store.get().status).toBe('error');
@@ -412,5 +419,96 @@ describe('the bots on the phone', () => {
     expect(device).toContain('botsCapable(link.version)');
     expect(device).toContain('<BotsEntry feed={bots}');
     expect(device).toContain('<Bots feed={bots}');
+  });
+});
+
+describe('the triggers and the Telegram channel of the bots', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const telegram = (extra: Partial<Extract<BridgeMsg, { type: 'telegram' }>> = {}): BridgeMsg => ({ type: 'telegram', configured: true, enabled: true, username: 'octo_bot', defaultBot: 2, approvals: true, contacts: [], ...extra });
+
+  it('names what started a run, and nothing for a run from before the field', () => {
+    expect((['manual', 'schedule', 'webhook', 'telegram'] as const).map(trigger => startedBy(run({ trigger })))).toEqual(['Manual', 'Schedule', 'Webhook', 'Telegram']);
+    expect(startedBy(run())).toBeNull();
+    expect(startedBy(run({ trigger: null }))).toBeNull();
+    expect(startedBy(run({ trigger: 'constructor' as never }))).toBeNull();
+    expect(runLine(run({ result: 'skippedCheck', trigger: 'webhook' }))).toEqual({ mark: '!', text: 'Skipped: nothing new', tone: 'yellow' });
+  });
+
+  it('reads the webhook and the check of a bot as read-only lines', () => {
+    expect(webhookLine(bot())).toEqual({ on: false, url: null, text: 'Off. Turn it on from Octo on the computer.' });
+    expect(webhookLine(bot({ webhook: { path: '/hook/a', url: 'https://x.octo.marujo.dev/hook/a' } }))).toEqual({ on: true, url: 'https://x.octo.marujo.dev/hook/a', text: 'On' });
+    expect(webhookLine(bot({ webhook: { path: '/hook/a', url: null } }))).toEqual({ on: true, url: null, text: 'On, but remote access is off on the computer' });
+    expect(checkLine(bot())).toBeNull();
+    expect(checkLine(bot({ check: { command: './watch.sh', timeoutSecs: 90 } }))).toBe('./watch.sh · stops after 90s');
+  });
+
+  it('only ever asks the core to turn a webhook off, since it refuses to turn one on or rotate it from a phone', () => {
+    expect(webhookOffMessage(2)).toEqual({ type: 'setBotWebhook', id: 2, action: 'off' });
+    const { source, sent } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.pick(2, 'history');
+    sent.length = 0;
+    feed.turnWebhookOff(2);
+    expect(sent).toEqual([{ type: 'setBotWebhook', id: 2, action: 'off' }]);
+    jest.advanceTimersByTime(BOTS_REFRESH_MS);
+    expect(sent.slice(1)).toEqual([{ type: 'bots' }, { type: 'bot', id: 2 }]);
+    const core = jest.requireActual<{ readFileSync(path: string, encoding: 'utf8'): string }>('fs').readFileSync(jest.requireActual<{ join(...segments: string[]): string }>('path').join(__dirname, '..', '..', 'src', 'pwa', 'actions.rs'), 'utf8');
+    expect(core).toContain('PhoneMsg::SetBotWebhook { action, .. } if origin == Origin::Remote && action != WebhookAction::Off');
+    expect(core).toContain('PhoneMsg::SetTelegramToken { .. } | PhoneMsg::TelegramLink if origin == Origin::Remote');
+  });
+
+  it('asks Telegram with the list, keeps its state and sends only what changed', () => {
+    const { source, sent, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.open();
+    expect(sent).toContainEqual({ type: 'telegram' });
+    expect(feed.store.get().telegram).toBeNull();
+    hear(telegram({ problem: 'unreachable' }));
+    expect(feed.store.get().telegram).toMatchObject({ configured: true, enabled: true, username: 'octo_bot', defaultBot: 2, problem: 'unreachable' });
+    expect(feed.store.get().telegram).not.toHaveProperty('type');
+    sent.length = 0;
+    feed.setTelegram({ enabled: false });
+    feed.setTelegram({ defaultBot: 3 });
+    expect(sent).toEqual([{ type: 'setTelegram', enabled: false }, { type: 'setTelegram', defaultBot: 3 }]);
+    expect(telegramChange({})).toEqual({ type: 'setTelegram' });
+    feed.close();
+  });
+
+  it('does not ask Telegram from the other screens or from an old desktop', () => {
+    const { source, sent } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.pick(2, 'history');
+    expect(sent).not.toContainEqual({ type: 'telegram' });
+    const old = fake('0.2.62');
+    const stale = new BotsFeed(old.source);
+    stale.open();
+    expect(old.sent).toEqual([]);
+    feed.close();
+  });
+
+  it('reads Telegram only from its own reply and writes its line', () => {
+    expect(readTelegram({ type: 'bots', bots: [] })).toBeNull();
+    expect(readTelegram({ type: 'telegram' } as BridgeMsg)).toBeNull();
+    expect(readTelegram({ ...telegram(), contacts: undefined } as unknown as BridgeMsg)?.contacts).toEqual([]);
+    expect(telegramLine(null)).toEqual({ text: 'Reading Telegram…', tone: 'faint' });
+    expect(telegramLine(readTelegram(telegram({ configured: false, enabled: false, username: '' })))).toEqual({ text: 'Not set up. Add the bot token in Octo on the computer.', tone: 'muted' });
+    expect(telegramLine(readTelegram(telegram()))).toEqual({ text: '@octo_bot · on', tone: 'green' });
+    expect(telegramLine(readTelegram(telegram({ enabled: false })))).toEqual({ text: '@octo_bot · off', tone: 'muted' });
+    expect(telegramLine(readTelegram(telegram({ problem: 'unreachable' })))).toEqual({ text: '@octo_bot: unreachable', tone: 'yellow' });
+  });
+
+  it('shows the triggers, the copy button and the Telegram block on the screens of the bots', () => {
+    const { readFileSync } = jest.requireActual<{ readFileSync(path: string, encoding: 'utf8'): string }>('fs');
+    const { join } = jest.requireActual<{ join(...segments: string[]): string }>('path');
+    const screen = readFileSync(join(__dirname, '..', 'src', 'screens', 'device', 'Bots.tsx'), 'utf8');
+    expect(screen).toContain('<Triggers bot={bot} feed={feed} />');
+    expect(screen).toContain('<Telegram bots={bots} feed={feed} />');
+    expect(screen).toContain('feed.turnWebhookOff(bot.id)');
+    expect(screen).toContain("copy(webhook.url || '', 'Webhook address copied')");
+    expect(screen).toContain('startedBy(run)');
+    expect(screen).not.toMatch(/action: '(on|rotate)'/);
+    expect(screen).not.toMatch(/setTelegramToken|telegramLink/);
   });
 });
