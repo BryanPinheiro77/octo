@@ -166,6 +166,28 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
             None => notice(reply, Tone::Error, "that routine no longer exists"),
         },
         PhoneMsg::RunRoutine { id } => reported(hub.run_routine_now(id), reply),
+        PhoneMsg::Bots => {
+            let _ = reply.send(Event::Reply(BridgeMsg::Bots { bots: hub.bot_views() }));
+        }
+        PhoneMsg::Bot { id } => send_bot(hub, id, reply),
+        PhoneMsg::SaveBot { bot } => match hub.save_bot(&bot) {
+            Ok(id) => send_bot(hub, id, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::UpdateBot { id, bot } => match hub.update_bot(id, &bot) {
+            Ok(()) => send_bot(hub, id, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::DeleteBot { id } => reported(hub.delete_routine(id), reply),
+        PhoneMsg::RunBot { id } => {
+            if let Err(problem) = hub.run_bot_now(id, Some(reply.clone())) {
+                notice(reply, Tone::Warn, problem);
+            }
+        }
+        PhoneMsg::PauseBot { id } => reported(hub.toggle_routine(id, false), reply),
+        PhoneMsg::ResumeBot { id } => reported(hub.resume_bot(id), reply),
+        PhoneMsg::ApproveBot { id } => reported(hub.answer_bot(id, true), reply),
+        PhoneMsg::DenyBot { id } => reported(hub.answer_bot(id, false), reply),
         PhoneMsg::SaveProfile { profile } => reported(hub.save_profile(&profile), reply),
         PhoneMsg::UpdateProfile { id, profile } => reported(hub.update_profile(id, &profile), reply),
         PhoneMsg::DeleteProfile { id } => reported(hub.delete_profile(id), reply),
@@ -251,6 +273,15 @@ pub fn call(hub: &Arc<Hub>, id: u64, message: PhoneMsg, reply: &Sender<Event>, r
         }
         let _ = reply.send(Event::Reply(BridgeMsg::Done { id, tagged: true }));
     });
+}
+
+fn send_bot(hub: &Hub, id: u64, reply: &Sender<Event>) {
+    match hub.bot_view(id) {
+        Some(bot) => {
+            let _ = reply.send(Event::Reply(BridgeMsg::Bot(Box::new(bot))));
+        }
+        None => notice(reply, Tone::Error, bots::UNKNOWN),
+    }
 }
 
 fn orchestrate(hub: &Arc<Hub>, command: PhoneMsg, reply: &Sender<Event>) {

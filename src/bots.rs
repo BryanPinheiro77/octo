@@ -15,7 +15,7 @@ use crate::paths::Home;
 use crate::prices::Prices;
 use crate::routines::{self, Failure, LastRun, Missed, Offset, Routine, Run, RunResult, Schedule, Stamp, Summary};
 use crate::spend;
-use crate::util::{DAY_MS, civil_date_from_ms, local_offset_ms, now_ms};
+use crate::util::{DAY_MS, civil_date_from_ms, local_offset_ms, now_ms, random_bytes, to_hex};
 
 pub const FILE: &str = "bots.json";
 const LOCK_FILE: &str = "bots.lock";
@@ -32,6 +32,7 @@ pub const MAX_CONNECTOR_CHARS: usize = 64;
 pub const MAX_SUMMARY_CHARS: usize = 1_000;
 pub const MAX_MEMORY_BYTES: usize = 16 * 1_024;
 pub const MEMORY_FILE: &str = "memory.md";
+pub const MAX_AVATAR_SEED_CHARS: usize = 64;
 
 const EMPTY_NAME: &str = "give the bot a name";
 const NAME_TOO_LONG: &str = "a bot name can have up to 60 characters";
@@ -52,6 +53,8 @@ const TAKEN: &str = "there is already a bot with that name";
 const TOO_MANY: &str = "too many bots; delete some first";
 pub(crate) const UNKNOWN: &str = "that bot no longer exists";
 const BUSY: &str = "that bot is still running";
+const BAD_AVATAR_SEED: &str = "that avatar seed is not valid";
+const BAD_AVATAR_COLOR: &str = "an avatar color is a hex code like #3b93f0";
 const NO_NOTES: &str = "No notes yet.";
 pub const OVER_CAP: &str = "over daily cap";
 const OVER_CAP_TODAY: &str = "this bot is over its daily spending cap and starts again tomorrow";
@@ -63,6 +66,14 @@ pub enum Autonomy {
     FolderOnly,
     AskBefore,
     FullAccess,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AvatarStyle {
+    #[default]
+    Flat,
+    Plush,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -131,6 +142,12 @@ pub struct Bot {
     pub connectors: Vec<String>,
     #[serde(default)]
     pub daily_cap: Option<u64>,
+    #[serde(default)]
+    pub avatar_seed: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_color: Option<String>,
+    #[serde(default)]
+    pub avatar_style: AvatarStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_until: Option<u64>,
     pub enabled: bool,
@@ -302,6 +319,9 @@ impl Bot {
             triggers: Triggers { manual: true, schedules: vec![routine.schedule.clone()] },
             connectors: Vec::new(),
             daily_cap: None,
+            avatar_seed: derived_seed(routine.id),
+            avatar_color: None,
+            avatar_style: AvatarStyle::default(),
             paused_until: None,
             enabled: routine.enabled,
             missed: routine.missed,
@@ -330,6 +350,28 @@ struct Cleaned {
     effort: Option<String>,
     triggers: Triggers,
     connectors: Vec<String>,
+}
+
+fn derived_seed(id: u64) -> String {
+    format!("bot-{id}")
+}
+
+fn fresh_seed(id: u64) -> String {
+    random_bytes::<6>().map(|bytes| to_hex(&bytes)).unwrap_or_else(|_| derived_seed(id))
+}
+
+fn valid_avatar_seed(seed: &str) -> bool {
+    !seed.is_empty()
+        && seed.len() <= MAX_AVATAR_SEED_CHARS
+        && seed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn clean_avatar_color(color: &str) -> Result<String, String> {
+    let digits = color.trim().strip_prefix('#').unwrap_or("");
+    if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(BAD_AVATAR_COLOR.to_string());
+    }
+    Ok(format!("#{}", digits.to_ascii_lowercase()))
 }
 
 fn clean_triggers(triggers: &Triggers) -> Result<Triggers, String> {
@@ -475,6 +517,9 @@ impl Bots {
             triggers: cleaned.triggers,
             connectors: cleaned.connectors,
             daily_cap: draft.daily_cap,
+            avatar_seed: fresh_seed(id),
+            avatar_color: None,
+            avatar_style: AvatarStyle::default(),
             paused_until: None,
             enabled: true,
             missed: draft.missed,
@@ -516,6 +561,30 @@ impl Bots {
         Ok(())
     }
 
+    pub fn set_avatar(
+        &mut self,
+        id: u64,
+        seed: Option<&str>,
+        color: Option<&str>,
+        style: AvatarStyle,
+        now: u64,
+    ) -> Result<(), String> {
+        let at = self.position(id)?;
+        let seed = seed.map(str::trim);
+        if seed.is_some_and(|seed| !valid_avatar_seed(seed)) {
+            return Err(BAD_AVATAR_SEED.to_string());
+        }
+        let color = color.map(str::trim).filter(|color| !color.is_empty()).map(clean_avatar_color).transpose()?;
+        let bot = &mut self.bots[at];
+        if let Some(seed) = seed {
+            bot.avatar_seed = seed.to_string();
+        }
+        bot.avatar_color = color;
+        bot.avatar_style = style;
+        bot.updated_at = now;
+        Ok(())
+    }
+
     pub fn set_enabled(&mut self, id: u64, enabled: bool, now: u64, offset: Offset) -> Result<(), String> {
         let at = self.position(id)?;
         let bot = &mut self.bots[at];
@@ -526,6 +595,12 @@ impl Bots {
         bot.updated_at = now;
         bot.next_due = if enabled { first_due(&bot.triggers, now, offset) } else { None };
         Ok(())
+    }
+
+    pub fn resume(&mut self, id: u64, now: u64, offset: Offset) -> Result<(), String> {
+        let at = self.position(id)?;
+        self.bots[at].paused_until = None;
+        self.set_enabled(id, true, now, offset)
     }
 
     pub fn remove(&mut self, id: u64) -> Result<(), String> {
@@ -751,7 +826,11 @@ fn migrate_locked(home: &Home, now: u64) -> Result<bool, String> {
 }
 
 pub fn load(home: &Home) -> Bots {
-    fsutil::read_json_opt::<Bots>(&path(home)).ok().flatten().unwrap_or_default()
+    let mut bots = fsutil::read_json_opt::<Bots>(&path(home)).ok().flatten().unwrap_or_default();
+    for bot in bots.bots.iter_mut().filter(|bot| bot.avatar_seed.is_empty()) {
+        bot.avatar_seed = derived_seed(bot.id);
+    }
+    bots
 }
 
 pub fn save(home: &Home, bots: &Bots) -> io::Result<()> {
@@ -1115,6 +1194,74 @@ mod tests {
         assert_eq!(minimal.autonomy, Autonomy::FolderOnly);
         assert_eq!(minimal.triggers, Triggers::default());
         assert!(minimal.memory && minimal.connectors.is_empty() && minimal.daily_cap.is_none());
+    }
+
+    #[test]
+    fn every_new_bot_gets_its_own_random_avatar_seed_and_the_flat_style() {
+        let mut bots = Bots::default();
+        let first = bots.add(&draft("One"), NOON, &utc).unwrap();
+        let second = bots.add(&draft("Two"), NOON, &utc).unwrap();
+        let (one, two) = (bots.find(first).unwrap(), bots.find(second).unwrap());
+        assert!(valid_avatar_seed(&one.avatar_seed) && valid_avatar_seed(&two.avatar_seed));
+        assert_ne!(one.avatar_seed, two.avatar_seed);
+        assert_eq!((one.avatar_color.clone(), one.avatar_style), (None, AvatarStyle::Flat));
+    }
+
+    #[test]
+    fn bots_saved_before_avatars_and_migrated_routines_get_a_seed_derived_from_their_id() {
+        let old: Bot = serde_json::from_str(
+            r#"{"id":7,"name":"n","instructions":"i","agent":"codex","folder":"/w","enabled":true}"#,
+        )
+        .unwrap();
+        assert_eq!((old.avatar_seed.as_str(), old.avatar_style), ("", AvatarStyle::Flat));
+        let home = temp_home("avatar-seed");
+        fsutil::write_json_atomic(&path(&home), &Bots { bots: vec![old], next: 7 }).unwrap();
+        assert_eq!(load(&home).find(7).unwrap().avatar_seed, "bot-7");
+        let routine: Routine =
+            serde_json::from_str::<routines::Routines>(SAMPLE_ROUTINES).unwrap().routines()[0].clone();
+        assert_eq!(Bot::from_routine(&routine, NOON).avatar_seed, format!("bot-{}", routine.id));
+    }
+
+    #[test]
+    fn the_avatar_is_changed_with_a_valid_color_and_seed_and_nothing_else_moves() {
+        let mut bots = Bots::default();
+        let id = bots.add(&draft("Face"), NOON, &utc).unwrap();
+        let before = bots.find(id).unwrap().clone();
+        bots.set_avatar(id, Some(" my-seed_1 "), Some(" #3B93F0 "), AvatarStyle::Plush, NOON + 1).unwrap();
+        let bot = bots.find(id).unwrap();
+        assert_eq!(bot.avatar_seed, "my-seed_1");
+        assert_eq!(bot.avatar_color.as_deref(), Some("#3b93f0"));
+        assert_eq!(bot.avatar_style, AvatarStyle::Plush);
+        assert_eq!((bot.updated_at, bot.name.as_str()), (NOON + 1, before.name.as_str()));
+        bots.set_avatar(id, None, Some(""), AvatarStyle::Flat, NOON + 2).unwrap();
+        let bot = bots.find(id).unwrap();
+        assert_eq!((bot.avatar_seed.as_str(), bot.avatar_color.clone()), ("my-seed_1", None));
+    }
+
+    #[test]
+    fn a_bad_avatar_seed_or_color_is_refused_and_leaves_the_bot_as_it_was() {
+        let mut bots = Bots::default();
+        let id = bots.add(&draft("Face"), NOON, &utc).unwrap();
+        let before = bots.find(id).unwrap().clone();
+        for color in ["blue", "#12345", "#1234567", "#12345g", "3b93f0"] {
+            let result = bots.set_avatar(id, None, Some(color), AvatarStyle::Flat, NOON);
+            assert_eq!(result, Err(BAD_AVATAR_COLOR.to_string()), "{color}");
+        }
+        for seed in ["", "  ", "a b", "x/../y", &"a".repeat(MAX_AVATAR_SEED_CHARS + 1)] {
+            let result = bots.set_avatar(id, Some(seed), None, AvatarStyle::Flat, NOON);
+            assert_eq!(result, Err(BAD_AVATAR_SEED.to_string()), "{seed}");
+        }
+        assert_eq!(bots.set_avatar(99, None, None, AvatarStyle::Flat, NOON), Err(UNKNOWN.to_string()));
+        assert_eq!(bots.find(id).unwrap(), &before);
+    }
+
+    #[test]
+    fn the_avatar_travels_as_camel_case_and_a_missing_color_is_left_out() {
+        let mut bots = Bots::default();
+        let id = bots.add(&draft("Wire"), NOON, &utc).unwrap();
+        let sent = serde_json::to_value(bots.find(id).unwrap()).unwrap();
+        assert!(sent.get("avatarSeed").is_some() && sent.get("avatarColor").is_none());
+        assert_eq!(sent["avatarStyle"], "flat");
     }
 
     #[test]

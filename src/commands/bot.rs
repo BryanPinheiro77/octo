@@ -1,0 +1,268 @@
+use std::io;
+use std::path::PathBuf;
+
+use clap::{Args, Subcommand};
+
+use super::manage::{instructions, missed, time_of_day, weekday};
+use super::{Place, Request, agent_kind};
+use crate::bots::{self, Autonomy, Triggers};
+use crate::model::AgentKind;
+use crate::pwa::protocol::{BotView, PhoneMsg};
+use crate::routines::{Missed, Schedule};
+
+const MICROS_PER_USD: u64 = 1_000_000;
+const MICRO_DIGITS: usize = 6;
+
+fn on_off(text: &str) -> Result<bool, String> {
+    match text {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("use on or off".to_string()),
+    }
+}
+
+fn autonomy(text: &str) -> Result<Autonomy, String> {
+    match text {
+        "folder" => Ok(Autonomy::FolderOnly),
+        "ask" => Ok(Autonomy::AskBefore),
+        "full" => Ok(Autonomy::FullAccess),
+        _ => Err("use folder, ask or full".to_string()),
+    }
+}
+
+fn usd_micros(text: &str) -> Result<u64, String> {
+    let invalid = || format!("{text} is not an amount; use dollars, for example 5 or 2.50");
+    let amount = text.trim().trim_start_matches('$');
+    let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+    let digits = |part: &str| part.chars().all(|c| c.is_ascii_digit());
+    if (whole.is_empty() && fraction.is_empty()) || !digits(whole) || !digits(fraction) || fraction.len() > MICRO_DIGITS
+    {
+        return Err(invalid());
+    }
+    let whole = if whole.is_empty() { 0 } else { whole.parse::<u64>().map_err(|_| invalid())? };
+    let fraction = if fraction.is_empty() {
+        0
+    } else {
+        format!("{fraction:0<MICRO_DIGITS$}").parse::<u64>().map_err(|_| invalid())?
+    };
+    whole.checked_mul(MICROS_PER_USD).and_then(|micros| micros.checked_add(fraction)).ok_or_else(invalid)
+}
+
+#[derive(Args, Debug, Default, PartialEq, Eq)]
+pub struct BotSchedules {
+    #[arg(long, value_name = "HH:MM", value_parser = time_of_day, help = "Run every day at this time (repeat for more)")]
+    daily: Vec<u16>,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_parser = weekday,
+        requires = "at",
+        help = "Run on these days (sun,mon,tue,wed,thu,fri,sat), at --at"
+    )]
+    weekdays: Option<Vec<u8>>,
+    #[arg(long, value_name = "HH:MM", value_parser = time_of_day, requires = "weekdays", help = "Time of day for --weekdays")]
+    at: Option<u16>,
+    #[arg(long, value_name = "HOURS", help = "Run every this many hours (repeat for more)")]
+    every: Vec<u8>,
+}
+
+impl BotSchedules {
+    fn schedules(&self) -> Vec<Schedule> {
+        let daily = self.daily.iter().map(|at| Schedule::Daily { at: *at });
+        let weekdays =
+            self.weekdays.iter().zip(self.at).map(|(days, at)| Schedule::Weekdays { days: days.clone(), at });
+        let every = self.every.iter().map(|hours| Schedule::Every { hours: *hours });
+        daily.chain(weekdays).chain(every).collect()
+    }
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct BotAdd {
+    name: String,
+    #[arg(short = 'C', long = "cwd", alias = "folder", help = "Folder the bot runs in (defaults to the current one)")]
+    folder: Option<PathBuf>,
+    #[arg(short, long, alias = "agent", default_value = "claude", value_parser = agent_kind)]
+    kind: AgentKind,
+    #[arg(long)]
+    model: Option<String>,
+    #[arg(long)]
+    effort: Option<String>,
+    #[arg(
+        short,
+        long = "instructions",
+        alias = "instruction",
+        conflicts_with = "instructions_file",
+        help = "What the bot is told on every run"
+    )]
+    instruction: Option<String>,
+    #[arg(long, value_name = "PATH", help = "Read the instructions from a file")]
+    instructions_file: Option<PathBuf>,
+    #[arg(long, default_value = "on", value_parser = on_off, action = clap::ArgAction::Set, help = "Keep notes between runs: on or off")]
+    memory: bool,
+    #[arg(long, default_value = "folder", value_parser = autonomy, help = "folder (stay in its folder), ask (ask before acting) or full")]
+    autonomy: Autonomy,
+    #[command(flatten)]
+    schedules: BotSchedules,
+    #[arg(long, default_value = "on", value_parser = on_off, action = clap::ArgAction::Set, help = "Let it be run by hand: on or off")]
+    manual: bool,
+    #[arg(long, value_name = "USD", value_parser = usd_micros, help = "Daily spending cap in dollars, for example 2.50")]
+    cap: Option<u64>,
+    #[arg(long, value_delimiter = ',', help = "Connectors the bot may use")]
+    connector: Vec<String>,
+    #[arg(long, default_value = "skip", value_parser = missed, help = "When a run was missed: run it on open or skip it")]
+    missed: Missed,
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct BotEdit {
+    id: u64,
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(short = 'C', long = "cwd", alias = "folder")]
+    folder: Option<PathBuf>,
+    #[arg(short, long, alias = "agent", value_parser = agent_kind)]
+    kind: Option<AgentKind>,
+    #[arg(long, help = "A model id, or an empty text for the default")]
+    model: Option<String>,
+    #[arg(long, help = "An effort level, or an empty text for the default")]
+    effort: Option<String>,
+    #[arg(short, long = "instructions", alias = "instruction", conflicts_with = "instructions_file")]
+    instruction: Option<String>,
+    #[arg(long, value_name = "PATH")]
+    instructions_file: Option<PathBuf>,
+    #[arg(long, value_parser = on_off)]
+    memory: Option<bool>,
+    #[arg(long, value_parser = autonomy)]
+    autonomy: Option<Autonomy>,
+    #[command(flatten)]
+    schedules: BotSchedules,
+    #[arg(long, conflicts_with_all = ["daily", "weekdays", "every"], help = "Remove every schedule")]
+    no_schedules: bool,
+    #[arg(long, value_parser = on_off)]
+    manual: Option<bool>,
+    #[arg(long, value_name = "USD", value_parser = usd_micros, conflicts_with = "no_cap")]
+    cap: Option<u64>,
+    #[arg(long, help = "Remove the daily spending cap")]
+    no_cap: bool,
+    #[arg(long, value_delimiter = ',', conflicts_with = "no_connectors")]
+    connector: Vec<String>,
+    #[arg(long, help = "Remove every connector")]
+    no_connectors: bool,
+    #[arg(long, value_parser = missed)]
+    missed: Option<Missed>,
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub enum BotCommand {
+    #[command(about = "List the bots")]
+    List,
+    #[command(about = "Show a bot with its history")]
+    Show { id: u64 },
+    #[command(about = "Create a bot")]
+    Add(BotAdd),
+    #[command(about = "Change a bot, keeping what is not given")]
+    Edit(BotEdit),
+    #[command(about = "Delete a bot and its memory")]
+    Rm { id: u64 },
+    #[command(about = "Run a bot right now")]
+    Run { id: u64 },
+    #[command(about = "Stop a bot from running on its schedules")]
+    Pause { id: u64 },
+    #[command(about = "Let a bot run again, also when it was paused for the day by its cap")]
+    Resume { id: u64 },
+    #[command(about = "Approve what a bot waits to do (a bot that asks before acting)")]
+    Approve { id: u64 },
+    #[command(about = "Refuse what a bot waits to do")]
+    Deny { id: u64 },
+}
+
+impl BotCommand {
+    pub(super) fn request(self, place: Place) -> io::Result<Request> {
+        Ok(match self {
+            BotCommand::List => Request::Message(PhoneMsg::Bots),
+            BotCommand::Show { id } => Request::Message(PhoneMsg::Bot { id }),
+            BotCommand::Add(add) => Request::Message(PhoneMsg::SaveBot {
+                bot: bots::Draft {
+                    name: add.name,
+                    instructions: instructions(add.instruction, add.instructions_file)?.unwrap_or_default(),
+                    agent: add.kind,
+                    model: add.model,
+                    effort: add.effort,
+                    folder: place.folder(&add.folder)?,
+                    memory: add.memory,
+                    autonomy: add.autonomy,
+                    triggers: Triggers { manual: add.manual, schedules: add.schedules.schedules() },
+                    connectors: add.connector,
+                    daily_cap: add.cap,
+                    missed: add.missed,
+                },
+            }),
+            BotCommand::Edit(edit) => {
+                let schedules = edit.schedules.schedules();
+                Request::Patch(super::Patch::Bot {
+                    id: edit.id,
+                    change: BotChange {
+                        name: edit.name,
+                        folder: edit.folder.map(|path| place.absolute(&path)).transpose()?,
+                        kind: edit.kind,
+                        model: edit.model,
+                        effort: edit.effort,
+                        instructions: instructions(edit.instruction, edit.instructions_file)?,
+                        memory: edit.memory,
+                        autonomy: edit.autonomy,
+                        schedules: (edit.no_schedules || !schedules.is_empty()).then_some(schedules),
+                        manual: edit.manual,
+                        cap: if edit.no_cap { Some(None) } else { edit.cap.map(Some) },
+                        connectors: (edit.no_connectors || !edit.connector.is_empty()).then_some(edit.connector),
+                        missed: edit.missed,
+                    },
+                })
+            }
+            BotCommand::Rm { id } => Request::Message(PhoneMsg::DeleteBot { id }),
+            BotCommand::Run { id } => Request::Message(PhoneMsg::RunBot { id }),
+            BotCommand::Pause { id } => Request::Message(PhoneMsg::PauseBot { id }),
+            BotCommand::Resume { id } => Request::Message(PhoneMsg::ResumeBot { id }),
+            BotCommand::Approve { id } => Request::Message(PhoneMsg::ApproveBot { id }),
+            BotCommand::Deny { id } => Request::Message(PhoneMsg::DenyBot { id }),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct BotChange {
+    name: Option<String>,
+    folder: Option<String>,
+    kind: Option<AgentKind>,
+    model: Option<String>,
+    effort: Option<String>,
+    instructions: Option<String>,
+    memory: Option<bool>,
+    autonomy: Option<Autonomy>,
+    schedules: Option<Vec<Schedule>>,
+    manual: Option<bool>,
+    cap: Option<Option<u64>>,
+    connectors: Option<Vec<String>>,
+    missed: Option<Missed>,
+}
+
+impl BotChange {
+    pub(super) fn apply(self, bot: BotView) -> bots::Draft {
+        bots::Draft {
+            name: self.name.unwrap_or(bot.name),
+            instructions: self.instructions.unwrap_or(bot.instructions),
+            agent: self.kind.unwrap_or(bot.agent),
+            model: self.model.or(bot.model),
+            effort: self.effort.or(bot.effort),
+            folder: self.folder.unwrap_or(bot.folder),
+            memory: self.memory.unwrap_or(bot.memory),
+            autonomy: self.autonomy.unwrap_or(bot.autonomy),
+            triggers: Triggers {
+                manual: self.manual.unwrap_or(bot.triggers.manual),
+                schedules: self.schedules.unwrap_or(bot.triggers.schedules),
+            },
+            connectors: self.connectors.unwrap_or(bot.connectors),
+            daily_cap: self.cap.unwrap_or(bot.daily_cap),
+            missed: self.missed.unwrap_or(bot.missed),
+        }
+    }
+}

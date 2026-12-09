@@ -6,13 +6,18 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::bots::Autonomy;
 use crate::chat::ChatItem;
 use crate::cli::print_json;
+use crate::commands::manage::describe;
 use crate::prices::format_usd;
 use crate::pwa::actions;
 use crate::pwa::hub::{Event, Hub};
-use crate::pwa::protocol::{BridgeMsg, PhoneMsg, Tone, UsageEntry};
+use crate::pwa::protocol::{BotView, BridgeMsg, PhoneMsg, RunView, Tone, UsageEntry};
+use crate::routines::RunResult;
 use crate::spendreport::{DayRow, SpendReport, Use};
+use crate::tui::format::duration_short;
+use crate::util::now_ms;
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -152,8 +157,112 @@ fn print_spend(report: &SpendReport) {
     }
 }
 
+fn autonomy_label(level: Autonomy) -> &'static str {
+    match level {
+        Autonomy::FolderOnly => "folder",
+        Autonomy::AskBefore => "ask",
+        Autonomy::FullAccess => "full",
+    }
+}
+
+fn result_label(result: RunResult) -> &'static str {
+    match result {
+        RunResult::Running => "running",
+        RunResult::Done => "done",
+        RunResult::Passed => "passed",
+        RunResult::TestsFailed => "tests failed",
+        RunResult::Failed => "failed",
+        RunResult::SkippedRunning => "skipped, still running",
+        RunResult::SkippedCap => "skipped, over the daily cap",
+    }
+}
+
+fn describe_run(run: &RunView, now: u64) -> String {
+    let mut parts = vec![format!("{} {} ago", result_label(run.result), duration_short(now.saturating_sub(run.at)))];
+    if let Some(duration) = run.duration {
+        parts.push(duration_short(duration));
+    }
+    if run.unpriced {
+        parts.push("unpriced".to_string());
+    } else if let Some(cost) = run.cost {
+        parts.push(format_usd(cost));
+    }
+    if let Some(agent) = run.agent {
+        parts.push(format!("agent #{agent}"));
+    }
+    let said = if run.summary.is_empty() { &run.note } else { &run.summary };
+    let line = parts.join(", ");
+    if said.is_empty() { line } else { format!("{line}: {said}") }
+}
+
+fn describe_bot(bot: &BotView, now: u64) -> String {
+    let state = if !bot.enabled {
+        "paused"
+    } else if bot.paused_until.is_some() {
+        "over its cap"
+    } else {
+        "on"
+    };
+    let mut when: Vec<String> = bot.triggers.schedules.iter().map(describe).collect();
+    if bot.triggers.manual {
+        when.push("manual".to_string());
+    }
+    let mut line = format!(
+        "#{} {} ({}, {}, {}): {}",
+        bot.id,
+        bot.name,
+        bot.agent.label(),
+        state,
+        autonomy_label(bot.effective_autonomy),
+        when.join(", ")
+    );
+    if let Some(last) = &bot.last {
+        line.push_str(&format!("; last {}", describe_run(last, now)));
+    }
+    match bot.daily_cap {
+        Some(cap) => line.push_str(&format!("; today {} of {}", format_usd(bot.spent_today), format_usd(cap))),
+        None if bot.spent_today > 0 => line.push_str(&format!("; today {}", format_usd(bot.spent_today))),
+        None => {}
+    }
+    match (bot.waiting, bot.running) {
+        (Some(agent), _) => line.push_str(&format!("; waiting for approval in agent #{agent}")),
+        (None, true) => line.push_str("; running"),
+        (None, false) => {}
+    }
+    line
+}
+
+fn print_bot(bot: &BotView, now: u64) {
+    println!("{}", describe_bot(bot, now));
+    println!(
+        "folder {}, model {}, effort {}, memory {}",
+        bot.folder,
+        bot.model.as_deref().unwrap_or("default"),
+        bot.effort.as_deref().unwrap_or("default"),
+        if bot.memory { "on" } else { "off" }
+    );
+    if let Some(due) = bot.next_due {
+        println!("next run in {}", duration_short(due.saturating_sub(now)));
+    }
+    println!("instructions:");
+    bot.instructions.lines().for_each(|line| println!("  {line}"));
+    println!("history:");
+    if bot.history.is_empty() {
+        println!("  no runs yet");
+    }
+    bot.history.iter().for_each(|run| println!("  {}", describe_run(run, now)));
+}
+
 fn print_readable(reply: &BridgeMsg) -> bool {
     match reply {
+        BridgeMsg::Bots { bots } => {
+            if bots.is_empty() {
+                println!("no bots");
+            }
+            let now = now_ms();
+            bots.iter().for_each(|bot| println!("{}", describe_bot(bot, now)));
+        }
+        BridgeMsg::Bot(bot) => print_bot(bot, now_ms()),
         BridgeMsg::Usage { entries } => {
             if entries.is_empty() {
                 println!("no provider is signed in");

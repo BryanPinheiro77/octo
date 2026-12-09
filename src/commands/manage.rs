@@ -3,13 +3,14 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
+use super::bot::BotChange;
 use super::{Place, Request, agent_kind, text_file};
 use crate::cli::print_json;
 use crate::model::{AgentId, AgentKind};
 use crate::mute::{Channel, FocusOn, Rule, Target};
 use crate::profiles::{self, Profile};
 use crate::pwa::hub::Hub;
-use crate::pwa::protocol::{Overview, PhoneMsg};
+use crate::pwa::protocol::{BotView, Overview, PhoneMsg};
 use crate::routines::{self, Missed, Routine, Schedule};
 use crate::util::now_ms;
 use crate::views::{self, SavedView};
@@ -23,7 +24,7 @@ const MS_PER_DAY: u64 = 24 * MS_PER_HOUR;
 const NO_SCHEDULE: &str = "give a schedule: --daily HH:MM, --weekdays mon,tue --at HH:MM or --every HOURS";
 const NO_FOCUS: &str = "no focus";
 
-fn time_of_day(text: &str) -> Result<u16, String> {
+pub(super) fn time_of_day(text: &str) -> Result<u16, String> {
     let invalid = || format!("{text} is not a time; use HH:MM, for example 09:30");
     let (hour, minute) = text.split_once(':').ok_or_else(invalid)?;
     let (hour, minute) = (hour.parse::<u16>().map_err(|_| invalid())?, minute.parse::<u16>().map_err(|_| invalid())?);
@@ -33,7 +34,7 @@ fn time_of_day(text: &str) -> Result<u16, String> {
     Ok(hour * MINUTES_PER_HOUR + minute)
 }
 
-fn weekday(text: &str) -> Result<u8, String> {
+pub(super) fn weekday(text: &str) -> Result<u8, String> {
     let lower = text.to_ascii_lowercase();
     WEEKDAYS
         .iter()
@@ -42,7 +43,7 @@ fn weekday(text: &str) -> Result<u8, String> {
         .ok_or_else(|| format!("{text} is not a weekday; use {}", WEEKDAYS.join(", ")))
 }
 
-fn missed(text: &str) -> Result<Missed, String> {
+pub(super) fn missed(text: &str) -> Result<Missed, String> {
     match text {
         "run" => Ok(Missed::RunOnOpen),
         "skip" => Ok(Missed::Skip),
@@ -89,7 +90,7 @@ fn clock(at: u16) -> String {
     format!("{:02}:{:02}", at / MINUTES_PER_HOUR, at % MINUTES_PER_HOUR)
 }
 
-fn describe(schedule: &Schedule) -> String {
+pub(crate) fn describe(schedule: &Schedule) -> String {
     match schedule {
         Schedule::Daily { at } => format!("daily at {}", clock(*at)),
         Schedule::Weekdays { days, at } => {
@@ -299,7 +300,7 @@ pub struct ProfileEdit {
     instructions_file: Option<PathBuf>,
 }
 
-fn instructions(inline: Option<String>, file: Option<PathBuf>) -> io::Result<Option<String>> {
+pub(super) fn instructions(inline: Option<String>, file: Option<PathBuf>) -> io::Result<Option<String>> {
     match file {
         Some(path) => text_file(&path).map(Some),
         None => Ok(inline),
@@ -541,6 +542,7 @@ fn print_mute(rule: &Rule) {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Patch {
+    Bot { id: u64, change: BotChange },
     Routine { id: u64, change: RoutineChange },
     Profile { id: u64, change: ProfileChange },
     View { id: u64, filter: Option<String>, sort: Option<String> },
@@ -549,6 +551,7 @@ pub enum Patch {
 impl Patch {
     pub fn resolve(self, hub: &Hub) -> PhoneMsg {
         self.resolve_with(
+            |id| hub.bot_view(id),
             |id| hub.routine(id),
             |id| hub.profile(id),
             |id| hub.views().views().iter().find(|view| view.id == id).cloned(),
@@ -557,11 +560,16 @@ impl Patch {
 
     pub fn resolve_with(
         self,
+        bot: impl FnOnce(u64) -> Option<BotView>,
         routine: impl FnOnce(u64) -> Option<Routine>,
         profile: impl FnOnce(u64) -> Option<Profile>,
         view: impl FnOnce(u64) -> Option<SavedView>,
     ) -> PhoneMsg {
         match self {
+            Patch::Bot { id, change } => match bot(id) {
+                Some(bot) => PhoneMsg::UpdateBot { id, bot: change.apply(bot) },
+                None => PhoneMsg::Bot { id },
+            },
             Patch::Routine { id, change } => match routine(id) {
                 Some(routine) => PhoneMsg::UpdateRoutine { id, routine: change.apply(routine) },
                 None => PhoneMsg::Routine { id },

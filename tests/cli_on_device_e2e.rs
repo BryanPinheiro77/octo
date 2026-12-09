@@ -178,6 +178,30 @@ fn lists_and_patches_read_the_other_octo() {
 }
 
 #[test]
+fn a_bot_is_made_listed_and_edited_on_the_other_octo_and_not_on_this_one() {
+    let octos = octos("bot");
+    let work = octos.dir.join("work").to_string_lossy().into_owned();
+    let added = octos.remote(&["--json", "bot", "add", "nightly", "-C", &work, "-i", "update deps", "--cap", "2.50"]);
+    assert!(added.status.success(), "{}{}", text(&added.stdout), text(&added.stderr));
+    let made = octos.json(added);
+    assert_eq!((made[0]["type"].as_str(), made[0]["dailyCap"].as_u64()), (Some("bot"), Some(2_500_000)));
+    let id = made[0]["id"].to_string();
+
+    let there = octos.json(octos.remote(&["--json", "bot", "list"]));
+    assert_eq!(there[0]["bots"][0]["name"], "nightly");
+    assert_eq!(octos.json(octos.local(&["--json", "bot", "list"]))[0]["bots"], serde_json::json!([]));
+
+    let edited = octos.remote(&["bot", "edit", &id, "--name", "weekly", "--no-cap"]);
+    assert!(edited.status.success(), "{}{}", text(&edited.stdout), text(&edited.stderr));
+    let shown = octos.json(octos.remote(&["--json", "bot", "show", &id]));
+    assert_eq!((shown[0]["name"].as_str(), shown[0]["instructions"].as_str()), (Some("weekly"), Some("update deps")));
+    assert!(shown[0]["dailyCap"].is_null());
+    let removed = octos.remote(&["bot", "rm", &id]);
+    assert!(removed.status.success());
+    assert!(!octos.remote(&["bot", "show", &id]).status.success());
+}
+
+#[test]
 fn a_folder_is_taken_as_written_on_the_other_computer() {
     let octos = octos("folder");
     let relative = octos.remote(&["routine", "add", "a", "--daily", "09:00", "-C", "work"]);

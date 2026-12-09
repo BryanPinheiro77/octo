@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::bots::{self, Autonomy, Triggers};
 use crate::chat::ChatItem;
 use crate::config::DEFAULT_PLAN_WARN_PERCENT;
 use crate::folders::{MakeProblem, PlaceKind};
@@ -13,7 +14,7 @@ use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserA
 use crate::profiles::{self, Profile};
 use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
-use crate::routines::{Draft, Routine, RunResult, Summary};
+use crate::routines::{Draft, Missed, Routine, RunResult, Summary};
 use crate::search::{Hit, Want};
 use crate::spendreport::SpendReport;
 use crate::tokens::{Breakdown, TokenView};
@@ -142,6 +143,35 @@ pub enum PhoneMsg {
         id: u64,
     },
     RunRoutine {
+        id: u64,
+    },
+    Bots,
+    Bot {
+        id: u64,
+    },
+    SaveBot {
+        bot: bots::Draft,
+    },
+    UpdateBot {
+        id: u64,
+        bot: bots::Draft,
+    },
+    DeleteBot {
+        id: u64,
+    },
+    RunBot {
+        id: u64,
+    },
+    PauseBot {
+        id: u64,
+    },
+    ResumeBot {
+        id: u64,
+    },
+    ApproveBot {
+        id: u64,
+    },
+    DenyBot {
         id: u64,
     },
     SaveProfile {
@@ -539,6 +569,10 @@ pub enum BridgeMsg {
         problem: Option<String>,
     },
     Routine(Routine),
+    Bot(Box<BotView>),
+    Bots {
+        bots: Vec<BotView>,
+    },
     Profile(Profile),
     Consumption(Breakdown),
     Spend(Box<SpendReport>),
@@ -747,6 +781,106 @@ pub struct ProfileLink {
 pub struct RoutineLink {
     pub id: u64,
     pub result: RunResult,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunView {
+    pub at: u64,
+    #[serde(default)]
+    pub agent: Option<AgentId>,
+    pub result: RunResult,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub ended: Option<u64>,
+    #[serde(default)]
+    pub duration: Option<u64>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub cost: Option<u64>,
+    #[serde(default)]
+    pub unpriced: bool,
+}
+
+impl RunView {
+    pub fn of(run: &crate::routines::Run) -> Self {
+        RunView {
+            at: run.at,
+            agent: run.agent,
+            result: run.result,
+            note: run.note.clone(),
+            ended: run.ended,
+            duration: run.ended.map(|ended| ended.saturating_sub(run.at)),
+            summary: run.summary.clone(),
+            cost: run.cost,
+            unpriced: run.unpriced,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BotView {
+    pub id: u64,
+    pub name: String,
+    pub instructions: String,
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    pub folder: String,
+    pub memory: bool,
+    pub autonomy: Autonomy,
+    pub effective_autonomy: Autonomy,
+    pub triggers: Triggers,
+    #[serde(default)]
+    pub connectors: Vec<String>,
+    #[serde(default)]
+    pub daily_cap: Option<u64>,
+    #[serde(default)]
+    pub spent_today: u64,
+    #[serde(default)]
+    pub paused_until: Option<u64>,
+    pub enabled: bool,
+    pub missed: Missed,
+    #[serde(default)]
+    pub next_due: Option<u64>,
+    #[serde(default)]
+    pub last_run: Option<u64>,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub waiting: Option<AgentId>,
+    #[serde(default)]
+    pub last: Option<RunView>,
+    #[serde(default)]
+    pub history: Vec<RunView>,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+impl BotView {
+    pub fn draft(&self) -> bots::Draft {
+        bots::Draft {
+            name: self.name.clone(),
+            instructions: self.instructions.clone(),
+            agent: self.agent,
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            folder: self.folder.clone(),
+            memory: self.memory,
+            autonomy: self.autonomy,
+            triggers: self.triggers.clone(),
+            connectors: self.connectors.clone(),
+            daily_cap: self.daily_cap,
+            missed: self.missed,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1034,6 +1168,22 @@ mod tests {
             (r#"{"type":"deleteRoutine","id":2}"#, PhoneMsg::DeleteRoutine { id: 2 }),
             (r#"{"type":"toggleRoutine","id":2,"enabled":false}"#, PhoneMsg::ToggleRoutine { id: 2, enabled: false }),
             (r#"{"type":"runRoutine","id":2}"#, PhoneMsg::RunRoutine { id: 2 }),
+            (r#"{"type":"bots"}"#, PhoneMsg::Bots),
+            (r#"{"type":"bot","id":2}"#, PhoneMsg::Bot { id: 2 }),
+            (
+                r#"{"type":"saveBot","bot":{"name":"Nightly","instructions":"update deps","agent":"claude","folder":"/w"}}"#,
+                PhoneMsg::SaveBot { bot: bot_draft() },
+            ),
+            (
+                r#"{"type":"updateBot","id":2,"bot":{"name":"Nightly","instructions":"update deps","agent":"claude","folder":"/w"}}"#,
+                PhoneMsg::UpdateBot { id: 2, bot: bot_draft() },
+            ),
+            (r#"{"type":"deleteBot","id":2}"#, PhoneMsg::DeleteBot { id: 2 }),
+            (r#"{"type":"runBot","id":2}"#, PhoneMsg::RunBot { id: 2 }),
+            (r#"{"type":"pauseBot","id":2}"#, PhoneMsg::PauseBot { id: 2 }),
+            (r#"{"type":"resumeBot","id":2}"#, PhoneMsg::ResumeBot { id: 2 }),
+            (r#"{"type":"approveBot","id":2}"#, PhoneMsg::ApproveBot { id: 2 }),
+            (r#"{"type":"denyBot","id":2}"#, PhoneMsg::DenyBot { id: 2 }),
             (
                 r#"{"type":"saveProfile","profile":{"name":"Reviewer","agent":"claude","model":"claude-opus-5-5","effort":"high","instructions":"review"}}"#,
                 PhoneMsg::SaveProfile { profile: profile_draft() },
@@ -1418,6 +1568,126 @@ mod tests {
             schedule,
             missed,
         }
+    }
+
+    fn bot_draft() -> bots::Draft {
+        bots::Draft {
+            name: "Nightly".into(),
+            instructions: "update deps".into(),
+            agent: AgentKind::Claude,
+            model: None,
+            effort: None,
+            folder: "/w".into(),
+            memory: true,
+            autonomy: Autonomy::FolderOnly,
+            triggers: Triggers::default(),
+            connectors: Vec::new(),
+            daily_cap: None,
+            missed: Missed::Skip,
+        }
+    }
+
+    fn bot_view() -> BotView {
+        let run = RunView {
+            at: 1_000,
+            agent: Some(7),
+            result: RunResult::Done,
+            note: String::new(),
+            ended: Some(4_500),
+            duration: Some(3_500),
+            summary: "bumped two crates".into(),
+            cost: Some(120_000),
+            unpriced: false,
+        };
+        BotView {
+            id: 2,
+            name: "Nightly".into(),
+            instructions: "update deps".into(),
+            agent: AgentKind::Claude,
+            model: None,
+            effort: None,
+            folder: "/w".into(),
+            memory: true,
+            autonomy: Autonomy::FolderOnly,
+            effective_autonomy: Autonomy::AskBefore,
+            triggers: Triggers { manual: true, schedules: vec![Schedule::Daily { at: 60 }] },
+            connectors: Vec::new(),
+            daily_cap: Some(2_500_000),
+            spent_today: 120_000,
+            paused_until: Some(9_000),
+            enabled: true,
+            missed: Missed::Skip,
+            next_due: Some(8_000),
+            last_run: Some(1_000),
+            running: false,
+            waiting: Some(7),
+            last: Some(run.clone()),
+            history: vec![run],
+            created_at: 1,
+            updated_at: 2,
+        }
+    }
+
+    #[test]
+    fn a_bot_draft_without_options_reads_with_the_defaults_of_the_core() {
+        let PhoneMsg::SaveBot { bot } = serde_json::from_str::<PhoneMsg>(
+            r#"{"type":"saveBot","bot":{"name":"a","instructions":"x","agent":"claude","folder":"/w"}}"#,
+        )
+        .unwrap() else {
+            panic!("not a save")
+        };
+        assert!(bot.memory && bot.triggers.manual && bot.triggers.schedules.is_empty());
+        assert_eq!((bot.autonomy, bot.daily_cap, bot.missed), (Autonomy::FolderOnly, None, Missed::Skip));
+    }
+
+    #[test]
+    fn a_bot_is_sent_whole_with_its_history_effective_autonomy_spend_and_waiting_agent_and_reads_back() {
+        let view = bot_view();
+        let sent = serde_json::to_value(BridgeMsg::Bot(Box::new(view.clone()))).unwrap();
+        assert_eq!(sent["type"], "bot");
+        assert_eq!(
+            (sent["autonomy"].clone(), sent["effectiveAutonomy"].clone()),
+            ("folderOnly".into(), "askBefore".into())
+        );
+        assert_eq!(
+            (sent["dailyCap"].clone(), sent["spentToday"].clone(), sent["pausedUntil"].clone()),
+            (2_500_000.into(), 120_000.into(), 9_000.into())
+        );
+        assert_eq!(
+            (sent["waiting"].clone(), sent["nextDue"].clone(), sent["lastRun"].clone()),
+            (7.into(), 8_000.into(), 1_000.into())
+        );
+        let run = &sent["history"][0];
+        assert_eq!(
+            (
+                run["result"].clone(),
+                run["duration"].clone(),
+                run["cost"].clone(),
+                run["agent"].clone(),
+                run["summary"].clone()
+            ),
+            ("done".into(), 3_500.into(), 120_000.into(), 7.into(), "bumped two crates".into())
+        );
+        assert!(
+            sent.get("seenDue").is_none() && sent.get("pendingAlert").is_none() && run.get("pendingAlert").is_none()
+        );
+        assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), BridgeMsg::Bot(Box::new(view.clone())));
+        let listed = serde_json::to_value(BridgeMsg::Bots { bots: vec![view.clone()] }).unwrap();
+        assert_eq!(listed["type"], "bots");
+        assert_eq!(serde_json::from_value::<BridgeMsg>(listed).unwrap(), BridgeMsg::Bots { bots: vec![view] });
+    }
+
+    #[test]
+    fn a_run_view_counts_the_duration_only_for_a_run_that_ended_and_a_view_gives_back_the_draft_it_came_from() {
+        let mut run = crate::routines::Run::started(10);
+        assert_eq!(RunView::of(&run).duration, None);
+        run.ended = Some(25);
+        assert_eq!(RunView::of(&run).duration, Some(15));
+        run.ended = Some(5);
+        assert_eq!(RunView::of(&run).duration, Some(0));
+        let mut view = bot_view();
+        view.daily_cap = None;
+        assert_eq!(view.draft(), bots::Draft { triggers: view.triggers.clone(), ..bot_draft() });
     }
 
     #[test]

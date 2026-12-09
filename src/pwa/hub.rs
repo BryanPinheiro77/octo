@@ -34,8 +34,8 @@ use crate::profiles::{self, Profile, Profiles};
 use crate::protocol::{ClientMsg, HolderMsg};
 use crate::pullrequest::{self, PrState, Problem, Runner, Status, System};
 use crate::pwa::protocol::{
-    AgentView, BridgeMsg, ChangeCount, HandoffView, Overview, PhoneMsg, PrView, ProfileLink, RoutineAlertView,
-    RoutineLink, SessionView, SubagentView, Tone, UsageEntry, UsageWindow,
+    AgentView, BotView, BridgeMsg, ChangeCount, HandoffView, Overview, PhoneMsg, PrView, ProfileLink, RoutineAlertView,
+    RoutineLink, RunView, SessionView, SubagentView, Tone, UsageEntry, UsageWindow,
 };
 use crate::pwa::push;
 use crate::queue::{self, Queue};
@@ -62,6 +62,9 @@ const SNAPSHOT_SETTLE: Duration = Duration::from_secs(3);
 const SNAPSHOT_POLL: Duration = Duration::from_millis(25);
 const FRESH_RECORD_MS: u64 = 60_000;
 const ROUTINES_EVERY: Duration = Duration::from_secs(30);
+const APPROVE_INPUT: &[u8] = b"\r";
+const DENY_INPUT: &[u8] = b"\x1b";
+const NOT_WAITING: &str = "that bot is not waiting for an answer";
 const TRASH_EVERY: Duration = Duration::from_secs(300);
 const TOKENS_EVERY: Duration = Duration::from_secs(15);
 const TOKENS_RECENT_MS: u64 = 10 * 60 * 1_000;
@@ -796,10 +799,14 @@ impl Hub {
     }
 
     fn check_routine(&self, draft: &Draft) -> Result<(), String> {
-        if !self.kinds().contains(&draft.agent) {
-            return Err(format!("{} is not installed on {}", draft.agent.label(), self.host));
+        self.check_place(draft.agent, &draft.folder)
+    }
+
+    fn check_place(&self, agent: AgentKind, folder: &str) -> Result<(), String> {
+        if !self.kinds().contains(&agent) {
+            return Err(format!("{} is not installed on {}", agent.label(), self.host));
         }
-        let folder = crate::pwa::actions::resolve_dir(&draft.folder);
+        let folder = crate::pwa::actions::resolve_dir(folder);
         if !folder.is_dir() {
             return Err(format!("{} is not a folder", folder.display()));
         }
@@ -834,11 +841,95 @@ impl Hub {
     }
 
     pub fn run_routine_now(self: &Arc<Self>, id: u64) -> Result<(), String> {
+        self.run_bot_now(id, None)
+    }
+
+    pub fn run_bot_now(self: &Arc<Self>, id: u64, reply: Option<Sender<Event>>) -> Result<(), String> {
         let now = now_ms();
         let spent = bots::spent_by_capped(self.store.home(), &self.bots(), now, &local_offset_ms, |bot| bot.id == id);
         let claimed = self.change_bots(|bots| bots.claim_now(id, now, &spent))?;
-        self.start_routine(claimed, now);
+        self.start_routine(claimed, now, reply);
         Ok(())
+    }
+
+    pub fn bot_view(&self, id: u64) -> Option<BotView> {
+        let bots = self.bots();
+        let bot = bots.find(id)?;
+        let now = now_ms();
+        let spent = bots::spent_today(self.store.home(), &[id], now, &local_offset_ms);
+        Some(self.view_of_bot(bot, spent.get(&id).copied().unwrap_or(0), now, true))
+    }
+
+    pub fn bot_views(&self) -> Vec<BotView> {
+        let bots = self.bots();
+        let now = now_ms();
+        let ids: Vec<u64> = bots.bots().iter().map(|bot| bot.id).collect();
+        let spent = bots::spent_today(self.store.home(), &ids, now, &local_offset_ms);
+        bots.bots()
+            .iter()
+            .map(|bot| self.view_of_bot(bot, spent.get(&bot.id).copied().unwrap_or(0), now, false))
+            .collect()
+    }
+
+    fn view_of_bot(&self, bot: &Bot, spent: u64, now: u64, whole: bool) -> BotView {
+        BotView {
+            id: bot.id,
+            name: bot.name.clone(),
+            instructions: if whole { bot.instructions.clone() } else { String::new() },
+            agent: bot.agent,
+            model: bot.model.clone(),
+            effort: bot.effort.clone(),
+            folder: bot.folder.clone(),
+            memory: bot.memory,
+            autonomy: bot.autonomy,
+            effective_autonomy: bot.effective_autonomy(),
+            triggers: bot.triggers.clone(),
+            connectors: bot.connectors.clone(),
+            daily_cap: bot.daily_cap,
+            spent_today: spent,
+            paused_until: bot.paused_until.filter(|until| *until > now),
+            enabled: bot.enabled,
+            missed: bot.missed,
+            next_due: bot.next_due,
+            last_run: bot.last_run,
+            running: bot.running(),
+            waiting: self.waiting_agent(bot),
+            last: bot.history.first().map(RunView::of),
+            history: if whole { bot.history.iter().map(RunView::of).collect() } else { Vec::new() },
+            created_at: bot.created_at,
+            updated_at: bot.updated_at,
+        }
+    }
+
+    fn waiting_agent(&self, bot: &Bot) -> Option<AgentId> {
+        let run = bot.history.iter().find(|run| run.result == RunResult::Running)?;
+        run.agent.filter(|agent| self.state(*agent) == Some(AgentState::Paused))
+    }
+
+    pub fn save_bot(&self, draft: &bots::Draft) -> Result<u64, String> {
+        self.check_place(draft.agent, &draft.folder)?;
+        let now = now_ms();
+        self.change_bots(|bots| bots.add(draft, now, &local_offset_ms))
+    }
+
+    pub fn update_bot(&self, id: u64, draft: &bots::Draft) -> Result<(), String> {
+        self.check_place(draft.agent, &draft.folder)?;
+        let now = now_ms();
+        self.change_bots(|bots| bots.update(id, draft, now, &local_offset_ms))
+    }
+
+    pub fn resume_bot(&self, id: u64) -> Result<(), String> {
+        let now = now_ms();
+        self.change_bots(|bots| bots.resume(id, now, &local_offset_ms))
+    }
+
+    pub fn answer_bot(&self, id: u64, allow: bool) -> Result<(), String> {
+        let bots = self.bots();
+        let bot = bots.find(id).ok_or_else(|| bots::UNKNOWN.to_string())?;
+        let agent = self.waiting_agent(bot).ok_or_else(|| NOT_WAITING.to_string())?;
+        let input = if allow { APPROVE_INPUT } else { DENY_INPUT };
+        self.send(agent, &ClientMsg::Input(input.to_vec()))
+            .map_err(|err| format!("the answer did not reach the agent: {err}"))
     }
 
     fn change_bots<T>(&self, change: impl FnOnce(&mut Bots) -> Result<T, String>) -> Result<T, String> {
@@ -863,16 +954,25 @@ impl Hub {
         sessions.first().map_or_else(|| DEFAULT_SESSION.to_string(), |session| session.name.clone())
     }
 
-    fn start_routine(self: &Arc<Self>, bot: Bot, at: u64) {
+    fn start_routine(self: &Arc<Self>, bot: Bot, at: u64, reply: Option<Sender<Event>>) {
         let hub = Arc::clone(self);
         crate::pwa::actions::spawn("orkai-routine", move || {
             let home = hub.store.home();
-            let _ = match crate::pwa::actions::start_bot(&hub, &bot, at) {
-                Ok(record) => bots::attach(home, bot.id, at, record.id),
-                Err(problem) => bots::fail(home, bot.id, at, &problem),
+            let told = match crate::pwa::actions::start_bot(&hub, &bot, at) {
+                Ok(record) => {
+                    let _ = bots::attach(home, bot.id, at, record.id);
+                    (Tone::Success, format!("{} started as agent #{}", bot.name, record.id))
+                }
+                Err(problem) => {
+                    let _ = bots::fail(home, bot.id, at, &problem);
+                    (Tone::Error, problem)
+                }
             };
             hub.raise_routine_alerts();
             hub.nudge();
+            if let Some(reply) = reply {
+                crate::pwa::actions::notice(&reply, told.0, told.1);
+            }
         });
     }
 
@@ -891,7 +991,7 @@ impl Hub {
         if let Ok(claimed) = bots::claim_due(self.store.home(), now, &local_offset_ms, routines::MAX_LAUNCHES_PER_TICK)
         {
             for bot in claimed {
-                self.start_routine(bot, now);
+                self.start_routine(bot, now, None);
             }
         }
     }
@@ -6457,6 +6557,66 @@ mod tests {
         let shown = hub.overview(&hub.inner());
         assert_eq!(shown.agents[0].state, AgentState::Paused);
         assert_eq!(shown.agents[0].routine, Some(RoutineLink { id, result: RunResult::Running }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bot_is_shown_whole_or_in_short_with_its_spend_and_the_agent_that_waits_and_only_that_agent_is_answered() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-bot-view-{}-{}", std::process::id(), now_ms()));
+        let (store, record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let id = started_run(&store, &hub, record.id);
+        assert_eq!(hub.answer_bot(id, true).unwrap_err(), NOT_WAITING, "nothing is tracked yet");
+        assert_eq!(hub.answer_bot(id + 1, true).unwrap_err(), bots::UNKNOWN);
+        hub.inner().agents.insert(
+            record.id,
+            tracked_agent(record.clone(), live_link(), Some(report_of_a_run(1, AgentState::Working))),
+        );
+        assert_eq!(hub.bot_view(id).unwrap().waiting, None);
+        assert_eq!(hub.answer_bot(id, false).unwrap_err(), NOT_WAITING, "a working agent is not asked anything");
+        hub.inner().agents.insert(
+            record.id,
+            tracked_agent(record.clone(), live_link(), Some(report_of_a_run(1, AgentState::Paused))),
+        );
+        let whole = hub.bot_view(id).unwrap();
+        assert_eq!((whole.waiting, whole.running, whole.history.len()), (Some(record.id), true, 1));
+        assert_eq!(whole.instructions, "update the dependencies");
+        assert_eq!((whole.last.as_ref().map(|run| run.result), whole.spent_today), (Some(RunResult::Running), 0));
+        let short = hub.bot_views();
+        assert_eq!(short.len(), 1);
+        assert!(short[0].instructions.is_empty() && short[0].history.is_empty());
+        assert_eq!((short[0].waiting, short[0].last.clone()), (whole.waiting, whole.last.clone()));
+        hub.answer_bot(id, true).unwrap();
+        assert!(hub.bot_view(id + 1).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bot_saved_updated_paused_and_resumed_through_the_hub_keeps_one_record_and_refuses_what_cannot_run() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-bot-save-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (_store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let draft = bots::Draft { daily_cap: Some(2_500_000), ..bot_draft(&dir, AgentKind::Claude) };
+        let id = hub.save_bot(&draft).unwrap();
+        assert!(hub.save_bot(&draft).is_err(), "a repeated name changes nothing");
+        assert!(
+            hub.save_bot(&bots::Draft { agent: AgentKind::Codex, ..draft.clone() })
+                .unwrap_err()
+                .contains("not installed")
+        );
+        assert!(
+            hub.save_bot(&bots::Draft { folder: dir.join("nowhere").to_string_lossy().into(), ..draft.clone() })
+                .is_err()
+        );
+        hub.update_bot(id, &bots::Draft { name: "Weekly".into(), memory: false, ..draft.clone() }).unwrap();
+        let view = hub.bot_view(id).unwrap();
+        assert_eq!((view.name.as_str(), view.memory, view.daily_cap), ("Weekly", false, Some(2_500_000)));
+        hub.toggle_routine(id, false).unwrap();
+        assert!(!hub.bot_view(id).unwrap().enabled);
+        hub.resume_bot(id).unwrap();
+        let resumed = hub.bot_view(id).unwrap();
+        assert!(resumed.enabled && resumed.paused_until.is_none());
+        assert!(hub.resume_bot(id + 1).is_err());
+        assert_eq!(hub.bot_views().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

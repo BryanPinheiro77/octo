@@ -608,6 +608,229 @@ fn routines_refuse_what_the_core_refuses_and_unknown_ids() {
     }
 }
 
+fn repository(fx: &Fixture) {
+    let repo = fx.dir.join("work");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "octo@example.com"]);
+    git(&repo, &["config", "user.name", "octo"]);
+    std::fs::write(repo.join("readme.md"), "hi\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+}
+
+fn bots_listed(fx: &Fixture) -> Vec<Value> {
+    let replies = succeeds(fx, &["bot", "list"]);
+    assert_eq!(replies[0]["type"], "bots");
+    replies[0]["bots"].as_array().unwrap().clone()
+}
+
+#[test]
+fn a_bot_is_created_run_read_with_its_history_paused_changed_and_deleted() {
+    let fx = fixture();
+    repository(&fx);
+    let added = succeeds(
+        &fx,
+        &[
+            "bot",
+            "add",
+            "nightly",
+            "-C",
+            &fx.work(),
+            "--weekdays",
+            "mon,fri",
+            "--at",
+            "09:30",
+            "--every",
+            "6",
+            "--autonomy",
+            "ask",
+            "--memory",
+            "off",
+            "--cap",
+            "2.50",
+            "--model",
+            "claude-opus-5-5",
+            "-i",
+            "update the dependencies",
+        ],
+    );
+    let made = &added[0];
+    assert_eq!(made["type"], "bot");
+    let id = made["id"].as_u64().unwrap().to_string();
+    assert_eq!(
+        (made["name"].as_str(), made["instructions"].as_str()),
+        (Some("nightly"), Some("update the dependencies"))
+    );
+    assert_eq!(
+        (made["autonomy"].clone(), made["memory"].clone(), made["dailyCap"].clone()),
+        ("askBefore".into(), false.into(), 2_500_000.into())
+    );
+    assert_eq!(
+        made["triggers"],
+        json!({ "manual": true, "schedules": [{ "kind": "weekdays", "days": [1, 5], "at": 570 }, { "kind": "every", "hours": 6 }] })
+    );
+    assert_eq!(
+        (made["enabled"].clone(), made["spentToday"].clone(), made["history"].clone()),
+        (true.into(), 0.into(), json!([]))
+    );
+    assert_eq!(made["model"], "claude-opus-5-5");
+
+    let listed = bots_listed(&fx);
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0]["id"].clone(), listed[0]["name"].clone()), (made["id"].clone(), "nightly".into()));
+    assert_eq!(listed[0]["instructions"], "", "the list leaves out what only the bot itself needs");
+    assert!(listed[0]["last"].is_null());
+
+    let started = succeeds(&fx, &["bot", "run", &id]);
+    assert!(notice_text(&started).contains("started as agent #"), "{started:?}");
+    let shown = succeeds(&fx, &["bot", "show", &id]);
+    let history = shown[0]["history"].as_array().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["result"], "running");
+    assert_eq!(shown[0]["running"], true);
+    let agent = history[0]["agent"].as_u64().expect("the run names its agent") as u32;
+    assert_eq!(fx.store.list_agents().unwrap().len(), 1);
+    assert!(refused(&fails(&fx, &["bot", "run", &id])), "a bot that is running is not run twice");
+    assert!(refused(&fails(&fx, &["bot", "approve", &id])), "nothing waits for an answer");
+    assert!(refused(&fails(&fx, &["bot", "deny", &id])));
+
+    let at = history[0]["at"].as_u64().unwrap();
+    let mut done = bots::Outcome::new(orkai::routines::RunResult::Done, String::new());
+    done.summary = "bumped two crates".into();
+    done.cost = Some(120_000);
+    bots::settle(fx.store.home(), at + 5_000, &std::collections::HashMap::from([(agent, done)])).unwrap();
+    let shown = succeeds(&fx, &["bot", "show", &id]);
+    let run = &shown[0]["history"][0];
+    assert_eq!(
+        (
+            run["result"].clone(),
+            run["duration"].clone(),
+            run["summary"].clone(),
+            run["cost"].clone(),
+            run["agent"].clone()
+        ),
+        ("done".into(), 5_000.into(), "bumped two crates".into(), 120_000.into(), agent.into())
+    );
+    assert_eq!((shown[0]["running"].clone(), shown[0]["last"]["result"].clone()), (false.into(), "done".into()));
+    let text_view = text(&run_text(&fx, &["bot", "show", &id]));
+    assert!(
+        text_view.contains("nightly")
+            && text_view.contains("done")
+            && text_view.contains("5s")
+            && text_view.contains("bumped two crates"),
+        "{text_view}"
+    );
+    let line = text(&run_text(&fx, &["bot", "list"]));
+    assert!(line.contains(&format!("#{id} nightly (claude, on, ask)")) && line.contains("of $2.50"), "{line}");
+
+    succeeds(&fx, &["bot", "pause", &id]);
+    assert_eq!(bots_listed(&fx)[0]["enabled"], false);
+    assert!(bots_listed(&fx)[0]["nextDue"].is_null());
+    succeeds(&fx, &["bot", "resume", &id]);
+    assert_eq!(bots_listed(&fx)[0]["enabled"], true);
+    assert!(bots_listed(&fx)[0]["nextDue"].is_u64());
+
+    let edited = succeeds(
+        &fx,
+        &["bot", "edit", &id, "--name", "tidy", "--daily", "07:00", "--autonomy", "full", "--no-cap", "--model", ""],
+    );
+    assert_eq!(edited[0]["type"], "bot");
+    let changed = &succeeds(&fx, &["bot", "show", &id])[0];
+    assert_eq!(
+        (changed["name"].clone(), changed["autonomy"].clone(), changed["dailyCap"].clone()),
+        ("tidy".into(), "fullAccess".into(), Value::Null)
+    );
+    assert_eq!(changed["triggers"]["schedules"], json!([{ "kind": "daily", "at": 420 }]));
+    assert_eq!(
+        (changed["instructions"].clone(), changed["model"].clone(), changed["memory"].clone()),
+        ("update the dependencies".into(), Value::Null, false.into())
+    );
+    assert_eq!(changed["history"].as_array().unwrap().len(), 1, "an edit keeps the history");
+
+    succeeds(&fx, &["bot", "rm", &id]);
+    assert!(bots_listed(&fx).is_empty());
+    assert!(bots::load(fx.store.home()).bots().is_empty());
+    assert!(refused(&fails(&fx, &["bot", "show", &id])));
+}
+
+fn run_text(fx: &Fixture, args: &[&str]) -> Vec<u8> {
+    let output = run(fx, args);
+    assert!(output.status.success(), "{args:?} failed: {}", text(&output.stderr));
+    output.stdout
+}
+
+#[test]
+fn bots_refuse_what_the_core_refuses_unknown_ids_and_a_cap_that_is_not_an_amount() {
+    let fx = fixture();
+    let work = fx.work();
+    let no_instructions = fails(&fx, &["bot", "add", "a", "-C", &work]);
+    assert!(
+        refused(&no_instructions) && notice_text(&no_instructions).contains("write what the bot should do"),
+        "{no_instructions:?}"
+    );
+    let zero = fails(&fx, &["bot", "add", "a", "-C", &work, "-i", "x", "--cap", "0"]);
+    assert!(notice_text(&zero).contains("more than zero"), "{zero:?}");
+    let terminal = fails(&fx, &["bot", "add", "a", "-C", &work, "-i", "x", "-k", "terminal"]);
+    assert!(refused(&terminal));
+    let nothing = fails(&fx, &["bot", "add", "a", "-C", &work, "-i", "x", "--manual", "off"]);
+    assert!(notice_text(&nothing).contains("by hand or on a schedule"), "{nothing:?}");
+    let missing = fails(&fx, &["bot", "add", "a", "-C", &fx.dir.join("nowhere").to_string_lossy(), "-i", "x"]);
+    assert!(notice_text(&missing).ends_with("is not a folder"), "{missing:?}");
+    let too_early = fails(&fx, &["bot", "add", "a", "-C", &work, "-i", "x", "--every", "0"]);
+    assert!(refused(&too_early));
+    assert!(bots_listed(&fx).is_empty());
+
+    for bad in ["many", "1.2.3", "0.0000001", ""] {
+        let output = run(&fx, &["bot", "add", "a", "-C", &work, "-i", "x", "--cap", bad]);
+        assert_eq!(output.status.code(), Some(2), "{bad:?}");
+        assert!(text(&output.stderr).contains("not an amount"), "{}", text(&output.stderr));
+    }
+    assert_eq!(run(&fx, &["bot", "add", "a", "--cap", "-3"]).status.code(), Some(2));
+    for args in [
+        &["bot", "add", "b", "--memory", "maybe"][..],
+        &["bot", "add", "b", "--autonomy", "wild"],
+        &["bot", "add", "b", "--daily", "25:00"],
+    ] {
+        assert!(!run(&fx, args).status.success(), "{args:?}");
+    }
+
+    succeeds(&fx, &["bot", "add", "a", "-C", &work, "-i", "x"]);
+    assert!(refused(&fails(&fx, &["bot", "add", "A", "-C", &work, "-i", "y"])), "a name is taken whatever its case");
+    for args in [
+        &["bot", "show", "99"][..],
+        &["bot", "edit", "99", "--name", "z"],
+        &["bot", "rm", "99"],
+        &["bot", "run", "99"],
+        &["bot", "pause", "99"],
+        &["bot", "resume", "99"],
+        &["bot", "approve", "99"],
+        &["bot", "deny", "99"],
+    ] {
+        assert!(refused(&fails(&fx, args)), "{args:?}");
+    }
+    let id = bots_listed(&fx)[0]["id"].to_string();
+    assert!(refused(&fails(&fx, &["bot", "edit", &id, "--cap", "0"])));
+    assert_eq!(bots_listed(&fx)[0]["dailyCap"], Value::Null);
+}
+
+#[test]
+fn a_bot_over_its_cap_cannot_be_run_and_resuming_it_clears_the_pause_of_the_day() {
+    let fx = fixture();
+    repository(&fx);
+    let id = succeeds(&fx, &["bot", "add", "spender", "-C", &fx.work(), "-i", "x", "--cap", "1"])[0]["id"].to_string();
+    let until = now_ms() + 3_600_000;
+    let file = bots::path(fx.store.home());
+    let mut stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    stored["bots"][0]["pausedUntil"] = json!(until);
+    std::fs::write(&file, stored.to_string()).unwrap();
+    let paused = &bots_listed(&fx)[0];
+    assert_eq!(paused["pausedUntil"], until);
+    assert!(text(&run_text(&fx, &["bot", "list"])).contains("over its cap"));
+    assert!(notice_text(&fails(&fx, &["bot", "run", &id])).contains("daily spending cap"));
+    succeeds(&fx, &["bot", "resume", &id]);
+    assert!(bots_listed(&fx)[0]["pausedUntil"].is_null());
+}
+
 #[test]
 fn profiles_are_created_with_instructions_from_a_file_read_changed_and_deleted() {
     let fx = fixture();
