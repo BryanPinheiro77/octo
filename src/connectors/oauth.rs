@@ -31,6 +31,7 @@ const LEGACY_REGISTER: &str = "/register";
 const LOGIN_DONE: &str = "Octo is connected. You can close this tab.";
 const NO_REGISTRATION: &str = "this server does not allow Octo to sign up on its own (no dynamic client registration)";
 const NO_PKCE: &str = "this server does not support PKCE with S256, which Octo requires";
+const STATE_MISMATCH: &str = "the answer does not belong to this login (the state did not match)";
 const INSECURE: &str = "the server gave an address that is not secure";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,8 +90,21 @@ fn reason_of(reply: &http::Reply) -> String {
     text.chars().take(MAX_REASON_CHARS).collect()
 }
 
-fn secure(url: &str) -> Result<String, String> {
-    parse_custom_url(url).map_err(|_| INSECURE.to_string())
+fn is_secure(url: &str) -> bool {
+    url.to_ascii_lowercase().starts_with("https://")
+}
+
+fn secure(url: &str, mcp_url: &str) -> Result<String, String> {
+    let clean = parse_custom_url(url).map_err(|_| INSECURE.to_string())?;
+    if is_secure(&clean) || !is_secure(mcp_url) { Ok(clean) } else { Err(INSECURE.to_string()) }
+}
+
+fn same_origin(left: &str, right: &str) -> bool {
+    http::origin_and_path(left).0.eq_ignore_ascii_case(&http::origin_and_path(right).0)
+}
+
+fn same_address(left: &str, right: &str) -> bool {
+    left.trim_end_matches('/') == right.trim_end_matches('/')
 }
 
 fn probe(mcp_url: &str) -> Result<Option<Challenge>, String> {
@@ -123,11 +137,12 @@ fn fetch_json(url: &str) -> Option<Value> {
     if reply.is_success() { reply.json() } else { None }
 }
 
-fn protected_resource(mcp_url: &str, challenge: Option<&Challenge>) -> Option<Value> {
+fn resource_candidates(mcp_url: &str, challenge: Option<&Challenge>) -> Vec<String> {
     let (origin, path) = http::origin_and_path(mcp_url);
     let mut candidates: Vec<String> = Vec::new();
     if let Some(url) = challenge.and_then(|challenge| challenge.resource_metadata.as_deref())
-        && let Ok(url) = secure(url)
+        && same_origin(url, mcp_url)
+        && let Ok(url) = secure(url, mcp_url)
     {
         candidates.push(url);
     }
@@ -136,9 +151,13 @@ fn protected_resource(mcp_url: &str, challenge: Option<&Challenge>) -> Option<Va
     }
     candidates.push(format!("{origin}{PROTECTED_RESOURCE}"));
     candidates
-        .iter()
-        .filter_map(|url| fetch_json(url))
-        .find(|body| body.get("authorization_servers").and_then(Value::as_array).is_some_and(|list| !list.is_empty()))
+}
+
+fn protected_resource(mcp_url: &str, challenge: Option<&Challenge>) -> Option<Value> {
+    resource_candidates(mcp_url, challenge).iter().filter_map(|url| fetch_json(url)).find(|body| {
+        body.get("authorization_servers").and_then(Value::as_array).is_some_and(|list| !list.is_empty())
+            && body.get("resource").and_then(Value::as_str).is_some_and(|resource| same_address(resource, mcp_url))
+    })
 }
 
 fn authorization_server(issuer: &str) -> Option<Value> {
@@ -149,7 +168,8 @@ fn authorization_server(issuer: &str) -> Option<Value> {
         candidates.push(format!("{issuer}{OPENID_CONFIGURATION}"));
     }
     candidates.iter().filter_map(|url| fetch_json(url)).find(|body| {
-        body.get("authorization_endpoint").and_then(Value::as_str).is_some()
+        body.get("issuer").and_then(Value::as_str).is_some_and(|given| same_address(given, issuer))
+            && body.get("authorization_endpoint").and_then(Value::as_str).is_some()
             && body.get("token_endpoint").and_then(Value::as_str).is_some()
     })
 }
@@ -163,7 +183,7 @@ pub fn discover(mcp_url: &str) -> Result<Metadata, String> {
     let resource = protected_resource(mcp_url, challenge.as_ref());
     let (origin, _) = http::origin_and_path(mcp_url);
     let issuer = match &resource {
-        Some(body) => secure(body["authorization_servers"][0].as_str().unwrap_or_default())?,
+        Some(body) => secure(body["authorization_servers"][0].as_str().unwrap_or_default(), mcp_url)?,
         None => origin.clone(),
     };
     let scopes: Vec<String> = match challenge.as_ref().and_then(|challenge| challenge.scope.as_deref()) {
@@ -183,10 +203,10 @@ pub fn discover(mcp_url: &str) -> Result<Metadata, String> {
                 return Err(NO_PKCE.to_string());
             }
             (
-                secure(&text_of(body, "authorization_endpoint").unwrap_or_default())?,
-                secure(&text_of(body, "token_endpoint").unwrap_or_default())?,
-                text_of(body, "registration_endpoint").map(|url| secure(&url)).transpose()?,
-                text_of(body, "revocation_endpoint").map(|url| secure(&url)).transpose()?,
+                secure(&text_of(body, "authorization_endpoint").unwrap_or_default(), mcp_url)?,
+                secure(&text_of(body, "token_endpoint").unwrap_or_default(), mcp_url)?,
+                text_of(body, "registration_endpoint").map(|url| secure(&url, mcp_url)).transpose()?,
+                text_of(body, "revocation_endpoint").map(|url| secure(&url, mcp_url)).transpose()?,
             )
         }
         None if resource.is_none() => (
@@ -289,10 +309,12 @@ fn page(stream: &mut TcpStream, status: &str, message: &str) {
 
 fn read_head(stream: &mut TcpStream) -> Option<(String, String)> {
     stream.set_nonblocking(false).ok()?;
-    stream.set_read_timeout(Some(REQUEST_READ_TIMEOUT)).ok()?;
+    let deadline = Instant::now() + REQUEST_READ_TIMEOUT;
     let mut data = Vec::new();
     let mut chunk = [0u8; 2048];
     loop {
+        let remaining = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
+        stream.set_read_timeout(Some(remaining)).ok()?;
         let read = stream.read(&mut chunk).ok()?;
         if read == 0 || data.len() + read > MAX_REQUEST_BYTES {
             return None;
@@ -306,15 +328,22 @@ fn read_head(stream: &mut TcpStream) -> Option<(String, String)> {
     }
 }
 
+fn state_matches(params: &[(String, String)], state: &str) -> bool {
+    params
+        .iter()
+        .find(|(known, _)| known == "state")
+        .is_some_and(|(_, given)| constant_time_eq(given.as_bytes(), state.as_bytes()))
+}
+
 fn check_callback(params: &[(String, String)], state: &str) -> Result<String, String> {
     let find = |name: &str| params.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str());
+    if !state_matches(params, state) {
+        return Err(STATE_MISMATCH.to_string());
+    }
     if let Some(error) = find("error") {
         let description = find("error_description").unwrap_or_default();
         let text: String = format!("{error} {description}").trim().chars().take(MAX_REASON_CHARS).collect();
         return Err(format!("the server refused the login: {text}"));
-    }
-    if !find("state").is_some_and(|given| constant_time_eq(given.as_bytes(), state.as_bytes())) {
-        return Err("the answer does not belong to this login (the state did not match)".to_string());
     }
     find("code").filter(|code| !code.is_empty()).map(str::to_string).ok_or_else(|| "the answer had no code".to_string())
 }
@@ -396,7 +425,12 @@ impl Login {
             page(&mut stream, "404 Not Found", "Nothing here.");
             return None;
         }
-        let outcome = check_callback(&http::query(query), &self.state);
+        let params = http::query(query);
+        if !state_matches(&params, &self.state) {
+            page(&mut stream, "400 Bad Request", STATE_MISMATCH);
+            return None;
+        }
+        let outcome = check_callback(&params, &self.state);
         match &outcome {
             Ok(_) => page(&mut stream, "200 OK", LOGIN_DONE),
             Err(problem) => page(&mut stream, "400 Bad Request", problem),
@@ -461,7 +495,7 @@ mod tests {
 
     fn browse(url: &str) -> thread::JoinHandle<Option<u16>> {
         let url = url.to_string();
-        thread::spawn(move || http::get(&url, &[]).ok().map(|reply| reply.status))
+        thread::spawn(move || crate::connectors::fake::browse(&url))
     }
 
     fn sign_in(fake: &Fake) -> (Login, Tokens) {
@@ -542,21 +576,47 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_with_another_state_is_rejected() {
+    fn an_answer_with_another_state_is_refused_and_the_login_keeps_waiting() {
         let fake = oauth(Options::default());
         let login = Login::begin(&fake.mcp_url()).unwrap();
-        let callback = format!("{}?code=stolen&state=wrong", login.redirect);
-        let browser = browse(&callback);
-        let err = login.wait(None, Duration::from_secs(10)).unwrap_err();
-        assert!(err.contains("state"), "{err}");
-        assert_eq!(browser.join().unwrap(), Some(400));
+        let stolen = format!("{}?code=stolen&state=wrong", login.redirect);
+        let missing = format!("{}?code=stolen", login.redirect);
+        let real = format!("{}?code=real&state={}", login.redirect, login.state);
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| login.wait(None, Duration::from_secs(10)));
+            assert_eq!(http::get(&stolen, &[]).unwrap().status, 400);
+            assert_eq!(http::get(&missing, &[]).unwrap().status, 400);
+            assert_eq!(http::get(&real, &[]).unwrap().status, 200);
+            assert_eq!(waiting.join().unwrap().unwrap(), "real");
+        });
+    }
+
+    #[test]
+    fn a_request_that_drips_its_head_is_dropped_after_a_fixed_time() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dripper = thread::spawn(move || {
+            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            for _ in 0..40 {
+                if stream.write_all(b"X").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+        });
+        let (mut stream, _) = listener.accept().unwrap();
+        let started = Instant::now();
+        assert!(read_head(&mut stream).is_none());
+        assert!(started.elapsed() < REQUEST_READ_TIMEOUT + Duration::from_secs(1), "{:?}", started.elapsed());
+        drop(stream);
+        dripper.join().unwrap();
     }
 
     #[test]
     fn a_refusal_from_the_server_is_reported() {
         let fake = oauth(Options::default());
         let login = Login::begin(&fake.mcp_url()).unwrap();
-        let callback = format!("{}?error=access_denied&error_description=no", login.redirect);
+        let callback = format!("{}?error=access_denied&error_description=no&state={}", login.redirect, login.state);
         let browser = browse(&callback);
         let err = login.wait(None, Duration::from_secs(10)).unwrap_err();
         assert!(err.contains("access_denied"), "{err}");
@@ -571,7 +631,7 @@ mod tests {
         thread::scope(|scope| {
             let waiting = scope.spawn(|| login.wait(None, Duration::from_secs(10)));
             assert_eq!(http::get(&favicon, &[]).unwrap().status, 404);
-            assert_eq!(http::get(login.url(), &[]).unwrap().status, 200);
+            assert_eq!(crate::connectors::fake::browse(login.url()), Some(200));
             assert!(waiting.join().unwrap().is_ok());
         });
     }
@@ -662,9 +722,37 @@ mod tests {
     }
 
     #[test]
-    fn insecure_endpoints_are_refused() {
-        assert_eq!(secure("http://example.com/token").unwrap_err(), INSECURE);
-        assert!(secure("https://example.com/token").is_ok());
-        assert!(secure("http://127.0.0.1:9/token").is_ok());
+    fn insecure_endpoints_are_refused_unless_the_server_itself_is_local_and_not_secure() {
+        let remote = "https://mcp.example.com/mcp";
+        let local = "http://127.0.0.1:9/mcp";
+        assert_eq!(secure("http://example.com/token", remote).unwrap_err(), INSECURE);
+        assert_eq!(secure("http://127.0.0.1:9/token", remote).unwrap_err(), INSECURE);
+        assert_eq!(secure("http://example.com/token", local).unwrap_err(), INSECURE);
+        assert!(secure("https://example.com/token", remote).is_ok());
+        assert!(secure("https://example.com/token", local).is_ok());
+        assert!(secure("http://127.0.0.1:9/token", local).is_ok());
+    }
+
+    #[test]
+    fn a_server_that_names_another_issuer_or_another_resource_is_not_trusted() {
+        let impostor = oauth(Options { wrong_issuer: true, ..Options::default() });
+        let err = discover(&impostor.mcp_url()).unwrap_err();
+        assert!(err.contains("could not find how to sign in"), "{err}");
+        let other = oauth(Options { wrong_resource: true, ..Options::default() });
+        let metadata = discover(&other.mcp_url()).unwrap();
+        assert_eq!(metadata.authorization_endpoint, format!("{}/authorize", other.base()));
+        assert!(!other.seen_at("/.well-known/oauth-protected-resource/mcp").is_empty());
+    }
+
+    #[test]
+    fn the_metadata_address_of_the_challenge_must_stay_on_the_origin_of_the_server() {
+        let mcp = "https://mcp.example.com/mcp";
+        let challenge = |url: &str| Challenge { resource_metadata: Some(url.to_string()), scope: None };
+        let own = resource_candidates(mcp, Some(&challenge("https://mcp.example.com/.well-known/p")));
+        assert_eq!(own[0], "https://mcp.example.com/.well-known/p");
+        for foreign in ["https://evil.example.net/p", "http://mcp.example.com/p", "https://mcp.example.com:8443/p"] {
+            let candidates = resource_candidates(mcp, Some(&challenge(foreign)));
+            assert!(candidates.iter().all(|url| !url.contains("/p")), "{candidates:?}");
+        }
     }
 }

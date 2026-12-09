@@ -29,17 +29,22 @@ fn agent(url: &str) -> ureq::Agent {
         .timeout_global(Some(TIMEOUT))
         .https_only(url.starts_with(SECURE))
         .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
         .user_agent(format!("octo/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
 
-fn read(mut response: ureq::http::Response<ureq::Body>) -> Result<Reply, String> {
+fn read(url: &str, mut response: ureq::http::Response<ureq::Body>) -> Result<Reply, String> {
     let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_string);
     let content_type = header("content-type").unwrap_or_default();
     let www_authenticate = header("www-authenticate");
     let session = header("mcp-session-id");
     let status = response.status().as_u16();
+    if response.status().is_redirection() {
+        return Err(format!("{} answered with a redirect, which Octo does not follow", host_of(url)));
+    }
     let body = response
         .body_mut()
         .with_config()
@@ -63,7 +68,7 @@ pub fn get(url: &str, headers: &[(&str, String)]) -> Result<Reply, String> {
     for (name, value) in headers {
         request = request.header(*name, value);
     }
-    read(request.call().map_err(|err| unreachable(url, err))?)
+    read(url, request.call().map_err(|err| unreachable(url, err))?)
 }
 
 pub fn post(url: &str, content_type: &str, headers: &[(&str, String)], body: &[u8]) -> Result<Reply, String> {
@@ -71,7 +76,7 @@ pub fn post(url: &str, content_type: &str, headers: &[(&str, String)], body: &[u
     for (name, value) in headers {
         request = request.header(*name, value);
     }
-    read(request.send(body).map_err(|err| unreachable(url, err))?)
+    read(url, request.send(body).map_err(|err| unreachable(url, err))?)
 }
 
 pub fn post_form(url: &str, fields: &[(&str, &str)]) -> Result<Reply, String> {
@@ -145,6 +150,16 @@ pub fn origin_and_path(url: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_redirect_is_an_error_and_is_never_followed_with_the_headers() {
+        use crate::connectors::fake::{Fake, Options};
+        let fake = Fake::start(Options { tools: 1, redirect: true, ..Options::default() });
+        let secret = [("X-Api-Key", "sk-never-resent".to_string())];
+        let err = post_json(&fake.mcp_url(), &secret, &serde_json::json!({ "id": 1 })).unwrap_err();
+        assert!(err.contains("redirect"), "{err}");
+        assert!(fake.seen_at("/elsewhere").is_empty());
+    }
 
     #[test]
     fn encoding_keeps_unreserved_characters_and_escapes_the_rest() {

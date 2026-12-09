@@ -178,6 +178,7 @@ pub fn connect_without_login(
         return Err("sign in to an OAuth connector with its login".to_string());
     }
     let header = header.map(clean_header).transpose()?;
+    forget_secrets(vault, &resolved.id, &[ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET])?;
     match (auth, key) {
         (Auth::ApiKey, Some(key)) => {
             clean_key(key)?;
@@ -319,10 +320,10 @@ fn renew(home: &Home, vault: &Vault, id: &str, now: u64) -> Result<Secret, Strin
         &registration.resource,
     ) {
         Ok(tokens) => {
-            vault.set(&secret_name(id, ACCESS_TOKEN), &tokens.access).map_err(problem)?;
             if let Some(rotated) = &tokens.refresh {
                 vault.set(&secret_name(id, REFRESH_TOKEN), rotated).map_err(problem)?;
             }
+            vault.set(&secret_name(id, ACCESS_TOKEN), &tokens.access).map_err(problem)?;
             let scopes = scopes_of(&tokens, &connection.scopes);
             let expires_at = expiry(&tokens, now);
             connections::edit(home, |all| {
@@ -446,7 +447,6 @@ pub fn views(home: &Home) -> Vec<ConnectionView> {
 mod tests {
     use super::*;
     use crate::connectors::fake::{Fake, Options};
-    use crate::connectors::http;
     use crate::vault::Preference;
     use std::fs;
     use std::path::Path;
@@ -471,7 +471,7 @@ mod tests {
     fn sign_in(home: &Home, vault: &Vault, fake: &Fake) -> ConnectionView {
         let pending = begin_login(custom(home, &fake.mcp_url())).unwrap();
         let url = pending.url().to_string();
-        let browser = thread::spawn(move || http::get(&url, &[]).unwrap().status);
+        let browser = thread::spawn(move || crate::connectors::fake::browse(&url).unwrap());
         let view = finish_login(home, vault, pending, None, Duration::from_secs(10)).unwrap();
         assert_eq!(browser.join().unwrap(), 200);
         view
@@ -752,6 +752,19 @@ mod tests {
         assert_eq!(revoked.len(), 1);
         assert_eq!(revoked[0].form()["token_type_hint"], "refresh_token");
         assert_eq!(disconnect(&home, &vault, &view.id).unwrap_err(), connections::UNKNOWN);
+    }
+
+    #[test]
+    fn switching_from_a_login_to_an_api_key_forgets_the_tokens_of_the_login() {
+        let home = temp_home("switch");
+        let vault = vault(&home);
+        let fake = oauth_fake(Options::default());
+        let view = sign_in(&home, &vault, &fake);
+        assert!(vault.get(&connector_name(&view.id, REFRESH_TOKEN)).unwrap().is_some());
+        let resolved = resolve(&home, Some(&view.id), None, None).unwrap();
+        connect_without_login(&home, &vault, &resolved, Auth::ApiKey, Some(&ApiKey::new("k")), None).unwrap();
+        assert_eq!(vault.list_names().unwrap(), vec![connector_name(&view.id, API_KEY)]);
+        assert_eq!(connections::load(&home).find(&view.id).unwrap().registration, None);
     }
 
     #[test]

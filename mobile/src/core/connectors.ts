@@ -34,7 +34,7 @@ type Source = Pick<DeviceLink, 'send' | 'listen' | 'version'>;
 
 const CONNECTORS_SINCE = [0, 2, 63];
 const CUSTOM_PREFIX = 'custom-';
-const WEB_URL = /^https?:\/\//i;
+const WEB_URL = /^https:\/\//i;
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const HOST_END = /[/?#]/;
 const DARK_TONE = 'dark';

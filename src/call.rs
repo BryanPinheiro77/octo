@@ -465,6 +465,11 @@ pub fn report_raw(replies: &[BridgeMsg], json: bool) -> io::Result<()> {
 fn show(replies: &[BridgeMsg], json: bool, readable: bool) -> io::Result<()> {
     if json {
         print_json(&replies)?;
+        for reply in replies {
+            if let BridgeMsg::Notice { text, tone: Tone::Error | Tone::Warn } = reply {
+                eprintln!("{text}");
+            }
+        }
     } else {
         print_replies(replies, readable)?;
     }

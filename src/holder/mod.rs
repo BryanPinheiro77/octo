@@ -293,7 +293,8 @@ fn build_command(spec: &LaunchSpec) -> CommandBuilder {
 
 pub fn run(home: &Home, id: AgentId) -> io::Result<()> {
     let mut spec: LaunchSpec = fsutil::read_json(&home.launch_file(id))?;
-    spec.env.extend(deliver::secret_env(home, id));
+    spec.env.extend(deliver::take_secret_env(home, id));
+    deliver::drop_unused(home, id, &spec.args);
     fsutil::remove_file_if_exists(&home.exit_file(id))?;
     let started_at = now_ms();
     let size = TermSize::new(spec.rows, spec.cols);

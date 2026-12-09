@@ -97,7 +97,9 @@ export function doing(agent: AgentView): Doing {
   if (agent.state === 'lost') return { text: 'Interrupted · recover it above', tone: 'red' };
   if (agent.state === 'exited') return { text: agent.exit || 'exited', tone: 'faint' };
   if (agent.state === 'paused') return { text: 'Waiting for your answer', tone: 'yellow' };
-  return { text: agent.activity || agent.task || '', tone: agent.state === 'working' ? 'text' : 'muted' };
+  const text = agent.activity || agent.task || '';
+  if (agent.notes?.length) return { text: [agent.notes[0], text].filter(Boolean).join(' · '), tone: 'yellow' };
+  return { text, tone: agent.state === 'working' ? 'text' : 'muted' };
 }
 
 export function testMark(test: TestState | null | undefined): Mark | null {

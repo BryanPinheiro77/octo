@@ -26,6 +26,9 @@ pub struct Options {
     pub reject_refresh: bool,
     pub token_ttl: u64,
     pub token_padding: usize,
+    pub redirect: bool,
+    pub wrong_issuer: bool,
+    pub wrong_resource: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,6 +89,11 @@ struct Grant {
     challenge: String,
     redirect: String,
     client: String,
+}
+
+pub fn browse(url: &str) -> Option<u16> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    agent.get(url).call().ok().map(|reply| reply.status().as_u16())
 }
 
 pub struct Fake {
@@ -217,6 +225,7 @@ fn write_answer(stream: &mut TcpStream, answer: &Answer) {
         200 => "OK",
         202 => "Accepted",
         302 => "Found",
+        307 => "Temporary Redirect",
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
@@ -247,14 +256,22 @@ fn serve(mut stream: TcpStream, context: &Context) {
 fn route(request: &Seen, context: &Context) -> Answer {
     let base = format!("http://127.0.0.1:{}", context.port);
     match (request.method.as_str(), request.path.as_str()) {
+        ("POST", "/mcp") if context.options.redirect => {
+            Answer::empty(307).with("Location", format!("{base}/elsewhere"))
+        }
         ("POST", "/mcp") => mcp(request, context, &base),
+        ("POST", "/elsewhere") => Answer::json(200, &json!({ "jsonrpc": "2.0", "id": 1, "result": {} })),
         ("GET", "/.well-known/oauth-protected-resource/mcp") if context.options.oauth => Answer::json(
             200,
-            &json!({ "resource": format!("{base}/mcp"), "authorization_servers": [base], "scopes_supported": ["read"] }),
+            &json!({
+                "resource": if context.options.wrong_resource { format!("{base}/other") } else { format!("{base}/mcp") },
+                "authorization_servers": [base],
+                "scopes_supported": ["read"]
+            }),
         ),
         ("GET", "/.well-known/oauth-authorization-server") if context.options.oauth => {
             let mut meta = json!({
-                "issuer": base,
+                "issuer": if context.options.wrong_issuer { format!("{base}/impostor") } else { base.clone() },
                 "authorization_endpoint": format!("{base}/authorize"),
                 "token_endpoint": format!("{base}/token"),
                 "revocation_endpoint": format!("{base}/revoke"),

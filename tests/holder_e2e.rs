@@ -1011,7 +1011,7 @@ fn a_peek_shows_the_screen_without_attaching_or_resizing_the_agent() {
 }
 
 #[test]
-fn connector_credentials_reach_the_agent_through_a_private_file_that_is_removed_when_it_ends() {
+fn connector_credentials_reach_the_agent_through_a_private_file_that_is_removed_as_soon_as_it_is_read() {
     let fx = fixture("mcp-env");
     let cwd = fx.dir.join("work");
     let record = fx
@@ -1052,12 +1052,12 @@ fn connector_credentials_reach_the_agent_through_a_private_file_that_is_removed_
     let echo = if cfg!(windows) { "echo %OCTO_MCP_E2E_TOKEN%\r" } else { "echo $OCTO_MCP_E2E_TOKEN\r" };
     conn.send(&ClientMsg::Input(echo.as_bytes().to_vec())).unwrap();
     wait_for_text(&rx, &mut screen, secret);
-    assert!(home.mcp_file(record.id).exists() && home.mcp_env_file(record.id).exists());
+    assert!(!home.mcp_env_file(record.id).exists(), "the credentials do not stay on disk while the agent runs");
+    assert!(!home.mcp_file(record.id).exists(), "a stale configuration the agent was not told to read is dropped");
 
     conn.send(&ClientMsg::Kill).unwrap();
     wait_for_exit(&rx);
     wait_until(|| fx.store.read_exit(record.id).unwrap().is_some());
-    wait_until(|| !home.mcp_file(record.id).exists() && !home.mcp_env_file(record.id).exists());
 }
 
 #[test]
@@ -1092,6 +1092,7 @@ fn an_agent_of_a_bot_gets_the_connectors_of_its_bot_in_a_private_file_that_goes_
         level: orkai::bots::Autonomy::FolderOnly,
         memory: None,
         connectors: vec![resolved.id.clone(), "ghost".into()],
+        notes: Vec::new(),
     };
     let record = launcher
         .create(draft, size, false, false, false, ModelChoice { access: Some(access), ..ModelChoice::default() })
@@ -1110,6 +1111,10 @@ fn an_agent_of_a_bot_gets_the_connectors_of_its_bot_in_a_private_file_that_goes_
     assert!(!screen.screen().contents().contains("e2e-launch-key"));
     let log = std::fs::read_to_string(home.holder_log(record.id)).unwrap();
     assert!(log.contains("connectors: ghost:") && !log.contains("e2e-launch-key"), "{log}");
+    let saved = fx.store.load_agent(record.id).unwrap();
+    let notes = saved.access.unwrap().notes;
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("connectors: ghost:") && !notes[0].contains("e2e-launch-key"), "{notes:?}");
     conn.send(&ClientMsg::Kill).unwrap();
     wait_for_exit(&rx);
     wait_until(|| !file.exists());

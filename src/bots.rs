@@ -746,9 +746,10 @@ impl Bots {
             .find(|run| run.at == at && run.result == RunResult::Running)
     }
 
-    pub fn attach(&mut self, id: u64, at: u64, agent: AgentId) {
+    pub fn attach(&mut self, id: u64, at: u64, agent: AgentId, note: &str) {
         if let Some(run) = self.run_mut(id, at) {
             run.agent = Some(agent);
+            run.note = note.chars().take(routines::MAX_NOTE_CHARS).collect();
         }
     }
 
@@ -968,9 +969,9 @@ pub fn claim_now(home: &Home, id: u64, now: u64) -> Result<Bot, String> {
     edit(home, |bots| bots.claim_now(id, now, &spent)).map(|(_, claimed)| claimed)
 }
 
-pub fn attach(home: &Home, id: u64, at: u64, agent: AgentId) -> Result<(), String> {
+pub fn attach(home: &Home, id: u64, at: u64, agent: AgentId, note: &str) -> Result<(), String> {
     edit(home, |bots| {
-        bots.attach(id, at, agent);
+        bots.attach(id, at, agent, note);
         Ok(())
     })
     .map(|_| ())
@@ -1601,13 +1602,28 @@ mod tests {
     }
 
     #[test]
+    fn a_warning_given_when_the_agent_starts_stays_as_the_note_of_a_run_that_ends_without_one() {
+        let home = temp_home("warned");
+        let (_, id) = edit(&home, |bots| bots.add(&draft("Warned"), NOON, &utc)).unwrap();
+        claim_now(&home, id, NOON).unwrap();
+        attach(&home, id, NOON, 7, "connectors: github: the login expired").unwrap();
+        assert_eq!(load(&home).find(id).unwrap().history[0].note, "connectors: github: the login expired");
+        let outcomes = HashMap::from([(7, Outcome::new(RunResult::Passed, String::new()))]);
+        settle(&home, NOON + 5_000, &outcomes).unwrap();
+        let bots = load(&home);
+        let run = &bots.find(id).unwrap().history[0];
+        assert_eq!((run.result, run.note.as_str()), (RunResult::Passed, "connectors: github: the login expired"));
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
     fn a_run_ends_with_its_duration_summary_and_cost_and_a_failure_is_alerted_once() {
         let home = temp_home("outcome");
         let (_, ok) = edit(&home, |bots| bots.add(&draft("Ok"), NOON, &utc)).unwrap();
         let (_, bad) = edit(&home, |bots| bots.add(&draft("Bad"), NOON, &utc)).unwrap();
         for (id, agent) in [(ok, 7), (bad, 8)] {
             claim_now(&home, id, NOON).unwrap();
-            attach(&home, id, NOON, agent).unwrap();
+            attach(&home, id, NOON, agent, "").unwrap();
         }
         let long = "r".repeat(MAX_SUMMARY_CHARS + 50);
         let outcomes = HashMap::from([
@@ -1650,7 +1666,7 @@ mod tests {
         let (_, broken) = edit(&home, |bots| bots.add(&draft("Broken"), NOON, &utc)).unwrap();
         claim_now(&home, never, NOON).unwrap();
         claim_now(&home, long, NOON).unwrap();
-        attach(&home, long, NOON, 5).unwrap();
+        attach(&home, long, NOON, 5, "").unwrap();
         claim_now(&home, broken, NOON).unwrap();
         edit(&home, |bots| {
             bots.fail(broken, NOON, &"x".repeat(routines::MAX_NOTE_CHARS + 20), NOON + 7);

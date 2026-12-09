@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::connectors::deliver;
 use crate::fsutil;
 use crate::holder::oplog;
 use crate::launch;
@@ -235,6 +236,7 @@ pub fn wait_until(home: &Home, timeout: Duration, mut done: impl FnMut(Option<&I
 
 pub fn run(home: &Home, tunnel: TunnelKind, port: u16) -> io::Result<()> {
     uploads::sweep(home, std::time::SystemTime::now());
+    deliver::sweep(home, std::time::SystemTime::now());
     let hub = Hub::open(home)?;
     let store = hub.store().clone();
     let exe = std::env::current_exe()?;

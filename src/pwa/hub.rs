@@ -207,6 +207,7 @@ impl Tracked {
             continued_in: self.record.continued_in,
             pr: self.pr_view(),
             routine: None,
+            notes: self.record.access.as_ref().map(|access| access.notes.clone()).unwrap_or_default(),
             tokens: self.token_view(),
             profile: self
                 .record
@@ -1211,7 +1212,8 @@ impl Hub {
             let home = hub.store.home();
             let told = match crate::pwa::actions::start_bot(&hub, &bot, at) {
                 Ok(record) => {
-                    let _ = bots::attach(home, bot.id, at, record.id);
+                    let warning = record.access.as_ref().map(|access| access.notes.join("; ")).unwrap_or_default();
+                    let _ = bots::attach(home, bot.id, at, record.id, &warning);
                     (Tone::Success, format!("{} started as agent #{}", bot.name, record.id))
                 }
                 Err(problem) => {
@@ -6328,7 +6330,7 @@ mod tests {
                 &|_| 0,
             )?;
             bots.claim_now(id, at, &HashMap::new())?;
-            bots.attach(id, at, agent);
+            bots.attach(id, at, agent, "");
             Ok(id)
         })
         .unwrap();

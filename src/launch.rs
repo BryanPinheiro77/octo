@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
@@ -148,6 +149,7 @@ const CMD_UNSAFE: &[char] = &['&', '|', '<', '>', '^', '%', '"', '(', ')', '!', 
 const SHIM_DIR_MARKERS: [&str; 2] = ["%dp0%\\", "%~dp0"];
 const SHIM_ARGS: &str = "%*";
 const MAX_SHIM_BYTES: u64 = 4 * 1024;
+const CMD_DROPPED_EXTRAS: &str = "hooks and connectors were not passed to the agent: its command is a .cmd script that cannot take their special characters";
 
 pub fn npm_shim_target(shim: &Path) -> Option<PathBuf> {
     if fs::metadata(shim).ok()?.len() > MAX_SHIM_BYTES {
@@ -599,6 +601,7 @@ pub struct HookSetup {
     pub plugin: PathBuf,
     pub codex_home: Option<PathBuf>,
     pub connectors: Delivery,
+    pub dropped: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -1043,7 +1046,12 @@ pub fn build_spec(
         Ok(wrapped) if !prompt.is_empty() => (wrapped, None),
         Ok(wrapped) => (wrapped, initial_input),
         Err(_) if !prompt.is_empty() => (wrap_for_platform(resolved, with_hooks)?, initial_input),
-        Err(_) if !extra.is_empty() => (wrap_for_platform(resolved, args)?, initial_input),
+        Err(_) if !extra.is_empty() => {
+            if let Some(setup) = hooks {
+                setup.dropped.set(true);
+            }
+            (wrap_for_platform(resolved, args)?, initial_input)
+        }
         Err(err) => return Err(err),
     };
     let mut env = vec![
@@ -1522,9 +1530,7 @@ impl Launcher {
         let home = self.store.home();
         let wanted = record.access.as_ref().map(|access| access.connectors.as_slice()).unwrap_or_default();
         let connectors = deliver::prepare(home, record.kind, record.id, wanted);
-        for note in &connectors.notes {
-            holder::diag(home, record.id, &format!("connectors: {note}"));
-        }
+        let mut notes: Vec<String> = connectors.notes.iter().map(|note| format!("connectors: {note}")).collect();
         let setup = HookSetup {
             exe: exe.clone(),
             claude_settings: home.claude_settings_file(record.id),
@@ -1532,8 +1538,18 @@ impl Launcher {
             plugin: home.plugin_file(record.id),
             codex_home: codex_home(),
             connectors,
+            dropped: Cell::new(false),
         };
         let mut spec = build_spec(&self.config, record, mode, size, &homes, Some(&setup))?;
+        if setup.dropped.get() {
+            notes.push(CMD_DROPPED_EXTRAS.to_string());
+        }
+        for note in &notes {
+            holder::diag(home, record.id, note);
+        }
+        if let Some(access) = record.access.as_mut() {
+            access.notes = notes;
+        }
         if let Some((input, cwd)) = nested {
             spec.initial_input = Some(input);
             spec.cwd = cwd;
@@ -2048,6 +2064,7 @@ mod tests {
             plugin: dir.join("orkai-plugin.js"),
             codex_home: Some(dir.join("codex-home")),
             connectors: Delivery::default(),
+            dropped: Cell::new(false),
         }
     }
 
@@ -2199,6 +2216,7 @@ mod tests {
         .unwrap();
         assert!(spec.program.to_string_lossy().to_ascii_lowercase().ends_with("cmd.exe"));
         assert!(!spec.args.iter().any(|a| a.starts_with("notify=")));
+        assert!(hooks.dropped.get(), "what was left out is reported, not silent");
         let safe = setup(&dir);
         let spec = build_spec(
             &config_with(&program),
@@ -2210,6 +2228,7 @@ mod tests {
         )
         .unwrap();
         assert!(spec.args.iter().any(|a| a.starts_with("notify=")));
+        assert!(!safe.dropped.get());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2702,6 +2721,7 @@ mod tests {
             level,
             memory: memory.cloned(),
             connectors: Vec::new(),
+            notes: Vec::new(),
         };
         let words =
             |kind: AgentKind, level: Autonomy, memory: Option<&PathBuf>| access_args(kind, &access(level, memory));
@@ -2756,7 +2776,8 @@ mod tests {
         ];
         for (kind, level, flag) in cases {
             let mut r = record(kind, dir.clone(), "task");
-            r.access = Some(BotAccess { level, memory: Some(memory.clone()), connectors: Vec::new() });
+            r.access =
+                Some(BotAccess { level, memory: Some(memory.clone()), connectors: Vec::new(), notes: Vec::new() });
             r.conversation_id = Some("abc-123".into());
             let fresh = spec_for(&config, &mut r, LaunchMode::Fresh, &Homes::default());
             let resumed = spec_for(&config, &mut r, LaunchMode::Resume, &Homes::default());
@@ -2767,8 +2788,12 @@ mod tests {
         }
         let mut full = record(AgentKind::Claude, dir.clone(), "task");
         full.bypass = true;
-        full.access =
-            Some(BotAccess { level: Autonomy::FullAccess, memory: Some(memory.clone()), connectors: Vec::new() });
+        full.access = Some(BotAccess {
+            level: Autonomy::FullAccess,
+            memory: Some(memory.clone()),
+            connectors: Vec::new(),
+            notes: Vec::new(),
+        });
         let spec = spec_for(&config, &mut full, LaunchMode::Fresh, &Homes::default());
         assert!(spec.args.contains(&"--dangerously-skip-permissions".to_string()));
         assert!(!spec.args.contains(&"--permission-mode".to_string()), "{:?}", spec.args);

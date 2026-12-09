@@ -32,6 +32,9 @@ fn fixture() -> Fixture {
     let number = FIXTURES.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("octo-cli-connector-{}-{}-{number}", std::process::id(), now_ms()));
     std::fs::create_dir_all(dir.join("home")).unwrap();
+    let installed = env!("CARGO_BIN_EXE_orkai");
+    let config = serde_json::json!({ "claude_command": installed, "codex_command": installed });
+    std::fs::write(dir.join("home").join("config.json"), config.to_string()).unwrap();
     Fixture { dir }
 }
 
@@ -93,7 +96,8 @@ fn a_custom_server_is_added_with_an_api_key_from_stdin_tested_listed_and_removed
     assert_eq!(connection["id"], "custom-1");
     assert_eq!(connection["status"], "connected");
     assert_eq!(connection["auth"], "api_key");
-    assert!(added[0]["catalog"].as_array().unwrap().len() >= 30);
+    assert!(added[0]["catalog"].as_array().unwrap().is_empty());
+    assert_eq!(added[0]["connections"].as_array().unwrap().len(), 1);
 
     let tested = succeeds(&fx, &["connector", "test", "custom-1", "--json"], None);
     assert_eq!(tested[0]["type"], "connectorTest");
@@ -125,6 +129,26 @@ fn a_custom_server_is_added_with_an_api_key_from_stdin_tested_listed_and_removed
     }
     let seen = fake.seen_at("/mcp");
     assert!(seen.iter().all(|request| request.header("authorization") == Some(&format!("Bearer {SECRET}")[..])));
+}
+
+#[test]
+fn adding_a_connector_prints_only_that_connector() {
+    let fx = fixture();
+    let fake = Fake::start(Options { tools: 1, api_key: Some(SECRET.into()), ..Options::default() });
+    let url = fake.mcp_url();
+    let first =
+        succeeds(&fx, &["connector", "add", &url, "--auth", "api-key", "--api-key-stdin", "--json"], Some(SECRET));
+    assert_eq!(first[0]["connections"].as_array().unwrap().len(), 1);
+    let other = format!("{}/mcp?second=1", fake.base());
+    let second =
+        succeeds(&fx, &["connector", "add", &other, "--auth", "api-key", "--api-key-stdin", "--json"], Some(SECRET));
+    let shown = second[0]["connections"].as_array().unwrap();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0]["id"], "custom-2");
+    assert!(second[0]["catalog"].as_array().unwrap().is_empty());
+    let listed = succeeds(&fx, &["connector", "list", "--json"], None);
+    assert_eq!(listed[0]["connections"].as_array().unwrap().len(), 2);
+    assert!(listed[0]["catalog"].as_array().unwrap().len() >= 30);
 }
 
 #[test]
@@ -179,4 +203,17 @@ fn a_bot_can_name_the_connectors_it_uses() {
         None,
     );
     assert_eq!(added[0]["connectors"], serde_json::json!(["github", "notion"]));
+}
+
+#[test]
+fn a_failed_command_names_its_reason_on_stderr_also_with_json() {
+    let fx = fixture();
+    let outside = fx.dir.join("not-a-repo");
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside = outside.to_string_lossy().into_owned();
+    let refused = run(&fx, &["bot", "add", "Helper", "-C", &outside, "-i", "chores", "--json"], None);
+    assert!(!refused.status.success());
+    let shown = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(shown.contains("is not inside a git repository"), "{shown}");
+    assert!(json_of(&refused)[0]["text"].as_str().unwrap().contains("is not inside a git repository"));
 }

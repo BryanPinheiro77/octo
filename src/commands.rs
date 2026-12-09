@@ -666,10 +666,11 @@ impl Remote {
             Request::Patch(patch) => report(&call::call(&hub, patch.resolve(&hub), CALL_TIMEOUT)?, json),
             Request::Message(message) => {
                 let before = newest_agent(&message, || Ok(hub.snapshot()));
-                let mut replies = call::call(&hub, message, CALL_TIMEOUT)?;
+                let mut replies = call::call(&hub, message.clone(), CALL_TIMEOUT)?;
                 if let Some(before) = before {
                     note_started(&mut replies, before, || Ok(hub.snapshot()));
                 }
+                only_added(&message, &mut replies);
                 report(&replies, json)
             }
         }
@@ -703,13 +704,27 @@ impl Remote {
             }
             Request::Message(message) => {
                 let before = newest_agent(&message, || device.overview());
-                let mut replies = device.call(message, CALL_TIMEOUT)?;
+                let mut replies = device.call(message.clone(), CALL_TIMEOUT)?;
                 if let Some(before) = before {
                     note_started(&mut replies, before, || device.overview());
                 }
+                only_added(&message, &mut replies);
                 report(&replies, json)
             }
             Request::Local(local) => Err(local.unavailable_on_device()),
+        }
+    }
+}
+
+fn only_added(message: &PhoneMsg, replies: &mut [BridgeMsg]) {
+    let PhoneMsg::ConnectConnector { id, url, .. } = message else { return };
+    for reply in replies {
+        if let BridgeMsg::Connectors { catalog, connections } = reply {
+            catalog.clear();
+            connections.retain(|connection| {
+                id.as_deref().is_some_and(|id| connection.id == id)
+                    || url.as_deref().is_some_and(|url| connection.url.eq_ignore_ascii_case(url.trim()))
+            });
         }
     }
 }

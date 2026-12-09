@@ -1,3 +1,6 @@
+use std::fs;
+use std::time::{Duration, SystemTime};
+
 use serde_json::{Map, Value, json};
 
 use super::Transport;
@@ -13,6 +16,7 @@ const ENV_PREFIX: &str = "OCTO_MCP_";
 const ENV_SUFFIX: &str = "_TOKEN";
 const CLAUDE_CONFIG_OPTION: &str = "--mcp-config";
 const CODEX_CONFIG_OPTION: &str = "-c";
+const STALE_AFTER: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Delivery {
@@ -32,6 +36,44 @@ pub fn cleanup(home: &Home, agent: AgentId) {
 
 pub fn secret_env(home: &Home, agent: AgentId) -> Vec<(String, String)> {
     fsutil::read_json_opt(&home.mcp_env_file(agent)).ok().flatten().unwrap_or_default()
+}
+
+pub fn take_secret_env(home: &Home, agent: AgentId) -> Vec<(String, String)> {
+    let secrets = secret_env(home, agent);
+    let _ = fsutil::remove_file_if_exists(&home.mcp_env_file(agent));
+    secrets
+}
+
+pub fn drop_unused(home: &Home, agent: AgentId, args: &[String]) {
+    let file = home.mcp_file(agent);
+    let used = args.iter().any(|arg| arg.as_str() == file.to_string_lossy());
+    if !used {
+        let _ = fsutil::remove_file_if_exists(&file);
+    }
+}
+
+fn is_stale(home: &Home, agent: AgentId, now: SystemTime) -> bool {
+    if !home.agent_file(agent).exists() || home.exit_file(agent).exists() {
+        return true;
+    }
+    if home.runtime_file(agent).exists() {
+        return false;
+    }
+    [home.mcp_file(agent), home.mcp_env_file(agent)]
+        .iter()
+        .filter_map(|file| fs::metadata(file).ok()?.modified().ok())
+        .all(|at| now.duration_since(at).is_ok_and(|age| age > STALE_AFTER))
+}
+
+pub fn sweep(home: &Home, now: SystemTime) {
+    let Ok(folders) = fs::read_dir(home.agents_dir()) else { return };
+    for folder in folders.flatten() {
+        let Some(agent) = folder.file_name().to_str().and_then(|name| name.parse::<AgentId>().ok()) else { continue };
+        let leftovers = [home.mcp_file(agent), home.mcp_env_file(agent)];
+        if leftovers.iter().any(|file| file.exists()) && is_stale(home, agent, now) {
+            cleanup(home, agent);
+        }
+    }
 }
 
 pub fn prepare(home: &Home, kind: AgentKind, agent: AgentId, ids: &[String]) -> Delivery {
@@ -362,6 +404,53 @@ mod tests {
         let again = prepare(&home, AgentKind::Claude, 7, &[]);
         assert_eq!(again, Delivery::default());
         assert!(!home.mcp_file(7).exists() && !home.mcp_env_file(7).exists());
+    }
+
+    #[test]
+    fn the_secret_file_is_read_once_and_gone_and_an_unused_config_does_not_stay() {
+        let home = temp_home("taken");
+        let vault = vault(&home);
+        let id = add(&home, &vault, "https://a.example.com/mcp", "A", Some("key-a"), None);
+        prepare_with(&home, &vault, AgentKind::Codex, 7, std::slice::from_ref(&id));
+        let taken = take_secret_env(&home, 7);
+        assert_eq!(taken, vec![("OCTO_MCP_CUSTOM_1_TOKEN".to_string(), "Bearer key-a".to_string())]);
+        assert!(!home.mcp_env_file(7).exists());
+        assert!(take_secret_env(&home, 7).is_empty());
+        let delivery = prepare_with(&home, &vault, AgentKind::Claude, 7, &[id]);
+        drop_unused(&home, 7, &delivery.args);
+        assert!(home.mcp_file(7).exists(), "the file the agent was told to read stays");
+        drop_unused(&home, 7, &["--model".to_string()]);
+        assert!(!home.mcp_file(7).exists());
+    }
+
+    #[test]
+    fn the_sweep_removes_the_files_of_agents_that_ended_or_are_gone_and_keeps_the_ones_in_use() {
+        let home = temp_home("sweep");
+        let leave = |agent: AgentId| {
+            fs::create_dir_all(home.agent_dir(agent)).unwrap();
+            fs::write(home.mcp_file(agent), "{}").unwrap();
+            fs::write(home.mcp_env_file(agent), "[]").unwrap();
+        };
+        let exists = |agent: AgentId| home.mcp_file(agent).exists() || home.mcp_env_file(agent).exists();
+        for agent in 1..=5 {
+            leave(agent);
+            if agent != 5 {
+                fs::write(home.agent_file(agent), "{}").unwrap();
+            }
+        }
+        fs::write(home.exit_file(1), "{}").unwrap();
+        fs::write(home.runtime_file(2), "{}").unwrap();
+        let now = SystemTime::now();
+        sweep(&home, now);
+        assert!(!exists(1), "ended");
+        assert!(exists(2), "running");
+        assert!(exists(3), "just prepared, the holder has not started yet");
+        assert!(exists(4));
+        assert!(!exists(5), "its agent is gone");
+        sweep(&home, now + STALE_AFTER + Duration::from_secs(1));
+        assert!(exists(2), "a running agent is never swept");
+        assert!(!exists(3) && !exists(4), "a launch that never started leaves nothing behind");
+        assert!(home.agent_dir(2).exists());
     }
 
     #[cfg(unix)]

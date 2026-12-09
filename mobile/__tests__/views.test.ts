@@ -1,4 +1,4 @@
-import { idleRunning, idleStopped, label, title, removeAllAsk, removeAsk, still, stopAllAsk, stopAsk } from '../src/core/agents';
+import { doing, idleRunning, idleStopped, label, title, removeAllAsk, removeAsk, still, stopAllAsk, stopAsk } from '../src/core/agents';
 import type { LinkState } from '../src/core/link';
 import model from '../src/core/model';
 import type { AgentView, Run, UsageEntry } from '../src/core/protocol';
@@ -85,6 +85,15 @@ describe('the provider of an agent', () => {
     expect(model.kindMark('pi')).toBe('π');
     expect(providerXml('kiro')).toBeNull();
     expect(model.kindMark('kiro')).toBe('K');
+  });
+});
+
+describe('what an agent is doing', () => {
+  it('puts the warning of its launch before its activity', () => {
+    const plain = { ...agent('working'), activity: 'Reading', notes: [] as string[] };
+    expect(doing(plain)).toEqual({ text: 'Reading', tone: 'text' });
+    const warned = { ...plain, notes: ['connectors: github: the login expired'] };
+    expect(doing(warned)).toEqual({ text: 'connectors: github: the login expired · Reading', tone: 'yellow' });
   });
 });
 

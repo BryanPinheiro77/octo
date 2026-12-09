@@ -170,6 +170,7 @@ fn open_link(url: String) -> Result<(), String> {
 
 fn open_hub(home: &Home) -> io::Result<Arc<Hub>> {
     let hub = Hub::open_orchestrating(home)?;
+    orkai::connectors::deliver::sweep(home, std::time::SystemTime::now());
     launch::prune_holder_binaries(home, hub.launcher().holder_exe());
     Ok(hub)
 }

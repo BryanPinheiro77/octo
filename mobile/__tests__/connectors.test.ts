@@ -156,9 +156,10 @@ describe('the replies of the connectors', () => {
     expect(readConnectors({ type: 'notice', text: 'x', tone: 'info' })).toBeNull();
   });
 
-  it('opens only web links', () => {
+  it('opens only secure web links', () => {
     expect(openableLink('https://a.example.com/x')).toBe(true);
-    expect(openableLink('http://a.example.com/x')).toBe(true);
+    expect(openableLink('HTTPS://a.example.com/x')).toBe(true);
+    expect(openableLink('http://a.example.com/x')).toBe(false);
     expect(openableLink('javascript:alert(1)')).toBe(false);
     expect(openableLink('intent://x#Intent;end')).toBe(false);
   });

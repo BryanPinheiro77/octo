@@ -1607,6 +1607,7 @@ mod tests {
             pr: None,
             tokens: None,
             routine: None,
+            notes: Vec::new(),
             profile: None,
         }
     }

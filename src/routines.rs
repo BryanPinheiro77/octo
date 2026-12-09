@@ -132,7 +132,9 @@ impl Run {
 
     pub(crate) fn end(&mut self, result: RunResult, note: String) {
         self.result = result;
-        self.note = note;
+        if !note.is_empty() {
+            self.note = note;
+        }
         self.pending_alert = result.is_failure();
     }
 }

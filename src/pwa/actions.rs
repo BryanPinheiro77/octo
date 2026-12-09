@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -70,6 +70,9 @@ const GROUP_STILL_ANSWERING: &str = "the group is still answering; the replies w
 const BOT_STILL_ANSWERING: &str = "the bot is still answering; its reply will show in the chat";
 pub const MAX_CALLS: usize = 4;
 pub const TOO_MANY_CALLS: &str = "too many calls at once on this connection; wait for one to finish";
+const LOGIN_COOLDOWN: Duration = Duration::from_secs(10);
+const LOGIN_PENDING: &str = "a sign-in to this connector is already waiting; finish it or wait for it to end";
+const LOGIN_COOLING: &str = "this connector was signed in to a moment ago; wait a few seconds";
 const NESTED_CALL: &str = "a call cannot hold another call";
 const MAX_ALERTED_CHARS: usize = 1_000;
 const DISCARD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -355,7 +358,6 @@ pub fn call(hub: &Arc<Hub>, id: u64, message: PhoneMsg, reply: &Sender<Event>, r
     }
     let (hub, reply, running) = (Arc::clone(hub), reply.clone(), Running(Arc::clone(running)));
     spawn("orkai-pwa-call", move || {
-        let _running = running;
         let (answers, answered) = mpsc::channel();
         handle(&hub, message, &answers);
         drop(answers);
@@ -364,6 +366,7 @@ pub fn call(hub: &Arc<Hub>, id: u64, message: PhoneMsg, reply: &Sender<Event>, r
                 return;
             }
         }
+        drop(running);
         let _ = reply.send(Event::Reply(BridgeMsg::Done { id, tagged: true }));
     });
 }
@@ -372,6 +375,28 @@ fn send_connectors(hub: &Hub, reply: &Sender<Event>) {
     let catalog = connectors::load().unwrap_or_default();
     let connections = service::views(hub.store().home());
     let _ = reply.send(Event::Reply(BridgeMsg::Connectors { catalog, connections }));
+}
+
+static LOGINS: LazyLock<Mutex<HashMap<String, Option<Instant>>>> = LazyLock::new(Mutex::default);
+
+struct LoginSlot(String);
+
+impl Drop for LoginSlot {
+    fn drop(&mut self) {
+        let mut logins = LOGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        logins.insert(std::mem::take(&mut self.0), Some(Instant::now()));
+    }
+}
+
+fn claim_login(id: &str, now: Instant) -> Result<LoginSlot, &'static str> {
+    let mut logins = LOGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match logins.get(id) {
+        Some(None) => return Err(LOGIN_PENDING),
+        Some(Some(ended)) if now.saturating_duration_since(*ended) < LOGIN_COOLDOWN => return Err(LOGIN_COOLING),
+        _ => {}
+    }
+    logins.insert(id.to_string(), None);
+    Ok(LoginSlot(id.to_string()))
 }
 
 struct ConnectTarget {
@@ -389,7 +414,8 @@ fn connect_connector(hub: &Hub, target: ConnectTarget, reply: Sender<Event>) {
     let outcome = resolved.and_then(|resolved| {
         let auth = target.auth.unwrap_or(if target.api_key.is_some() { Auth::ApiKey } else { resolved.auth });
         if auth == Auth::Oauth {
-            return service::begin_login(resolved).map(Some);
+            let slot = claim_login(&resolved.id, Instant::now())?;
+            return service::begin_login(resolved).map(|pending| Some((pending, slot)));
         }
         let vault = service::open_vault(home)?;
         service::connect_without_login(home, &vault, &resolved, auth, target.api_key.as_ref(), target.header.as_deref())
@@ -397,7 +423,7 @@ fn connect_connector(hub: &Hub, target: ConnectTarget, reply: Sender<Event>) {
     });
     match outcome {
         Ok(None) => send_connectors(hub, &reply),
-        Ok(Some(pending)) => {
+        Ok(Some((pending, _slot))) => {
             let url = pending.url().to_string();
             let _ =
                 reply.send(Event::Reply(BridgeMsg::ConnectorLogin { id: pending.id().to_string(), url: url.clone() }));
@@ -915,6 +941,7 @@ fn launch_bot(hub: &Hub, bot: &Bot, session: String, name: String, task: String)
         level,
         memory: bot.memory.then(|| bot.memory_dir(hub.store().home())),
         connectors: bot.connectors.clone(),
+        notes: Vec::new(),
     });
     launch.run(hub).map_err(|err| format!("could not start the agent: {err}"))
 }
@@ -2163,5 +2190,17 @@ rm -rf",
         assert_eq!(problem, Some(crate::folders::MakeProblem::Invalid));
         assert!(!dir.parent().unwrap().join("escape").exists(), "a name never climbs out of the folder");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_connector_has_one_sign_in_waiting_at_a_time_and_a_short_rest_after_it() {
+        let now = Instant::now();
+        let first = claim_login("guarded", now).unwrap();
+        assert_eq!(claim_login("guarded", now).err(), Some(LOGIN_PENDING));
+        assert!(claim_login("another", now).is_ok(), "other connectors are not held back");
+        drop(first);
+        assert_eq!(claim_login("guarded", now).err(), Some(LOGIN_COOLING));
+        let later = now + LOGIN_COOLDOWN + Duration::from_secs(1);
+        assert!(claim_login("guarded", later).is_ok());
     }
 }

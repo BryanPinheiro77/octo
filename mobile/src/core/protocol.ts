@@ -45,6 +45,7 @@ export type AgentView = {
   lastTurn: number | null;
   branch: string | null;
   exit: string | null;
+  notes?: string[];
   changes?: ChangeCount | null;
   test?: TestState | null;
   subagents?: SubagentView[];
