@@ -74,6 +74,7 @@ const PARITY: &[(&str, Parity)] = &[
     ("Continue", Parity::Command(&["agent", "continue", "1"])),
     ("OpenPr", Parity::Command(&["agent", "open-pr", "1"])),
     ("PrAlerted", Parity::Command(&["agent", "pr-alerted", "1", "signature"])),
+    ("PrComments", Parity::Command(&["agent", "pr-comments", "1"])),
     ("CrossReview", Parity::Command(&["agent", "cross-review", "1"])),
     ("Tests", Parity::Command(&["agent", "tests", "1"])),
     ("Skills", Parity::Command(&["skills", "claude"])),

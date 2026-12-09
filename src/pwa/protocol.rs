@@ -282,6 +282,9 @@ pub enum PhoneMsg {
         agent: AgentId,
         signature: String,
     },
+    PrComments {
+        agent: AgentId,
+    },
     CrossReview {
         agent: AgentId,
         #[serde(default)]
@@ -1076,6 +1079,7 @@ mod tests {
                 r#"{"type":"moveAgent","agent":4,"session":"work"}"#,
                 PhoneMsg::MoveAgent { agent: 4, session: "work".into() },
             ),
+            (r#"{"type":"prComments","agent":4}"#, PhoneMsg::PrComments { agent: 4 }),
             (r#"{"type":"crossReview","agent":4}"#, PhoneMsg::CrossReview { agent: 4, reviewer: String::new() }),
             (
                 r#"{"type":"crossReview","agent":4,"reviewer":"cc"}"#,

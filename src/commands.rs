@@ -227,6 +227,8 @@ pub enum AgentCommand {
     },
     #[command(about = "Record that a pull request alert was shown")]
     PrAlerted { id: AgentId, signature: String },
+    #[command(about = "Send open pull request review comments to the agent to fix and push")]
+    PrComments { id: AgentId },
     #[command(about = "Have another agent review an agent's work")]
     CrossReview {
         id: AgentId,
@@ -258,6 +260,7 @@ impl AgentCommand {
                 PhoneMsg::OpenPr { agent: id, commit, title, body, files }
             }
             AgentCommand::PrAlerted { id, signature } => PhoneMsg::PrAlerted { agent: id, signature },
+            AgentCommand::PrComments { id } => PhoneMsg::PrComments { agent: id },
             AgentCommand::CrossReview { id, reviewer } => PhoneMsg::CrossReview { agent: id, reviewer },
         }
     }
@@ -795,6 +798,7 @@ mod tests {
                 files: Some(vec!["a.rs".into(), "b.rs".into()])
             }
         );
+        assert_eq!(message(&["agent", "pr-comments", "3"]), PhoneMsg::PrComments { agent: 3 });
         assert_eq!(
             message(&["agent", "cross-review", "3"]),
             PhoneMsg::CrossReview { agent: 3, reviewer: String::new() }

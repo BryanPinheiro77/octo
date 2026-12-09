@@ -220,6 +220,34 @@ fn enqueue(hub: &Arc<Hub>, reply: &Sender<Event>, agent: AgentId, text: &str, no
     stored(hub, agent, |queue| queue.add(&text, now_ms()).map(|_| ()))
 }
 
+/// Enqueue once, retaining the usual immediate delivery for agents that do not hold messages.
+pub(crate) fn enqueue_unique(
+    hub: &Arc<Hub>,
+    reply: &Sender<Event>,
+    agent: AgentId,
+    text: &str,
+) -> Result<bool, String> {
+    let text = clean(text)?;
+    let view = running_ai(hub, agent)?;
+    let holding = holds(&view);
+    let added = stored(hub, agent, |queue| {
+        if queue.items().iter().any(|item| item.text == text) {
+            return Ok(false);
+        }
+        if holding {
+            queue.add(&text, now_ms())?;
+        }
+        Ok(true)
+    })?;
+    if !added {
+        return Ok(false);
+    }
+    if !holding {
+        sending(hub, reply, move |hub| typed(hub, agent, &text));
+    }
+    Ok(true)
+}
+
 pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
     let done = match message {
         PhoneMsg::Enqueue { agent, text, now } => enqueue(hub, reply, agent, &text, now),

@@ -118,6 +118,7 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
                 hub.nudge();
             }
         }
+        PhoneMsg::PrComments { agent } => pr_comments(hub, agent, reply),
         PhoneMsg::CrossReview { agent, reviewer } => cross_review(hub, agent, &reviewer, reply),
         PhoneMsg::Tests { agent } => tests(hub, agent, reply),
         PhoneMsg::Skills { kind, cwd } => list_skills(kind, &cwd, reply),
@@ -991,6 +992,42 @@ fn make_folder(parent: &str, name: &str, seq: u64, reply: &Sender<Event>) {
     let (parent, name, reply) = (parent.to_string(), name.to_string(), reply.clone());
     spawn("orkai-pwa-make-folder", move || {
         let _ = reply.send(Event::Reply(made_folder(&parent, &name, seq)));
+    });
+}
+
+fn pr_comments(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {
+    let Some(record) = hub.record(agent) else {
+        return notice(reply, Tone::Warn, "that agent no longer exists");
+    };
+    let Some(worktree) = record.worktree.clone() else {
+        return notice(reply, Tone::Warn, "this agent does not run in its own worktree");
+    };
+    let Some(pr) = record.pr.clone() else {
+        return notice(reply, Tone::Warn, "this agent has no open pull request");
+    };
+    if refuse_while_continued(hub, &record, "send review comments", reply) {
+        return;
+    }
+    let (hub, reply) = (Arc::clone(hub), reply.clone());
+    spawn("orkai-pwa-pr-comments", move || {
+        let runner = hub.runner();
+        let comments = match pullrequest::review_comments(runner.as_ref(), &worktree.path, pr.number) {
+            Ok(comments) => comments,
+            Err(problem) => return pr_problem(&reply, &problem),
+        };
+        if comments.is_empty() {
+            return notice(&reply, Tone::Info, format!("no open review comments on PR #{}", pr.number));
+        }
+        let task = pullrequest::review_task(pr.number, &comments);
+        match queue::enqueue_unique(&hub, &reply, agent, &task) {
+            Ok(true) => notice(
+                &reply,
+                Tone::Success,
+                format!("asked {} to address {} review comments on PR #{}", record.name, comments.len(), pr.number),
+            ),
+            Ok(false) => notice(&reply, Tone::Info, "these review comments are already queued for this agent"),
+            Err(problem) => notice(&reply, Tone::Warn, problem),
+        }
     });
 }
 
