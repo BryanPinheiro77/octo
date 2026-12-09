@@ -42,7 +42,7 @@ import { BOTS_TAB } from './bots.js';
 import { onGroup, onGroupChat, onGroups } from './groupsview.js';
 import { channelNotice, onTelegram, onTelegramLink } from './channelsview.js';
 import { onBotWebhook } from './webhookview.js';
-import { botsBadge, botsList, initBots, onBot, onBotChat, onBots, onBotsConnectors, onBotsModels, openBot, refreshBots, renderBots, renderBotsNav, showBots, watchBotAgents } from './botsview.js';
+import { botsBadge, botsList, initBots, onBot, onBotChat, onBotDraft, onBotTemplates, onBots, onBotsConnectors, onBotsModels, onDraftNotice, openBot, refreshBots, renderBots, renderBotsNav, showBots, watchBotAgents } from './botsview.js';
 import { onTrash, trashShown } from './trashview.js';
 import { trashMessage, trashedNotice } from './trash.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
@@ -452,7 +452,7 @@ function onMessage(message) {
       showActivity(message);
       break;
     case 'notice':
-      if (!connectorNotice(message) && !channelNotice(message)) toast(hubText(message.text), message.tone);
+      if (!connectorNotice(message) && !channelNotice(message) && !onDraftNotice(message)) toast(hubText(message.text), message.tone);
       break;
     case 'folders':
       showFolders(message);
@@ -507,6 +507,12 @@ function onMessage(message) {
     case 'botChat':
       onBotChat(message);
       renderBots();
+      break;
+    case 'botTemplates':
+      onBotTemplates(message);
+      break;
+    case 'botDraft':
+      onBotDraft(message);
       break;
     case 'groups':
       onGroups(message);

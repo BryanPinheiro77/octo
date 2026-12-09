@@ -6905,7 +6905,7 @@ test('the Connectors page is wired as a tab, a sidebar line above Spend, and the
   assert.match(main, /case 'connectors':\n\s*onConnectors\(message\);/);
   assert.match(main, /case 'connectorLogin':\n\s*onConnectorLogin\(message\);/);
   assert.match(main, /case 'connectorTest':\n\s*onConnectorTest\(message\);/);
-  assert.match(main, /if \(!connectorNotice\(message\) && !channelNotice\(message\)\) toast\(hubText\(message\.text\), message\.tone\);/);
+  assert.match(main, /if \(!connectorNotice\(message\) && !channelNotice\(message\) && !onDraftNotice\(message\)\) toast\(hubText\(message\.text\), message\.tone\);/);
   assert.match(main, /\$\('open-connectors'\)\.addEventListener\('click', \(\) => openPage\(CONNECTORS_TAB\)\);/);
   assert.match(main, /refreshSpendLine\(\);\n\s*askConnectors\(\);/, 'the count is asked for as soon as the core says hello');
   assert.match(main, /setInterval\(\(\) => state\.overview && askConnectors\(\), CONNECTORS_REFRESH_MS\)/);
@@ -7233,7 +7233,7 @@ test('turning a webhook on or rotating it shows the token once, with a copy butt
 test('the bot editor has a Triggers section with the schedule, the webhook and the check, and the Channels panel sits under the bot list', () => {
   const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
-  assert.match(view, /group\(t\('Triggers'\), triggerControl\(\)\)/);
+  assert.match(view, /group\(t\('Triggers'\), triggerControl\(\), source && !editor\.turnOn \? t\('off until you turn it on'\) : null\)/);
   assert.match(view, /webhookControl\(editor\.bot, \(\) => ask\(editor\.id\)\)/);
   assert.match(view, /checkControl\(\)\);\n\s*return h\('div', \{ class: 'bots-trigger' \}/);
   assert.match(view, /form\.checkCommand = event\.target\.value/);
@@ -7315,4 +7315,98 @@ test('the triggers and the Telegram panel are in Portuguese, including the messa
 test('the desktop and the site copy of the app stay identical for the triggers and channels', () => {
   const same = (path) => assert.equal(readFileSync(join(REPO, 'desktop/ui', path), 'utf8'), readFileSync(join(REPO, 'site-next/app/ui', path), 'utf8'), path);
   for (const path of ['js/bots.js', 'js/botsview.js', 'js/channels.js', 'js/channelsview.js', 'js/webhookview.js', 'js/main.js', 'js/i18n.js', 'styles.css']) same(path);
+});
+
+const TEMPLATES = [
+  { id: 'pr', name: 'PR review digest', category: 'engineering', description: 'Lists the open pull requests.', instructions: 'Do the digest.', schedule: { kind: 'weekdays', days: [1, 2, 3, 4, 5], at: 540 }, autonomy: 'askBefore', connectors: ['github'], avatarSeed: 'pr-digest', avatarColor: '#3b93f0' },
+  { id: 'logs', name: 'Log watcher', category: 'ops', description: 'Reads the logs.', instructions: 'Watch.', schedule: null, autonomy: 'folderOnly', connectors: [], avatarSeed: 'logs', avatarColor: '#f0a53b' },
+  { id: 'papers', name: 'Paper reader', category: 'research', description: 'Reads papers.', instructions: 'Read.', schedule: { kind: 'every', hours: 6 }, autonomy: 'fullAccess', connectors: [], avatarSeed: 'papers', avatarColor: '#8b5cf6' },
+];
+
+test('the template messages have the shape of the core and the sentence is bounded', async () => {
+  const bots = await import('../js/bots.js');
+  assert.deepEqual(bots.botTemplatesMessage(), { type: 'botTemplates' });
+  assert.deepEqual(bots.draftFromSentenceMessage(' watch my PRs ', ' /w ', 'claude'), { type: 'draftFromSentence', sentence: 'watch my PRs', folder: '/w', agent: 'claude' });
+  assert.equal(bots.MAX_SENTENCE, 1000);
+  assert.equal(bots.validateSentence('', '/w').field, 'sentence');
+  assert.equal(bots.validateSentence('x'.repeat(1001), '/w').field, 'sentence');
+  assert.equal(bots.validateSentence('x'.repeat(1000), '/w'), null);
+  assert.equal(bots.validateSentence('watch', '  ').field, 'folder');
+  assert.deepEqual(bots.templatesOf({ templates: [TEMPLATES[0], null] }), [TEMPLATES[0]]);
+  assert.deepEqual(bots.templatesOf(null), []);
+});
+
+test('the gallery filters by category and by search, and counts each category', async () => {
+  const bots = await import('../js/bots.js');
+  assert.deepEqual(bots.categoryCounts(TEMPLATES).map((entry) => [entry.category, entry.count]), [['all', 3], ['engineering', 1], ['ops', 1], ['research', 1]]);
+  assert.equal(bots.filterTemplates(TEMPLATES, 'all', '').length, 3);
+  assert.deepEqual(bots.filterTemplates(TEMPLATES, 'ops', '').map((one) => one.id), ['logs']);
+  assert.deepEqual(bots.filterTemplates(TEMPLATES, 'all', ' PAPER ').map((one) => one.id), ['papers']);
+  assert.deepEqual(bots.filterTemplates(TEMPLATES, 'ops', 'paper'), []);
+  assert.equal(bots.templateWhen(TEMPLATES[0].schedule), 'Weekdays 9:00');
+  assert.equal(bots.templateWhen(null), 'Manual');
+  assert.equal(bots.templateWhen(TEMPLATES[2].schedule), 'Every 6h');
+  assert.equal(bots.templateAutonomy('askBefore'), 'Asks before acting');
+});
+
+test('a template opens the review form with the folder empty and the schedule filled in', async () => {
+  const bots = await import('../js/bots.js');
+  const form = bots.formFromTemplate(TEMPLATES[0], 'claude');
+  assert.deepEqual([form.name, form.folder, form.autonomy, form.connectors, form.scheduled], ['PR review digest', '', 'askBefore', ['github'], true]);
+  assert.equal(bots.validateForm(form, []).field, 'folder');
+  assert.equal(bots.formFromTemplate(TEMPLATES[1], 'claude').scheduled, false);
+});
+
+test('a bot saved from a template or a sentence starts off unless it is turned on after saving', async () => {
+  const bots = await import('../js/bots.js');
+  const avatar = { seed: 'pr-digest', color: '#3b93f0', style: 'flat' };
+  const off = bots.afterSaveMessages(9, { pause: true, avatar });
+  assert.deepEqual(off.map((message) => message.type), ['pauseBot', 'setBotAvatar']);
+  assert.equal(off[0].id, 9);
+  const on = bots.afterSaveMessages(9, { pause: false, avatar });
+  assert.deepEqual(on.map((message) => message.type), ['setBotAvatar']);
+  assert.equal(on[0].seed, 'pr-digest');
+});
+
+test('the describe dialog goes from input to thinking to a draft or an error', async () => {
+  const bots = await import('../js/bots.js');
+  const start = bots.newDescribe('/w', 'claude');
+  assert.equal(start.status, 'input');
+  assert.equal(bots.describeReply(start, { type: 'botDraft', draft: {}, notes: [] }), start);
+  const thinking = bots.describeAsk({ ...start, sentence: 'watch my PRs' });
+  assert.equal(thinking.status, 'thinking');
+  const draft = bots.describeReply(thinking, { type: 'botDraft', draft: { name: 'PRs' }, notes: ['Check the schedule'] });
+  assert.deepEqual([draft.status, draft.draft.name, draft.notes], ['draft', 'PRs', ['Check the schedule']]);
+  const failed = bots.describeReply(thinking, { type: 'notice', tone: 'error', text: 'the engine failed' });
+  assert.deepEqual([failed.status, failed.problem, failed.sentence], ['error', 'the engine failed', 'watch my PRs']);
+  assert.equal(bots.describeReply(thinking, { type: 'notice', tone: 'info', text: 'x' }), thinking);
+  assert.equal(bots.describeTimeout(thinking).status, 'error');
+  assert.equal(bots.describeTimeout(draft), draft);
+  assert.equal(bots.DRAFT_WAIT_MS, 90_000);
+});
+
+test('the templates, the describe dialog and the New bot menu are wired and say what a draft costs', () => {
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.match(main, /case 'botTemplates':\n\s*onBotTemplates\(message\);/);
+  assert.match(main, /case 'botDraft':\n\s*onBotDraft\(message\);/);
+  assert.match(view, /Each draft uses one call to your orchestrator engine\./);
+  assert.match(view, /afterSaveMessages\(view\.id, done\)/);
+  assert.match(view, /pause: Boolean\(editor\.source\) && !editor\.turnOn/);
+  assert.match(view, /send\(botTemplatesMessage\(\)\)/);
+  assert.match(view, /openMenu\(anchor, newBotItems\(\), false/);
+  for (const rule of ['\\.tpl-grid', '\\.tpl-card', '\\.describe-dialog::backdrop', '\\.describe-error', '\\.menu\\.bots-new-menu', '\\.bots-source']) assert.match(css, new RegExp(rule));
+  assert.match(css, /\.tpl-grid \{[^}]*repeat\(3, minmax\(0, 1fr\)\)/);
+  assert.equal(describeEngineCalls(view), 3, 'the input, thinking and error states carry the note');
+});
+
+function describeEngineCalls(view) {
+  return (view.match(/engineNote\(\)/g) || []).length;
+}
+
+test('the new strings have Portuguese and the engine note is translated', async () => {
+  const { PT } = await import('../js/i18n.js');
+  assert.equal(PT['Each draft uses one call to your orchestrator engine.'], 'Cada rascunho usa uma chamada ao motor do seu orquestrador.');
+  for (const text of ['Use template', 'Describe it', 'Draft it', 'Edit and save', 'Turn on after saving', 'No apps needed', 'Could not draft the bot. Nothing was created.']) assert.ok(Object.hasOwn(PT, text), text);
 });

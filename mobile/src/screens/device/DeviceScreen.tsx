@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { Device } from '../../core/devices';
 import { changeDevice, findDevice } from '../../core/devices';
-import { BotsFeed, botsCapable } from '../../core/bots';
+import { BotsFeed, botsCapable, recentFolders } from '../../core/bots';
 import { ConnectorsFeed, connectorsCapable } from '../../core/connectors';
 import { openFile } from '../../core/files';
 import { buzz } from '../../core/haptics';
@@ -163,7 +163,7 @@ export function DeviceScreen({ device, link, agent: wanted, at, onBack, onMenu, 
       bots.close();
       workspace.openAgent(id);
     };
-    return <Bots feed={bots} host={overview ? overview.host : device.name} previews={state.previews} now={link.now()} onAgent={openAgent} />;
+    return <Bots feed={bots} host={overview ? overview.host : device.name} previews={state.previews} now={link.now()} onAgent={openAgent} folders={recentFolders(workspace.agents())} agent={workspace.currentWho()} />;
   }
 
   if (connectorsShown) return <Connectors feed={connectors} host={overview ? overview.host : device.name} />;

@@ -1,27 +1,40 @@
 import { AppState } from 'react-native';
 
 import type { Heard } from '../src/core/link';
-import type { BotMessage, BotRun, BotView, BridgeMsg, PhoneMsg } from '../src/core/protocol';
+import type { BotDraftBody, BotMessage, BotRun, BotView, BridgeMsg, PhoneMsg, Template } from '../src/core/protocol';
 import {
   BOTS_POLL_MS,
   BOTS_REFRESH_MS,
   BOTS_WAIT_MS,
+  afterSaveMessages,
+  ALL_TEMPLATES,
   botAction,
   botLine,
   botMood,
   BotsFeed,
   botsCapable,
+  canDescribe,
   canSay,
   capLine,
   checkLine,
   costText,
+  DESCRIBE_NOTE,
+  draftFromSentenceMessage,
+  draftFromTemplateMessage,
+  DRAFT_WAIT_MS,
   durationText,
+  filterTemplates,
+  INSTALL_NOTE,
   entryLine,
   MAX_SAY_CHARS,
   nameColor,
   needsApproval,
   readBot,
   readBots,
+  readDraft,
+  readTemplates,
+  recentFolders,
+  templateLine,
   readChat,
   readTelegram,
   runCounts,
@@ -510,5 +523,108 @@ describe('the triggers and the Telegram channel of the bots', () => {
     expect(screen).toContain('startedBy(run)');
     expect(screen).not.toMatch(/action: '(on|rotate)'/);
     expect(screen).not.toMatch(/setTelegramToken|telegramLink/);
+  });
+});
+
+function template(extra: Partial<Template> = {}): Template {
+  return { id: 'pr-review-digest', name: 'PR review digest', category: 'engineering', description: 'Each morning.', instructions: 'Do it.', schedule: { kind: 'weekdays', days: [1, 2, 3, 4, 5], at: 540 }, autonomy: 'askBefore', connectors: ['github'], avatarSeed: 'pr-digest', avatarColor: '#3b93f0', ...extra };
+}
+
+function drafted(extra: Partial<BotDraftBody> = {}): BotDraftBody {
+  return { name: 'PR review digest', instructions: 'Do it.', agent: 'claude', folder: '/w', autonomy: 'askBefore', triggers: { manual: true, schedules: [] }, ...extra };
+}
+
+describe('the templates and the draft of a bot on the phone', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('builds the requests of the core with the folder trimmed', () => {
+    expect(draftFromTemplateMessage('pr-review-digest', ' /w ', 'claude')).toEqual({ type: 'draftFromTemplate', template: 'pr-review-digest', folder: '/w', agent: 'claude' });
+    expect(draftFromSentenceMessage(' watch my PRs ', '/w', 'codex')).toEqual({ type: 'draftFromSentence', sentence: 'watch my PRs', folder: '/w', agent: 'codex' });
+  });
+
+  it('reads the replies and filters by category', () => {
+    expect(readTemplates({ type: 'botTemplates', templates: [template()] })).toHaveLength(1);
+    expect(readTemplates({ type: 'bots', bots: [] })).toBeNull();
+    expect(readDraft({ type: 'botDraft', draft: drafted(), notes: ['off'] })).toEqual({ draft: drafted(), notes: ['off'] });
+    const all = [template(), template({ id: 'b', category: 'ops' })];
+    expect(filterTemplates(all, ALL_TEMPLATES)).toHaveLength(2);
+    expect(filterTemplates(all, 'ops').map(item => item.id)).toEqual(['b']);
+  });
+
+  it('describes a template line and the recent folders without repeats', () => {
+    expect(templateLine(template())).toBe('weekdays 09:00 · asks first');
+    expect(templateLine(template({ schedule: null, autonomy: 'folderOnly' }))).toBe('manual · own folder');
+    expect(recentFolders([{ cwd: '/a' }, { cwd: '/b' }, { cwd: '/a' }])).toEqual(['/a', '/b']);
+  });
+
+  it('bounds the sentence and needs a folder', () => {
+    expect(canDescribe('watch', '/w', false)).toBe(true);
+    expect(canDescribe('  ', '/w', false)).toBe(false);
+    expect(canDescribe('watch', ' ', false)).toBe(false);
+    expect(canDescribe('x'.repeat(1001), '/w', false)).toBe(false);
+    expect(canDescribe('watch', '/w', true)).toBe(false);
+  });
+
+  it('keeps a bot installed from a template turned off and gives it the mascot', () => {
+    const { source, sent, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.install(template(), '/w', 'claude');
+    expect(sent).toEqual([{ type: 'draftFromTemplate', template: 'pr-review-digest', folder: '/w', agent: 'claude' }]);
+    hear({ type: 'botDraft', draft: drafted(), notes: [] });
+    expect(sent[1]).toEqual({ type: 'saveBot', bot: drafted() });
+    hear(viewOf(bot({ id: 9, name: 'PR review digest' })));
+    expect(sent.slice(2, 4)).toEqual([{ type: 'pauseBot', id: 9 }, { type: 'setBotAvatar', id: 9, seed: 'pr-digest', color: '#3b93f0' }]);
+    expect(feed.store.get()).toMatchObject({ installing: null, drafting: false });
+  });
+
+  it('never pauses when the bot is meant to start on', () => {
+    expect(afterSaveMessages(4, { avatarSeed: 's', avatarColor: null, turnOn: true })).toEqual([{ type: 'setBotAvatar', id: 4, seed: 's', color: null }]);
+    expect(afterSaveMessages(4, { avatarSeed: 's', avatarColor: null, turnOn: false })[0]).toEqual({ type: 'pauseBot', id: 4 });
+  });
+
+  it('shows the draft of a sentence for review and saves it off only on confirmation', () => {
+    const { source, sent, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.describe('watch my PRs', '/w', 'claude');
+    expect(feed.store.get().drafting).toBe(true);
+    hear({ type: 'botDraft', draft: drafted(), notes: ['Review the schedule'] });
+    expect(feed.store.get()).toMatchObject({ drafting: false, draft: { notes: ['Review the schedule'] } });
+    expect(sent).toHaveLength(1);
+    feed.saveDraft();
+    expect(sent[1]).toEqual({ type: 'saveBot', bot: drafted() });
+    hear(viewOf(bot({ id: 7, name: 'PR review digest' })));
+    expect(sent[2]).toEqual({ type: 'pauseBot', id: 7 });
+    expect(sent[3]).toMatchObject({ type: 'setBotAvatar', id: 7 });
+  });
+
+  it('turns an error or a silent engine into a problem that keeps the sentence', () => {
+    const { source, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.describe('watch my PRs', '/w', 'claude');
+    hear({ type: 'notice', tone: 'error', text: 'the engine failed' });
+    expect(feed.store.get()).toMatchObject({ drafting: false, draftProblem: true });
+    feed.describe('watch my PRs', '/w', 'claude');
+    jest.advanceTimersByTime(DRAFT_WAIT_MS);
+    expect(feed.store.get()).toMatchObject({ drafting: false, draftProblem: true });
+  });
+
+  it('opens the templates only on a desktop that answers and asks for them once', () => {
+    const old = fake('0.2.62');
+    new BotsFeed(old.source).openTemplates();
+    expect(old.sent).toEqual([]);
+    const { source, sent } = fake('0.2.63');
+    new BotsFeed(source).openTemplates();
+    expect(sent.filter(item => item.type === 'botTemplates')).toHaveLength(1);
+  });
+
+  it('tells in the screens that each draft is one call to the engine and that the bot starts off', () => {
+    const { readFileSync } = jest.requireActual<{ readFileSync(path: string, encoding: 'utf8'): string }>('fs');
+    const { join } = jest.requireActual<{ join(...segments: string[]): string }>('path');
+    expect(DESCRIBE_NOTE).toBe('Each draft uses one call to your orchestrator engine.');
+    expect(INSTALL_NOTE).toBe('Created turned off. Turn it on from your bots list.');
+    const screen = readFileSync(join(__dirname, '..', 'src', 'screens', 'device', 'Templates.tsx'), 'utf8');
+    expect(screen).toContain('{DESCRIBE_NOTE}');
+    expect(screen).toContain('{INSTALL_NOTE}');
   });
 });

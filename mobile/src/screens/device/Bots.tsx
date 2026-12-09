@@ -9,7 +9,7 @@ import { autonomyText, botLine, botMood, canSay, capLine, checkLine, costText, d
 import type { BotsFeed } from '../../core/bots';
 import { visibleGroups } from '../../core/groups';
 import type { Asked } from '../../core/model';
-import type { BotMessage, BotRun, BotView } from '../../core/protocol';
+import type { AgentKind, BotMessage, BotRun, BotView } from '../../core/protocol';
 import { money } from '../../core/spend';
 import { useSelect, useStore } from '../../core/store';
 import { Switch } from '../../sheets/Appearance';
@@ -29,6 +29,7 @@ import { Press } from '../../ui/Press';
 import { toast } from '../../ui/Toast';
 import { useFollow } from './Chat';
 import { GroupChat, GroupRow } from './Groups';
+import { Templates } from './Templates';
 
 type Props = {
   feed: BotsFeed;
@@ -36,6 +37,8 @@ type Props = {
   previews: ReadonlyMap<number, Asked>;
   now: number;
   onAgent: (id: number) => void;
+  folders: string[];
+  agent: AgentKind;
 };
 
 const MARK = 40;
@@ -136,6 +139,7 @@ const styles = (t: Theme) =>
     chipOn: { backgroundColor: t.surfaceRaised, borderColor: t.borderStrong },
     chipText: { ...sans(14, 600, 18), color: t.textMuted },
     chipTextOn: { color: t.text },
+    templatesLink: { ...sans(14, 700, 18), color: t.accent },
   });
 
 function Top({ title, sub, onBack, children }: { title: string; sub: string; onBack: () => void; children?: React.ReactNode }) {
@@ -319,7 +323,9 @@ function List({ feed, host, previews, now }: { feed: BotsFeed; host: string; pre
           <>
             <View style={s.head}>
               <Text style={s.caps}>YOUR BOTS</Text>
-              <Text style={s.caps}>today</Text>
+              <Press label="Templates" onPress={() => feed.openTemplates()}>
+                <Text style={s.templatesLink}>+ From a template</Text>
+              </Press>
             </View>
             {bots.length ? bots.map(bot => <Row key={bot.id} bot={bot} now={now} feed={feed} />) : <Text style={s.empty}>No bots yet. Create one in Octo on the computer, or with octo bot add.</Text>}
             <Telegram bots={bots} feed={feed} />
@@ -599,9 +605,10 @@ function Chat({ feed, bot, now, ask }: { feed: BotsFeed; bot: BotView; now: numb
   );
 }
 
-export function Bots({ feed, host, previews, now, onAgent }: Props) {
+export function Bots({ feed, host, previews, now, onAgent, folders, agent }: Props) {
   const { screen, bots, selected, detail, groups, selectedGroup, groupDetail } = useStore(feed.store);
   const group = (groupDetail && groupDetail.id === selectedGroup ? groupDetail : null) || (groups || []).find(item => item.id === selectedGroup) || null;
+  if (screen === 'templates') return <Templates feed={feed} host={host} folders={folders} agent={agent} />;
   if (screen === 'group' && group) return <GroupChat feed={feed} group={group} now={now} />;
   const bot = (detail && detail.id === selected ? detail : null) || (bots || []).find(item => item.id === selected) || null;
   const ask = bot && bot.waiting !== null && bot.waiting !== undefined ? previews.get(bot.waiting) : undefined;

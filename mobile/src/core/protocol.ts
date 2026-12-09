@@ -286,6 +286,35 @@ export type BotRun = {
   unpriced: boolean;
 };
 
+export type TemplateCategory = 'engineering' | 'ops' | 'research' | 'personal';
+export type Template = {
+  id: string;
+  name: string;
+  category: TemplateCategory;
+  description: string;
+  instructions: string;
+  schedule?: BotSchedule | null;
+  autonomy: BotAutonomy;
+  connectors: string[];
+  avatarSeed: string;
+  avatarColor: string;
+};
+export type BotDraftBody = {
+  name: string;
+  instructions: string;
+  agent: AgentKind;
+  model?: string | null;
+  effort?: string | null;
+  folder: string;
+  memory?: boolean;
+  autonomy: BotAutonomy;
+  triggers: BotTriggers;
+  connectors?: string[];
+  dailyCap?: number | null;
+  missed?: string;
+  check?: BotCheck | null;
+};
+
 export type BotView = {
   id: number;
   name: string;
@@ -370,6 +399,8 @@ export type OrchestratorMsg = { type: 'orchestrator' } & OrchestratorView;
 export type OrchestratorInstructionsMsg = { type: 'orchestratorInstructions'; project: string | null; text: string; path: string };
 export type OrchestratorActivityMsg = { type: 'orchestratorActivity'; items: ActivityEntry[]; next: number | null };
 export type BotsMsg = { type: 'bots'; bots: BotView[] };
+export type BotTemplatesMsg = { type: 'botTemplates'; templates: Template[] };
+export type BotDraftMsg = { type: 'botDraft'; draft: BotDraftBody; notes: string[] };
 export type BotMsg = { type: 'bot' } & BotView;
 export type BotChatMsg = { type: 'botChat'; id: number; messages: BotMessage[] };
 export type GroupsMsg = { type: 'groups'; groups: GroupView[] };
@@ -424,6 +455,8 @@ export type BridgeMsg =
   | OrchestratorInstructionsMsg
   | OrchestratorActivityMsg
   | BotsMsg
+  | BotTemplatesMsg
+  | BotDraftMsg
   | BotMsg
   | BotChatMsg
   | GroupsMsg
@@ -493,6 +526,11 @@ export type PhoneMsg =
   | OrchestratorSaveInstructionsMsg
   | OrchestratorAskActivityMsg
   | { type: 'bots' }
+  | { type: 'botTemplates' }
+  | { type: 'draftFromTemplate'; template: string; folder: string; agent: AgentKind }
+  | { type: 'draftFromSentence'; sentence: string; folder: string; agent: AgentKind }
+  | { type: 'saveBot'; bot: BotDraftBody }
+  | { type: 'setBotAvatar'; id: number; seed?: string | null; color?: string | null }
   | { type: 'bot'; id: number }
   | { type: 'runBot' | 'pauseBot' | 'resumeBot' | 'approveBot' | 'denyBot' | 'botChatClear'; id: number }
   | { type: 'botChat'; id: number; limit?: number }

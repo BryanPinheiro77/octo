@@ -3,12 +3,12 @@ import { askTelegram, channelsPanel, channelsSignature } from './channelsview.js
 import { botConnectorRows, botConnectorsCount, botCanUseConnectors, toggleBotConnector, CONNECTORS_TAB } from './connectors.js';
 import { askConnectors, connectorCheck, connectorTile, connectorsList, connectorsLoaded } from './connectorsview.js';
 import { activeDevice } from './device.js';
-import { confirm } from './dialogs.js';
-import { $, h, svg } from './dom.js';
+import { closeMenu, confirm, openMenu } from './dialogs.js';
+import { $, floating, h, svg } from './dom.js';
 import { pickFolder } from './folders.js';
 import { chosenModel, duration, effortChoices, kindColor, label, plural } from './format.js';
 import { hubText, language, t } from './i18n.js';
-import { ICON_ARROW_UP, ICON_ARROW_UP_RIGHT, ICON_BOT, ICON_FOLDER, ICON_NOTICE, ICON_PLAY, ICON_PLUS, ICON_TRASH } from './icons.js';
+import { ICON_ARROW_UP, ICON_ARROW_UP_RIGHT, ICON_BOT, ICON_CHEVRON_DOWN, ICON_CLOCK, ICON_CLOSE, ICON_FOLDER, ICON_NOTICE, ICON_PLAY, ICON_PLUS, ICON_SEARCH, ICON_SPARK, ICON_TEMPLATE, ICON_TRASH } from './icons.js';
 import { COLORS, candidates, colorOf, mascotSvg, mountMascot, seedOf } from './mascot.js';
 import { askGroups, enterGroup, groupsNav, groupsSignature, initGroups, leaveGroups, newGroup, paintGroup, tickGroups } from './groupsview.js';
 import { profileKinds, takesEffort } from './profiles.js';
@@ -19,10 +19,10 @@ import { currentWhere, findAgent, modelsOf, state } from './state.js';
 import { send } from './transport.js';
 import { webhookControl } from './webhookview.js';
 import {
-  AUTONOMY_LEVELS, AVATAR_STYLES, BOTS_REFRESH_MS, BOTS_TAB, CANDIDATES, CHAT_POLL_MS, MAX_BOTS, MAX_BOT_FOLDER, MAX_BOT_NAME, MAX_BOT_SCHEDULES, MAX_CHECK_COMMAND, MAX_CHECK_TIMEOUT, MOODS_SHOWN,
-  approveBotMessage, autonomyChip, autonomyHint, autonomyText, avatarMessage, botMessage, botMood, botsMessage, botsOf, capShare, chatBlocked, chatHint, chatMessage, clearChatMessage, confinementWarning, deleteBotMessage,
-  denyBotMessage, emptyForm, formOf, isPaused, lastLine, mergeChat, needsCount, needsYou, newScheduleEntry, pauseBotMessage, resumeBotMessage, runBotMessage, runGlyph, runTotals, sayMessage,
-  saveBotMessage, scheduleLine, statusColor, thinking, triggerText, updateBotMessage, validateForm, validateSay,
+  ALL_TEMPLATES, AUTONOMY_LEVELS, AVATAR_STYLES, BOTS_REFRESH_MS, BOTS_TAB, CANDIDATES, CHAT_POLL_MS, DRAFT_WAIT_MS, MAX_BOTS, MAX_BOT_FOLDER, MAX_BOT_NAME, MAX_BOT_SCHEDULES, MAX_CHECK_COMMAND, MAX_CHECK_TIMEOUT, MAX_SENTENCE, MOODS_SHOWN,
+  afterSaveMessages, approveBotMessage, autonomyChip, autonomyHint, autonomyText, avatarMessage, botMessage, botMood, botTemplatesMessage, botsMessage, botsOf, capShare, categoryCounts, categoryLabel, chatBlocked, chatHint, chatMessage, clearChatMessage, confinementWarning, deleteBotMessage,
+  denyBotMessage, describeAsk, describeReply, describeTimeout, draftFromSentenceMessage, emptyForm, filterTemplates, formFromDraft, formFromTemplate, formOf, isPaused, lastLine, mergeChat, needsCount, needsYou, newDescribe, newScheduleEntry, pauseBotMessage, resumeBotMessage, runBotMessage, runGlyph, runTotals, sayMessage,
+  saveBotMessage, scheduleLine, statusColor, templateAutonomy, templateWhen, templatesOf, thinking, triggerText, updateBotMessage, validateForm, validateSay, validateSentence,
 } from './bots.js';
 
 const TONES = { good: 't-green', bad: 't-red', busy: 't-working', waiting: 't-yellow', quiet: 't-faint' };
@@ -31,14 +31,18 @@ const SEED_LENGTH = 10;
 const ASK_GAP_MS = 2_000;
 const SETTLE_ASK_MS = 6_000;
 const NEAR_BOTTOM_PX = 80;
+const NEW_MENU_GAP = 8;
 
-const store = { list: [], listed: false, details: new Map(), chats: new Map() };
+const store = { list: [], listed: false, details: new Map(), chats: new Map(), templates: [], templatesLoaded: false };
 const mascots = new Map();
 const openRuns = new Set();
 let screen = { name: 'list' };
 let editor = null;
 let wanted = null;
 let saving = null;
+let gallery = { category: ALL_TEMPLATES, query: '' };
+let describe = null;
+let describeTimer = 0;
 let painted = '';
 let chat = null;
 let askTimer = 0;
@@ -51,6 +55,7 @@ let actions = { openAgent: () => {}, openPage: () => {} };
 const now = () => Date.now() - state.skew;
 const remote = () => Boolean(activeDevice());
 const botColor = (bot) => bot.avatarColor || colorOf(seedOf(bot));
+const randomSeed = () => Array.from({ length: SEED_LENGTH }, () => SEED_CHARS[Math.floor(Math.random() * SEED_CHARS.length)]).join('');
 const botById = (id) => store.details.get(id) || store.list.find((bot) => bot.id === id) || null;
 const folderTail = (folder) => folder.split(/[\\/]/).filter(Boolean).slice(-2).join('/') || folder;
 
@@ -88,6 +93,7 @@ function ask(id = null) {
   send(botsMessage());
   askTelegram();
   askGroups();
+  askTemplates();
   const wantedId = id === null && state.active === BOTS_TAB && screen.id !== undefined && ['history', 'chat'].includes(screen.name) ? screen.id : id;
   if (wantedId !== null) send(botMessage(wantedId));
 }
@@ -106,6 +112,10 @@ export function watchBotAgents(agents) {
   refreshBots();
   clearTimeout(settleTimer);
   if (store.list.some((bot) => bot.running)) settleTimer = setTimeout(ask, SETTLE_ASK_MS);
+}
+
+function askTemplates() {
+  if (!store.templatesLoaded) send(botTemplatesMessage());
 }
 
 function afterAction() {
@@ -132,7 +142,7 @@ export function onBot(view) {
   if (saving && ((saving.id !== null && saving.id === view.id && view.updatedAt !== saving.updatedAt) || (saving.id === null && !saving.known.includes(view.id) && view.name === saving.name))) {
     const done = saving;
     saving = null;
-    if (done.id === null) send(avatarMessage(view.id, done.avatar));
+    if (done.id === null) for (const message of afterSaveMessages(view.id, done)) send(message);
     go({ name: 'history', id: view.id });
     return;
   }
@@ -143,6 +153,15 @@ export function onBot(view) {
   if (wanted === view.id && screen.name === 'edit') {
     wanted = null;
     openEditor(view);
+  }
+}
+
+export function onBotTemplates(message) {
+  store.templates = templatesOf(message);
+  store.templatesLoaded = true;
+  if (screen.name === 'templates') {
+    painted = '';
+    renderBots();
   }
 }
 
@@ -188,7 +207,8 @@ function go(next) {
     if (bot && bot.history && bot.history.length) openRuns.add(runKey(bot, bot.history[0]));
   }
   if (next.name === 'edit' && next.id !== null && next.id !== undefined) wanted = next.id;
-  if (next.name === 'edit' && (next.id === null || next.id === undefined)) openEditor(null);
+  if (next.name === 'templates') gallery = { category: ALL_TEMPLATES, query: '' };
+  if (next.name === 'edit' && (next.id === null || next.id === undefined)) openEditor(null, next.source || null);
   renderBots();
   renderBotsNav();
 }
@@ -319,7 +339,7 @@ function emptyState() {
     h('span', { class: 'bots-empty-mark' }, svg(ICON_BOT)),
     h('div', { class: 'bots-empty-title' }, t('No bots yet')),
     h('p', { class: 'bots-empty-text' }, t('A bot is an agent that works on its own: give it instructions, a folder and a schedule, and it reports back after each run.')),
-    h('button', { class: 'button primary', type: 'button', onclick: () => go({ name: 'edit', id: null }) }, ...headIcon(ICON_PLUS, t('New bot'))),
+    h('button', { class: 'button primary bots-new', type: 'button', 'aria-haspopup': 'menu', onclick: openNewBotMenu }, ...headIcon(ICON_PLUS, t('New bot')), h('span', { class: 'bots-new-caret' }, svg(ICON_CHEVRON_DOWN))),
   );
 }
 
@@ -331,7 +351,7 @@ function listHead(count, today) {
     'header',
     { class: 'bots-head' },
     h('div', { class: 'bots-headline' }, h('h1', { class: 'bots-title' }, t('Bots')), h('div', { class: 'bots-subtitle' }, sub)),
-    count ? h('div', { class: 'bots-actions' }, h('button', { class: 'button', type: 'button', onclick: newGroup }, ...headIcon(ICON_PLUS, t('New group'))), h('button', { class: 'button primary', type: 'button', disabled: count >= MAX_BOTS, onclick: () => go({ name: 'edit', id: null }) }, ...headIcon(ICON_PLUS, t('New bot')))) : null,
+    count ? h('div', { class: 'bots-actions' }, h('button', { class: 'button', type: 'button', onclick: newGroup }, ...headIcon(ICON_PLUS, t('New group'))), h('button', { class: 'button primary bots-new', type: 'button', 'aria-haspopup': 'menu', disabled: count >= MAX_BOTS, onclick: openNewBotMenu }, ...headIcon(ICON_PLUS, t('New bot')), h('span', { class: 'bots-new-caret' }, svg(ICON_CHEVRON_DOWN)))) : null,
   );
 }
 
@@ -468,16 +488,24 @@ function redrawEditor() {
   renderBots();
 }
 
-function openEditor(bot) {
+function editorStart(bot, source, kinds) {
+  if (bot) return { form: formOf(bot), avatar: { seed: seedOf(bot), color: bot.avatarColor || null, style: bot.avatarStyle || 'flat' } };
+  if (source && source.kind === 'template') return { form: formFromTemplate(source.template, kinds[0] || ''), avatar: { seed: source.template.avatarSeed, color: source.template.avatarColor, style: 'flat' } };
+  if (source && source.kind === 'draft') return { form: formFromDraft(source.draft), avatar: { seed: source.seed, color: null, style: 'flat' } };
+  return { form: emptyForm(kinds[0] || '', currentWhere()), avatar: { seed: randomSeed(), color: null, style: 'flat' } };
+}
+
+function openEditor(bot, source = null) {
   const kinds = profileKinds(state.overview && state.overview.kinds);
-  const form = bot ? formOf(bot) : emptyForm(kinds[0] || '', currentWhere());
-  const seed = bot ? seedOf(bot) : Array.from({ length: SEED_LENGTH }, () => SEED_CHARS[Math.floor(Math.random() * SEED_CHARS.length)]).join('');
+  const { form, avatar } = editorStart(bot, source, kinds);
   editor = {
     id: bot ? bot.id : null,
     bot,
     form,
     kinds,
-    avatar: { seed, color: bot ? bot.avatarColor || null : null, style: bot ? bot.avatarStyle || 'flat' : 'flat' },
+    avatar,
+    source,
+    turnOn: false,
     touched: false,
     problem: '',
     serial: 0,
@@ -525,13 +553,37 @@ function modelControls() {
 }
 
 function folderControl() {
-  const { form } = editor;
-  const input = h('input', { class: 'field', type: 'text', spellcheck: 'false', value: form.folder, 'data-field': 'folder', maxlength: String(MAX_BOT_FOLDER), placeholder: t('Project folder'), oninput: (event) => { form.folder = event.target.value; } });
+  const { form, source } = editor;
+  const required = Boolean(source) && !form.folder.trim();
+  const note = h('p', { class: 'bots-required-note' }, t('Pick the folder this bot works in. It cannot be saved turned on without one.'));
+  note.hidden = !required;
+  const input = h('input', { class: `field${required ? ' required' : ''}`, type: 'text', spellcheck: 'false', value: form.folder, 'data-field': 'folder', maxlength: String(MAX_BOT_FOLDER), placeholder: source ? t('Choose a folder…') : t('Project folder'), oninput: (event) => {
+    form.folder = event.target.value;
+    const missing = Boolean(source) && !form.folder.trim();
+    input.classList.toggle('required', missing);
+    note.hidden = !missing;
+  } });
   const pick = h('button', { class: 'button', type: 'button', onclick: () => {
     pickFolder(form.folder || currentWhere(), (path) => { form.folder = path; });
     $('dialog').addEventListener('close', redrawEditor, { once: true });
   } }, svg(ICON_FOLDER), h('span', null, t('Choose…')));
-  return h('div', { class: 'bots-folder' }, input, pick);
+  return h('div', { class: 'bots-folder-field' }, h('div', { class: 'bots-folder' }, input, pick), source ? note : null);
+}
+
+function requiredTag() {
+  return editor.source ? [' ', h('span', { class: 'bots-required' }, t('required'))] : [];
+}
+
+function sourceBanner() {
+  const { source } = editor;
+  if (!source) return null;
+  const from = source.kind === 'template' ? t('From template') : t('From your description');
+  const name = source.kind === 'template' ? source.template.name : source.draft.name;
+  return h('div', { class: 'bots-source' }, svg(ICON_TEMPLATE), h('div', { class: 'bots-source-text' }, h('strong', null, from), h('span', { class: 't-faint' }, ' · '), h('span', { class: 'bots-source-name' }, name), h('span', null, ` — ${t('review and turn it on')}`)), h('span', { class: 'bots-source-note' }, t('Nothing runs until you save and turn it on.')));
+}
+
+function statusControl() {
+  return h('div', { class: 'bots-memory' }, h('div', { class: 'bots-memory-text' }, h('strong', null, t('Turn on after saving')), h('span', { class: 'bots-hint' }, t('The bot starts off. Turn it on to start its schedule.'))), toggle(editor.turnOn, (on) => { editor.turnOn = on; redrawEditor(); }, t('Turn on after saving')));
 }
 
 function autonomyControl() {
@@ -658,7 +710,7 @@ function saveEditor() {
     if (control) control.focus();
     return;
   }
-  saving = { id, name: form.name.trim(), updatedAt: bot ? bot.updatedAt : 0, known: store.list.map((one) => one.id), touched: editor.touched, avatar: { ...editor.avatar } };
+  saving = { id, name: form.name.trim(), updatedAt: bot ? bot.updatedAt : 0, known: store.list.map((one) => one.id), touched: editor.touched, avatar: { ...editor.avatar }, pause: Boolean(editor.source) && !editor.turnOn };
   send(id === null ? saveBotMessage(form) : updateBotMessage(id, form));
   ask(id === null ? null : id);
 }
@@ -685,19 +737,21 @@ function connectorsControl() {
   });
   const empty = connectorsLoaded() && !rows.length ? h('p', { class: 'bots-hint bots-connectors-note' }, t('No app is connected yet.')) : null;
   const foot = h('div', { class: 'bots-connectors-foot' }, h('button', { class: 'link-button', type: 'button', onclick: () => actions.openPage(CONNECTORS_TAB) }, `+ ${t('Connect more apps')}`), connectorsLoaded() ? h('span', { class: 'bots-hint' }, t('{on} of {of} on for this bot', { on: counts.on, of: counts.of })) : null);
-  return h('div', { class: 'bots-connectors' }, h('div', { class: 'bots-connectors-head' }, title, h('span', { class: 'bots-hint' }, t('apps this bot can use'))), ...items, empty, foot);
+  return h('div', { class: 'bots-connectors' }, h('div', { class: 'bots-connectors-head' }, title, h('span', { class: 'bots-hint' }, editor.source ? (editor.source.kind === 'template' ? t('suggested by this template') : t('suggested by the draft')) : t('apps this bot can use'))), ...items, empty, foot);
 }
 
 function editorScreen() {
   const { bot, form } = editor;
   const shown = { id: bot ? bot.id : 0, avatarSeed: editor.avatar.seed, avatarColor: editor.avatar.color };
   const title = form.name.trim() || (bot ? bot.name : t('New bot'));
-  const sub = bot ? t('Editing bot · {agent}', { agent: label(bot.agent) }) : t('Autonomous agent that runs on a schedule or on demand');
+  const { source } = editor;
+  const sub = bot ? t('Editing bot · {agent}', { agent: label(bot.agent) }) : source ? (source.kind === 'template' ? t('New bot from a template · not saved yet') : t('New bot from your description · not saved yet')) : t('Autonomous agent that runs on a schedule or on demand');
+  const cancelTo = bot ? { name: 'history', id: bot.id } : source && source.kind === 'template' ? { name: 'templates' } : { name: 'list' };
   const buttons = [
     bot ? h('button', { class: 'button warn bots-delete', type: 'button', onclick: () => deleteBot(bot) }, svg(ICON_TRASH), h('span', null, t('Delete'))) : null,
-    h('button', { class: 'button', type: 'button', onclick: () => go(bot ? { name: 'history', id: bot.id } : { name: 'list' }) }, t('Cancel')),
+    h('button', { class: 'button', type: 'button', onclick: () => go(cancelTo) }, t('Cancel')),
     bot ? runButton(bot) : null,
-    h('button', { class: 'button primary', type: 'button', onclick: saveEditor }, t('Save')),
+    h('button', { class: 'button primary', type: 'button', onclick: saveEditor }, source ? t('Save bot') : t('Save')),
   ].filter(Boolean);
   const head = h(
     'header',
@@ -712,6 +766,7 @@ function editorScreen() {
   const connectors = connectorsControl();
   return [
     head,
+    sourceBanner(),
     h('p', { class: 'bots-problem', role: 'alert' }, editor.problem),
     h(
       'div',
@@ -730,10 +785,11 @@ function editorScreen() {
         { class: 'bots-column' },
         group(t('Agent'), agentChips()),
         modelControls(),
-        group(t('Project folder'), folderControl()),
+        group([t('Project folder'), ...requiredTag()], folderControl()),
         group(t('Autonomy'), autonomyControl()),
-        group(t('Triggers'), triggerControl()),
+        group(t('Triggers'), triggerControl(), source && !editor.turnOn ? t('off until you turn it on') : null),
         group(t('Daily spend cap'), capControl()),
+        source ? group(t('Status'), statusControl()) : null,
       ),
     ),
   ];
@@ -863,6 +919,300 @@ function paintChat() {
   chat.hint.textContent = chatHint(bot, messages);
 }
 
+function startTemplate(template) {
+  go({ name: 'edit', id: null, source: { kind: 'template', template } });
+}
+
+function templateCard(template) {
+  const mascot = stillMascot({ avatarSeed: template.avatarSeed, avatarColor: template.avatarColor }, 'idle', 46);
+  const apps = template.connectors.length ? h('span', { class: 'tpl-apps' }, ...template.connectors.map((id) => connectorTile(id, id, true))) : h('span', { class: 'tpl-no-apps' }, t('No apps needed'));
+  return h(
+    'article',
+    { class: 'tpl-card', dataset: { template: template.id } },
+    h('div', { class: 'tpl-card-head' }, h('span', { class: 'tpl-mascot' }, mascot), h('div', { class: 'tpl-card-title' }, h('strong', null, template.name), h('span', null, categoryLabel(template.category)))),
+    h('p', { class: 'tpl-desc' }, template.description),
+    h('div', { class: 'tpl-tags' }, h('span', { class: 'tpl-tag tpl-when' }, svg(ICON_CLOCK), h('span', null, templateWhen(template.schedule))), h('span', { class: 'tpl-tag tpl-level', dataset: { level: template.autonomy } }, h('span', { class: 'tpl-dot' }), h('span', null, templateAutonomy(template.autonomy)))),
+    h('div', { class: 'tpl-foot' }, apps, h('button', { class: 'button tpl-use', type: 'button', onclick: () => startTemplate(template) }, t('Use template'))),
+  );
+}
+
+function templatesScreen() {
+  const all = store.templates;
+  const head = h(
+    'header',
+    { class: 'bots-head' },
+    h('div', { class: 'bots-headline' }, h('h1', { class: 'bots-title' }, t('New bot from a template')), h('div', { class: 'bots-subtitle' }, t('Start from a working setup. The bot is created turned off, and you choose its project folder before it can run.'))),
+    h(
+      'div',
+      { class: 'bots-actions' },
+      h('button', { class: 'button', type: 'button', onclick: () => go({ name: 'list' }) }, t('Cancel')),
+      h('button', { class: 'button', type: 'button', onclick: openDescribe }, ...headIcon(ICON_SPARK, t('Describe it'))),
+      h('button', { class: 'button', type: 'button', onclick: () => go({ name: 'edit', id: null }) }, ...headIcon(ICON_PLUS, t('Blank bot'))),
+    ),
+  );
+  if (!store.templatesLoaded) return [head, h('p', { class: 'bots-note' }, t('Loading templates…'))];
+  const chips = h('div', { class: 'tpl-filters', role: 'group', 'aria-label': t('Templates') });
+  const grid = h('div', { class: 'tpl-grid' });
+  const refresh = () => {
+    chips.replaceChildren(...categoryCounts(all).map((entry) => h('button', { class: 'tpl-filter', type: 'button', 'aria-pressed': String(entry.category === gallery.category), dataset: { category: entry.category }, onclick: () => { gallery.category = entry.category; refresh(); } }, h('span', null, entry.category === ALL_TEMPLATES ? t('All') : categoryLabel(entry.category)), h('span', { class: 'tpl-count' }, String(entry.count)))));
+    const shown = filterTemplates(all, gallery.category, gallery.query);
+    grid.replaceChildren(...(shown.length ? shown.map(templateCard) : [h('p', { class: 'bots-note' }, t('No template matches'))]));
+  };
+  const search = h('label', { class: 'tpl-search' }, svg(ICON_SEARCH), h('input', { type: 'search', spellcheck: 'false', value: gallery.query, placeholder: t('Search {count} templates', { count: all.length }), 'aria-label': t('Search templates'), oninput: (event) => { gallery.query = event.target.value; refresh(); } }));
+  refresh();
+  return [head, h('div', { class: 'tpl-toolbar' }, chips, search), grid];
+}
+
+function paintTemplates() {
+  const signature = `templates:${store.templatesLoaded}:${store.templates.length}:${language()}`;
+  if (painted === signature) return;
+  painted = signature;
+  dropMascots('page');
+  $('bots-view').replaceChildren(...templatesScreen());
+}
+
+function newBotItems() {
+  const count = store.templates.length;
+  const item = (icon, title, text, act) => h('button', { class: 'menu-item bots-new-item', type: 'button', role: 'menuitem', onclick: () => { closeMenu(); act(); } }, h('span', { class: 'bots-new-icon' }, svg(icon)), h('span', { class: 'bots-new-text' }, h('strong', null, title), h('span', null, text)));
+  return [
+    item(ICON_TEMPLATE, t('From a template'), count ? t('{count} ready-made bots to start from', { count }) : t('Ready-made bots to start from'), () => go({ name: 'templates' })),
+    item(ICON_SPARK, t('Describe it'), t('Say it in one sentence, get a draft'), openDescribe),
+    item(ICON_PLUS, t('Blank'), t('Start with an empty editor'), () => go({ name: 'edit', id: null })),
+  ];
+}
+
+function openNewBotMenu(event) {
+  event.stopPropagation();
+  const anchor = event.currentTarget;
+  const menu = $('menu');
+  if (!menu.hidden && menu.classList.contains('bots-new-menu')) {
+    closeMenu();
+    return;
+  }
+  openMenu(anchor, newBotItems(), false, () => menu.classList.remove('bots-new-menu'));
+  menu.classList.add('bots-new-menu');
+  const box = anchor.getBoundingClientRect();
+  const frame = floating(menu);
+  frame.moveTo(box.right - frame.width, box.bottom + NEW_MENU_GAP);
+}
+
+const engineNote = () => h('p', { class: 'describe-engine' }, svg(ICON_NOTICE), h('span', null, t('Each draft uses one call to your orchestrator engine.')));
+
+const capitalized = (text) => (text ? text.charAt(0).toUpperCase() + text.slice(1) : text);
+
+function describeHead(title, text, closable) {
+  return h(
+    'div',
+    { class: 'describe-head' },
+    h('div', { class: 'describe-titles' }, h('h2', { class: 'describe-title' }, title), h('p', { class: 'describe-sub' }, text)),
+    closable ? h('button', { class: 'icon-button describe-close', type: 'button', 'aria-label': t('Close'), onclick: closeDescribe }, svg(ICON_CLOSE)) : null,
+  );
+}
+
+const describeFoot = (note, ...buttons) => h('div', { class: 'describe-foot' }, h('span', { class: 'describe-foot-note' }, note), h('div', { class: 'describe-buttons' }, ...buttons));
+
+const describeIntro = (closable) => describeHead(t('Describe your bot'), t('Octo drafts the name, instructions and schedule. You review it before anything is created.'), closable);
+
+const describeCancel = () => h('button', { class: 'button', type: 'button', onclick: closeDescribe }, t('Cancel'));
+
+const draftButton = (text, act) => h('button', { class: 'button primary', type: 'button', onclick: act }, ...headIcon(ICON_SPARK, text));
+
+function endDescribe() {
+  clearTimeout(describeTimer);
+  const dialog = $('dialog');
+  dialog.removeEventListener('close', onDescribeClose);
+  dialog.classList.remove('describe-dialog');
+  dropMascots('describe');
+  describe = null;
+}
+
+function onDescribeClose() {
+  if (describe && describe.picking) return;
+  endDescribe();
+}
+
+function closeDescribe() {
+  const dialog = $('dialog');
+  endDescribe();
+  if (dialog.open) dialog.close();
+}
+
+function browseDescribeFolder() {
+  const dialog = $('dialog');
+  describe.picking = true;
+  dialog.classList.remove('describe-dialog');
+  pickFolder(describe.folder || currentWhere(), (path) => { describe.folder = path; });
+  dialog.addEventListener('close', () => {
+    if (!describe) return;
+    describe.picking = false;
+    dialog.classList.add('describe-dialog');
+    paintDescribe();
+    dialog.showModal();
+  }, { once: true });
+}
+
+function runDescribe() {
+  describe = describeAsk(describe);
+  paintDescribe();
+  send(draftFromSentenceMessage(describe.sentence, describe.folder, describe.agent));
+  clearTimeout(describeTimer);
+  describeTimer = setTimeout(() => {
+    describe = describeTimeout(describe);
+    if (describe) paintDescribe();
+  }, DRAFT_WAIT_MS);
+}
+
+function applyDescribe(message) {
+  const next = describeReply(describe, message);
+  if (next === describe) return false;
+  describe = next;
+  clearTimeout(describeTimer);
+  paintDescribe();
+  return true;
+}
+
+export const onBotDraft = (message) => applyDescribe(message);
+
+export function onDraftNotice(message) {
+  if (message.tone !== 'warn' && message.tone !== 'error') return false;
+  return applyDescribe(message);
+}
+
+const countText = (sentence) => `${[...sentence].length} / ${MAX_SENTENCE}`;
+
+function describeInput() {
+  const kinds = profileKinds(state.overview && state.overview.kinds);
+  const counter = h('span', { class: 'describe-count' }, countText(describe.sentence));
+  const area = h('textarea', { class: 'describe-area', 'data-focus': '', maxlength: String(MAX_SENTENCE), spellcheck: 'false', 'aria-label': t('Describe what the bot should do, in one sentence'), oninput: (event) => { describe.sentence = event.target.value; counter.textContent = countText(describe.sentence); } }, describe.sentence);
+  const examples = [t('Summarize new issues every morning'), t('Check my docs for broken links each night'), t('Draft release notes every Friday'), t('Tell me about new security advisories')];
+  const folder = h('input', { class: 'describe-folder-input', type: 'text', spellcheck: 'false', value: describe.folder, maxlength: String(MAX_BOT_FOLDER), placeholder: t('Choose a folder…'), 'aria-label': t('Project folder'), oninput: (event) => { describe.folder = event.target.value; } });
+  const agent = h('select', { class: 'field', 'aria-label': t('Agent'), onchange: (event) => { describe.agent = event.target.value; } }, ...kinds.map((kind) => h('option', { value: kind, selected: kind === describe.agent }, label(kind))));
+  const problem = h('p', { class: 'bots-problem', role: 'alert' });
+  const submit = () => {
+    const found = validateSentence(describe.sentence, describe.folder);
+    problem.textContent = found ? found.message : '';
+    if (found) {
+      (found.field === 'sentence' ? area : folder).focus();
+      return;
+    }
+    runDescribe();
+  };
+  return [
+    describeIntro(true),
+    h('div', { class: 'describe-field' }, h('span', { class: 'describe-label' }, t('Describe what the bot should do, in one sentence')), h('div', { class: 'describe-box' }, area, counter)),
+    h('div', { class: 'describe-field' }, h('span', { class: 'describe-caps' }, t('Examples')), h('div', { class: 'describe-examples' }, ...examples.map((text) => h('button', { class: 'describe-example', type: 'button', onclick: () => { describe.sentence = text; area.value = text; counter.textContent = countText(text); area.focus(); } }, text)))),
+    h(
+      'div',
+      { class: 'describe-pickers' },
+      h('div', { class: 'describe-field describe-folder' }, h('span', { class: 'describe-label' }, t('Project folder')), h('div', { class: 'describe-folder-box' }, folder, h('button', { class: 'link-button', type: 'button', onclick: browseDescribeFolder }, t('Browse')))),
+      h('div', { class: 'describe-field describe-agent' }, h('span', { class: 'describe-label' }, t('Agent')), agent),
+    ),
+    problem,
+    engineNote(),
+    describeFoot(t('Nothing is created until you save the draft.'), describeCancel(), draftButton(t('Draft it'), submit)),
+  ];
+}
+
+function describeThinking() {
+  const host = h('span', { class: 'describe-mascot' });
+  dropMascots('describe');
+  host.append(liveMascot('describe', { avatarSeed: 'drafting', avatarColor: '#8b5cf6' }, 'working', 36));
+  return [
+    describeIntro(false),
+    h('div', { class: 'describe-box dim' }, h('p', { class: 'describe-readonly' }, describe.sentence)),
+    h(
+      'div',
+      { class: 'describe-working', role: 'status' },
+      host,
+      h(
+        'div',
+        { class: 'describe-working-body' },
+        h('div', { class: 'describe-working-line' }, h('span', { class: 'bots-glyph describe-spin', dataset: { spin: '1' } }, '⠹'), h('strong', null, t('Drafting your bot…')), h('span', { class: 'describe-hint' }, t('{agent} · usually under 20 s', { agent: label(describe.agent) }))),
+        h('span', { class: 'describe-bar', style: 'width:90%' }),
+        h('span', { class: 'describe-bar', style: 'width:62%' }),
+      ),
+    ),
+    engineNote(),
+    describeFoot(t('Nothing is created until you save the draft.'), describeCancel()),
+  ];
+}
+
+function instructionsPreview(text) {
+  const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
+  const more = lines.length - 2;
+  return h('div', { class: 'describe-preview' }, ...lines.slice(0, 2).map((line) => h('p', null, line)), more > 0 ? h('p', { class: 't-faint' }, t('+ {count} more lines', { count: more })) : null);
+}
+
+function connectorPills(draft) {
+  const rows = botConnectorRows(connectorsList(), draft.connectors).filter((row) => row.on);
+  if (!rows.length) return null;
+  const states = { working: t('connected'), needsLogin: t('needs login'), off: t('turned off'), gone: t('not connected') };
+  return h(
+    'div',
+    { class: 'describe-field' },
+    h('span', { class: 'describe-label' }, t('Connectors')),
+    h('div', { class: 'describe-pills' }, ...rows.map((row) => h('span', { class: 'describe-pill', dataset: { id: row.id } }, connectorTile(row.id, row.name, true), h('strong', null, row.name), h('span', { class: row.state === 'working' ? 't-green' : 't-yellow' }, states[row.state] || row.state)))),
+  );
+}
+
+function describeDraft() {
+  const { draft, notes, seed } = describe;
+  const folderLine = `${label(draft.agent)} · ${draft.folder}`;
+  const kind = h('div', { class: 'describe-pair' },
+    h('div', { class: 'describe-field' }, h('span', { class: 'describe-label' }, t('Schedule')), h('div', { class: 'describe-value' }, scheduleLine(draft, scheduleText))),
+    h('div', { class: 'describe-field' }, h('span', { class: 'describe-label' }, t('Autonomy')), h('div', { class: 'describe-value tpl-level', dataset: { level: draft.autonomy } }, h('span', { class: 'tpl-dot' }), h('strong', null, templateAutonomy(draft.autonomy)))),
+  );
+  const noteBox = notes.length ? h('div', { class: 'describe-notes' }, h('span', { class: 'describe-caps' }, t('Notes from the draft')), ...notes.map((note) => h('div', { class: 'describe-note' }, h('span', { class: 'describe-note-mark' }, '!'), h('span', null, hubText(note))))) : null;
+  return [
+    describeHead(t('Here is the draft'), t('Nothing is created yet. Edit it, or save it as it is.'), true),
+    h('div', { class: 'describe-summary' }, stillMascot({ avatarSeed: seed, avatarColor: null }, 'idle', 56), h('div', { class: 'describe-summary-text' }, h('strong', null, draft.name), h('span', null, folderLine))),
+    h('div', { class: 'describe-field' }, h('span', { class: 'describe-label' }, t('Instructions')), instructionsPreview(draft.instructions)),
+    kind,
+    connectorPills(draft),
+    noteBox,
+    describeFoot(t('Saved turned off. You pick when to start it.'), h('button', { class: 'button', type: 'button', onclick: () => { describe = { ...describe, status: 'input' }; paintDescribe(); } }, t('Try again')), h('button', { class: 'button primary', type: 'button', 'data-focus': '', onclick: editDraft }, t('Edit and save'))),
+  ];
+}
+
+function describeError() {
+  const hint = t('Try again, or make the sentence more specific about what to check and when.');
+  const detail = describe.problem ? `${capitalized(hubText(describe.problem))}. ${hint}` : hint;
+  return [
+    describeIntro(false),
+    h('div', { class: 'describe-error', role: 'alert' }, h('span', { class: 'describe-error-mark' }, '×'), h('div', { class: 'describe-error-text' }, h('strong', null, t('Could not draft the bot. Nothing was created.')), h('span', null, detail))),
+    h('div', { class: 'describe-box' }, h('p', { class: 'describe-readonly' }, describe.sentence)),
+    engineNote(),
+    describeFoot(t('Your description is kept.'), describeCancel(), draftButton(t('Try again'), runDescribe)),
+  ];
+}
+
+function paintDescribe() {
+  const dialog = $('dialog');
+  const parts = { input: describeInput, thinking: describeThinking, draft: describeDraft, error: describeError }[describe.status]();
+  if (describe.status !== 'thinking') dropMascots('describe');
+  dialog.replaceChildren(h('div', { class: 'describe' }, ...parts.filter(Boolean)));
+  const focus = dialog.querySelector('[data-focus]');
+  if (focus) focus.focus();
+}
+
+function editDraft() {
+  const { draft, notes, seed } = describe;
+  closeDescribe();
+  go({ name: 'edit', id: null, source: { kind: 'draft', draft, notes, seed } });
+}
+
+export function openDescribe() {
+  const dialog = $('dialog');
+  if (describe) endDescribe();
+  const kinds = profileKinds(state.overview && state.overview.kinds);
+  describe = { ...newDescribe(currentWhere(), kinds[0] || ''), seed: randomSeed() };
+  askConnectors();
+  dialog.classList.add('describe-dialog');
+  dialog.addEventListener('close', onDescribeClose);
+  paintDescribe();
+  if (!dialog.open) dialog.showModal();
+}
+
 export function renderBots() {
   if (state.active !== BOTS_TAB) return;
   const host = $('bots-view');
@@ -880,6 +1230,10 @@ export function renderBots() {
   }
   if (screen.name === 'group') {
     paintGroup();
+    return;
+  }
+  if (screen.name === 'templates') {
+    paintTemplates();
     return;
   }
   const bot = screen.id === undefined || screen.id === null ? null : botById(screen.id);

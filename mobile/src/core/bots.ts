@@ -6,11 +6,11 @@ import type { DeviceLink } from './link';
 import type { MascotMood } from './mascot';
 import { colorOf } from './mascot';
 import { canSayGroup, groupSayMessage, readGroup, readGroupChat, readGroups } from './groups';
-import type { BotMessage, BotRun, BotRunTrigger, BotSchedule, BotView, BridgeMsg, GroupMessage, GroupView, PhoneMsg, TelegramMsg, Tone } from './protocol';
+import type { AgentKind, BotDraftBody, BotMessage, BotRun, BotRunTrigger, BotSchedule, BotView, BridgeMsg, GroupMessage, GroupView, PhoneMsg, TelegramMsg, Template, TemplateCategory, Tone } from './protocol';
 import { money } from './spend';
 import { Store } from './store';
 
-export type BotsScreen = 'list' | 'history' | 'approval' | 'chat' | 'group';
+export type BotsScreen = 'list' | 'history' | 'approval' | 'chat' | 'group' | 'templates';
 export type BotsStatus = 'loading' | 'ready' | 'error';
 export type BotAction = 'runBot' | 'pauseBot' | 'resumeBot' | 'approveBot' | 'denyBot';
 
@@ -27,7 +27,15 @@ export type BotsState = {
   groupDetail: GroupView | null;
   groupChat: GroupMessage[] | null;
   telegram: TelegramView | null;
+  templates: Template[] | null;
+  draft: BotDrafted | null;
+  drafting: boolean;
+  draftProblem: boolean;
+  installing: Install | null;
 };
+
+export type BotDrafted = { draft: BotDraftBody; notes: string[] };
+export type Install = { draft: BotDraftBody | null; avatarSeed: string; avatarColor: string | null; known: number[]; turnOn: boolean };
 
 export type TelegramView = Omit<TelegramMsg, 'type'>;
 export type TelegramChange = { enabled?: boolean; defaultBot?: number };
@@ -51,6 +59,9 @@ const WORK_WEEK = [1, 2, 3, 4, 5];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAYS_IN_WEEK = 7;
 const LOCAL_ID = -1;
+const SEED_LENGTH = 8;
+const RECENT_FOLDERS = 6;
+const SEED_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
 export const BOTS_WAIT_MS = 20000;
 export const BOTS_POLL_MS = 5000;
@@ -60,7 +71,13 @@ export const RECENT_MS = 10 * MINUTE_MS;
 export const CHAT_LIMIT = 50;
 export const MAX_SAY_CHARS = 8000;
 
-const INITIAL: BotsState = { screen: null, status: 'loading', bots: null, selected: null, detail: null, chat: null, sending: false, groups: null, selectedGroup: null, groupDetail: null, groupChat: null, telegram: null };
+const INITIAL: BotsState = { screen: null, status: 'loading', bots: null, selected: null, detail: null, chat: null, sending: false, groups: null, selectedGroup: null, groupDetail: null, groupChat: null, telegram: null, templates: null, draft: null, drafting: false, draftProblem: false, installing: null };
+
+export const DESCRIBE_NOTE = 'Each draft uses one call to your orchestrator engine.';
+export const INSTALL_NOTE = 'Created turned off. Turn it on from your bots list.';
+export const MAX_SENTENCE = 1000;
+export const ALL_TEMPLATES = 'all';
+export const DRAFT_WAIT_MS = 90000;
 
 export function botsCapable(version: string | null): boolean {
   return atLeast(version, BOTS_SINCE);
@@ -68,6 +85,45 @@ export function botsCapable(version: string | null): boolean {
 
 export function botAction(type: BotAction, id: number): PhoneMsg {
   return { type, id };
+}
+
+export function draftFromTemplateMessage(template: string, folder: string, agent: AgentKind): PhoneMsg {
+  return { type: 'draftFromTemplate', template, folder: folder.trim(), agent };
+}
+
+export function draftFromSentenceMessage(sentence: string, folder: string, agent: AgentKind): PhoneMsg {
+  return { type: 'draftFromSentence', sentence: sentence.trim(), folder: folder.trim(), agent };
+}
+
+export function canDescribe(sentence: string, folder: string, drafting: boolean): boolean {
+  const length = [...sentence.trim()].length;
+  return !drafting && length > 0 && length <= MAX_SENTENCE && folder.trim().length > 0;
+}
+
+export function recentFolders(agents: { cwd: string }[]): string[] {
+  return [...new Set([...agents].reverse().map(agent => agent.cwd).filter(Boolean))].slice(0, RECENT_FOLDERS);
+}
+
+export function readTemplates(message: BridgeMsg): Template[] | null {
+  return message.type === 'botTemplates' && Array.isArray(message.templates) ? message.templates : null;
+}
+
+export function readDraft(message: BridgeMsg): BotDrafted | null {
+  return message.type === 'botDraft' && message.draft ? { draft: message.draft, notes: Array.isArray(message.notes) ? message.notes : [] } : null;
+}
+
+export function filterTemplates(templates: Template[], category: TemplateCategory | typeof ALL_TEMPLATES): Template[] {
+  return category === ALL_TEMPLATES ? templates : templates.filter(template => template.category === category);
+}
+
+export function templateLine(template: Pick<Template, 'schedule' | 'autonomy'>): string {
+  const when = template.schedule ? scheduleText(template.schedule) : 'manual';
+  const level = template.autonomy === 'askBefore' ? 'asks first' : template.autonomy === 'fullAccess' ? 'full access' : 'own folder';
+  return `${when} · ${level}`;
+}
+
+export function afterSaveMessages(id: number, install: Pick<Install, 'avatarSeed' | 'avatarColor' | 'turnOn'>): PhoneMsg[] {
+  return [...(install.turnOn ? [] : [botAction('pauseBot', id)]), { type: 'setBotAvatar', id, seed: install.avatarSeed, color: install.avatarColor }];
 }
 
 export function sayMessage(id: number, text: string): PhoneMsg {
@@ -291,6 +347,7 @@ export class BotsFeed {
   private waiter: ReturnType<typeof setTimeout> | null = null;
   private sayer: ReturnType<typeof setTimeout> | null = null;
   private refresher: ReturnType<typeof setTimeout> | null = null;
+  private drafter: ReturnType<typeof setTimeout> | null = null;
   private poller: ReturnType<typeof setInterval> | null = null;
   private readonly unlisten: () => void;
   private readonly appState: { remove(): void };
@@ -340,7 +397,7 @@ export class BotsFeed {
 
   back(): void {
     const { screen } = this.store.get();
-    if (screen === 'history' || screen === 'approval' || screen === 'chat' || screen === 'group') this.open('list');
+    if (screen === 'history' || screen === 'approval' || screen === 'chat' || screen === 'group' || screen === 'templates') this.open('list');
     else this.close();
   }
 
@@ -368,6 +425,37 @@ export class BotsFeed {
     this.link.send(webhookOffMessage(id));
     this.clearRefresher();
     this.refresher = setTimeout(() => this.request(), BOTS_REFRESH_MS);
+  }
+
+  openTemplates(): void {
+    if (!this.capable()) return;
+    this.open('templates');
+    this.link.send({ type: 'botTemplates' });
+  }
+
+  install(template: Template, folder: string, agent: AgentKind): void {
+    this.link.send(draftFromTemplateMessage(template.id, folder, agent));
+    this.store.patch({ drafting: true, draftProblem: false, installing: { draft: null, avatarSeed: template.avatarSeed, avatarColor: template.avatarColor, known: [], turnOn: false } });
+    this.startDraftWait();
+  }
+
+  describe(sentence: string, folder: string, agent: AgentKind): void {
+    this.link.send(draftFromSentenceMessage(sentence, folder, agent));
+    this.store.patch({ drafting: true, draft: null, draftProblem: false, installing: null });
+    this.startDraftWait();
+  }
+
+  saveDraft(): void {
+    const { draft, bots } = this.store.get();
+    if (!draft) return;
+    const seed = Array.from({ length: SEED_LENGTH }, () => SEED_CHARS[Math.floor(Math.random() * SEED_CHARS.length)]).join('');
+    this.save(draft.draft, seed, null, bots);
+    this.store.patch({ draft: null });
+  }
+
+  clearDraft(): void {
+    this.clearDrafter();
+    this.store.patch({ draft: null, drafting: false, draftProblem: false, installing: null });
   }
 
   setTelegram(change: TelegramChange): void {
@@ -412,6 +500,7 @@ export class BotsFeed {
     this.clearWaiter();
     this.clearSayer();
     this.clearRefresher();
+    this.clearDrafter();
     this.stopPolling();
   }
 
@@ -430,11 +519,50 @@ export class BotsFeed {
     if (screen === 'chat') this.link.send({ type: 'botChat', id: selected, limit: CHAT_LIMIT });
   }
 
+  private save(draft: BotDraftBody, avatarSeed: string, avatarColor: string | null, bots: BotView[] | null): void {
+    this.store.patch({ installing: { draft, avatarSeed, avatarColor, known: (bots || []).map(bot => bot.id), turnOn: false } });
+    this.link.send({ type: 'saveBot', bot: draft });
+  }
+
+  private hearDraft(message: BridgeMsg): boolean {
+    const templates = readTemplates(message);
+    if (templates) {
+      this.store.patch({ templates });
+      return true;
+    }
+    const drafted = readDraft(message);
+    if (!drafted) return false;
+    this.clearDrafter();
+    const { installing, bots } = this.store.get();
+    if (installing && !installing.draft) {
+      this.save(drafted.draft, installing.avatarSeed, installing.avatarColor, bots);
+      this.store.patch({ drafting: false });
+      return true;
+    }
+    this.store.patch({ draft: drafted, drafting: false });
+    return true;
+  }
+
+  private hearSaved(message: BridgeMsg): void {
+    const { installing } = this.store.get();
+    if (!installing || !installing.draft || message.type !== 'bot' || installing.known.includes(message.id) || message.name !== installing.draft.name) return;
+    for (const follow of afterSaveMessages(message.id, installing)) this.link.send(follow);
+    this.store.patch({ installing: null });
+    this.link.send({ type: 'bots' });
+  }
+
   private hear(message: BridgeMsg): void {
     if (message.type === 'notice' && (message.tone === 'error' || message.tone === 'warn')) {
+      if (this.store.get().drafting) {
+        this.clearDrafter();
+        this.store.patch({ drafting: false, draftProblem: true, installing: null });
+        return;
+      }
       this.onProblem(message.tone);
       return;
     }
+    if (this.hearDraft(message)) return;
+    this.hearSaved(message);
     const bots = readBots(message);
     if (bots) {
       this.clearWaiter();
@@ -521,6 +649,16 @@ export class BotsFeed {
   private stopPolling(): void {
     if (this.poller) clearInterval(this.poller);
     this.poller = null;
+  }
+
+  private startDraftWait(): void {
+    this.clearDrafter();
+    this.drafter = setTimeout(() => this.store.patch({ drafting: false, draftProblem: true, installing: null }), DRAFT_WAIT_MS);
+  }
+
+  private clearDrafter(): void {
+    if (this.drafter) clearTimeout(this.drafter);
+    this.drafter = null;
   }
 
   private clearWaiter(): void {

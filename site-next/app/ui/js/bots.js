@@ -1,5 +1,5 @@
 import { hubText, t } from './i18n.js';
-import { MAX_EVERY_HOURS, emptyForm as emptyScheduleForm, formOf as scheduleFormOf, parseTime, resultText, resultTone, scheduleOf, whenText } from './routines.js';
+import { MAX_EVERY_HOURS, WEEK_ORDER, emptyForm as emptyScheduleForm, formOf as scheduleFormOf, parseTime, resultText, resultTone, scheduleOf, weekdayName, whenText } from './routines.js';
 import { takesEffort } from './profiles.js';
 
 export const BOTS_TAB = 'bots';
@@ -22,6 +22,10 @@ export const MOODS_SHOWN = ['working', 'waiting', 'failed', 'asleep'];
 export const DEFAULT_CHECK_TIMEOUT = 60;
 export const MAX_CHECK_TIMEOUT = 600;
 export const MAX_CHECK_COMMAND = 1024;
+export const MAX_SENTENCE = 1000;
+export const DRAFT_WAIT_MS = 90_000;
+export const TEMPLATE_CATEGORIES = ['engineering', 'ops', 'research', 'personal'];
+export const ALL_TEMPLATES = 'all';
 
 const CAP_DIGITS = 6;
 const MAX_CAP_WHOLE_DIGITS = 9;
@@ -318,3 +322,98 @@ export function runTotals(bot, now) {
     perRun: priced.length ? priced.reduce((sum, run) => sum + run.cost, 0) / priced.length : 0,
   };
 }
+
+const WORK_WEEK = [1, 2, 3, 4, 5];
+
+export const botTemplatesMessage = () => ({ type: 'botTemplates' });
+export const draftFromSentenceMessage = (sentence, folder, agent) => ({ type: 'draftFromSentence', sentence: sentence.trim(), folder: folder.trim(), agent });
+
+export const templatesOf = (message) => (message && Array.isArray(message.templates) ? message.templates.filter(Boolean) : []);
+
+export const draftReplyOf = (message) => (message && message.draft && Array.isArray(message.notes) ? { draft: message.draft, notes: message.notes } : null);
+
+export function categoryLabel(category) {
+  const labels = { engineering: t('Engineering'), ops: t('Ops'), research: t('Research'), personal: t('Personal') };
+  return Object.hasOwn(labels, category) ? labels[category] : category;
+}
+
+export function categoryCounts(templates) {
+  const counts = TEMPLATE_CATEGORIES.map((category) => ({ category, count: templates.filter((template) => template.category === category).length })).filter((entry) => entry.count > 0);
+  return [{ category: ALL_TEMPLATES, count: templates.length }, ...counts];
+}
+
+export function filterTemplates(templates, category, query) {
+  const words = query.trim().toLowerCase();
+  return templates.filter((template) => {
+    if (category !== ALL_TEMPLATES && template.category !== category) return false;
+    return !words || `${template.name} ${template.description} ${categoryLabel(template.category)}`.toLowerCase().includes(words);
+  });
+}
+
+const clockText = (minutes) => `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`;
+
+export function templateWhen(schedule) {
+  if (!schedule) return t('Manual');
+  if (schedule.kind === 'every') return t('Every {hours}h', { hours: schedule.hours });
+  const time = clockText(schedule.at);
+  if (schedule.kind === 'daily') return t('Daily {time}', { time });
+  const days = WEEK_ORDER.filter((day) => schedule.days.includes(day));
+  if (days.length === WORK_WEEK.length && WORK_WEEK.every((day) => days.includes(day))) return t('Weekdays {time}', { time });
+  if (days.length === 1) {
+    const plural = [t('Sundays'), t('Mondays'), t('Tuesdays'), t('Wednesdays'), t('Thursdays'), t('Fridays'), t('Saturdays')][days[0]];
+    return t('{days} {time}', { days: plural, time });
+  }
+  return t('{days} {time}', { days: days.map(weekdayName).join(', '), time });
+}
+
+export function templateAutonomy(level) {
+  if (level === 'askBefore') return t('Asks before acting');
+  if (level === 'fullAccess') return t('Full access');
+  return t('Own folder only');
+}
+
+export function formFromTemplate(template, agent, folder = '') {
+  const form = emptyForm(agent, folder);
+  const schedule = template.schedule || null;
+  return {
+    ...form,
+    name: template.name,
+    instructions: template.instructions,
+    autonomy: template.autonomy,
+    connectors: [...(template.connectors || [])],
+    scheduled: Boolean(schedule),
+    schedules: schedule ? [scheduleEntry(schedule)] : form.schedules,
+  };
+}
+
+export const formFromDraft = (draft) => formOf({ ...draft, connectors: draft.connectors || [], triggers: draft.triggers || { manual: true, schedules: [] } });
+
+export const afterSaveMessages = (id, saved) => [...(saved.pause ? [pauseBotMessage(id)] : []), avatarMessage(id, saved.avatar)];
+
+export function validateSentence(sentence, folder) {
+  const typed = sentence.trim();
+  if (!typed) return { field: 'sentence', message: t('Describe the bot in one sentence') };
+  if ([...typed].length > MAX_SENTENCE) return { field: 'sentence', message: t('Describe the bot in up to {max} characters', { max: MAX_SENTENCE }) };
+  if (!folder.trim()) return { field: 'folder', message: t('Choose the folder of the bot') };
+  return null;
+}
+
+export function newDescribe(folder, agent) {
+  return { status: 'input', sentence: '', folder, agent, draft: null, notes: [], problem: '' };
+}
+
+export function describeAsk(current) {
+  return { ...current, status: 'thinking', draft: null, notes: [], problem: '' };
+}
+
+export function describeReply(current, message) {
+  if (!current || current.status !== 'thinking' || !message) return current;
+  if (message.type === 'botDraft') {
+    const reply = draftReplyOf(message);
+    return reply ? { ...current, status: 'draft', draft: reply.draft, notes: reply.notes } : current;
+  }
+  if (message.type === 'notice' && (message.tone === 'warn' || message.tone === 'error')) return { ...current, status: 'error', problem: String(message.text || '') };
+  return current;
+}
+
+export const describeTimeout = (current) => (current && current.status === 'thinking' ? { ...current, status: 'error', problem: '' } : current);

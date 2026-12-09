@@ -100,3 +100,7 @@ export const ICON_ARROW_UP_RIGHT = lucideStatic(12, 2.2, '<path d="M7 7h10v10"/>
 export const ICON_PLUG = lucideStatic(14, 2, '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>');
 export const ICON_LINK = lucideStatic(14, 2, '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>');
 export const ICON_LOCK = lucideStatic(14, 2, '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>');
+
+export const ICON_SPARK = lucideStatic(14, 2, '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/>');
+
+export const ICON_TEMPLATE = lucideStatic(16, 2, '<rect width="18" height="18" x="3" y="3" rx="3"/><path d="M8 8.5h8"/><path d="M8 12h8"/><path d="M8 15.5h5"/>');
