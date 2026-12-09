@@ -47,14 +47,14 @@ impl Drafting {
             Save::Always if !json => notes.iter().for_each(|note| eprintln!("note: {note}")),
             Save::Always => {}
         }
-        let saved = call(PhoneMsg::SaveBot { bot: draft })?;
+        let saved = call(PhoneMsg::SaveBot { bot: draft, off: true })?;
         let Some(id) = saved.iter().find_map(|reply| match reply {
             BridgeMsg::Bot(bot) => Some(bot.id),
             _ => None,
         }) else {
             return call::report(&saved, json);
         };
-        let mut followed = call(PhoneMsg::PauseBot { id })?;
+        let mut followed = Vec::new();
         if let Some((seed, color)) = self.avatar {
             let style = AvatarStyle::default();
             followed.extend(call(PhoneMsg::SetBotAvatar { id, seed: Some(seed), color: Some(color), style })?);

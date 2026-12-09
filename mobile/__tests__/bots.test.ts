@@ -35,6 +35,8 @@ import {
   readTemplates,
   recentFolders,
   templateLine,
+  draftLine,
+  isDraftProblem,
   readChat,
   readTelegram,
   runCounts,
@@ -558,6 +560,12 @@ describe('the templates and the draft of a bot on the phone', () => {
     expect(recentFolders([{ cwd: '/a' }, { cwd: '/b' }, { cwd: '/a' }])).toEqual(['/a', '/b']);
   });
 
+  it('describes the schedule, the autonomy and the connectors of a drafted bot', () => {
+    expect(draftLine({ triggers: { manual: true, schedules: [{ kind: 'daily', at: 150 }] }, autonomy: 'askBefore', connectors: ['github', 'sentry'] })).toBe('daily 02:30 · asks first · uses github, sentry');
+    expect(draftLine({ triggers: { manual: true, schedules: [] }, autonomy: 'folderOnly' })).toBe('manual only · own folder');
+    expect(draftLine({ triggers: { manual: true, schedules: [{ kind: 'every', hours: 6 }, { kind: 'daily', at: 60 }] }, autonomy: 'fullAccess', connectors: [] })).toBe('every 6h +1 · full access');
+  });
+
   it('bounds the sentence and needs a folder', () => {
     expect(canDescribe('watch', '/w', false)).toBe(true);
     expect(canDescribe('  ', '/w', false)).toBe(false);
@@ -572,15 +580,14 @@ describe('the templates and the draft of a bot on the phone', () => {
     feed.install(template(), '/w', 'claude');
     expect(sent).toEqual([{ type: 'draftFromTemplate', template: 'pr-review-digest', folder: '/w', agent: 'claude' }]);
     hear({ type: 'botDraft', draft: drafted(), notes: [] });
-    expect(sent[1]).toEqual({ type: 'saveBot', bot: drafted() });
+    expect(sent[1]).toEqual({ type: 'saveBot', bot: drafted(), off: true });
     hear(viewOf(bot({ id: 9, name: 'PR review digest' })));
-    expect(sent.slice(2, 4)).toEqual([{ type: 'pauseBot', id: 9 }, { type: 'setBotAvatar', id: 9, seed: 'pr-digest', color: '#3b93f0' }]);
+    expect(sent.slice(2, 3)).toEqual([{ type: 'setBotAvatar', id: 9, seed: 'pr-digest', color: '#3b93f0' }]);
     expect(feed.store.get()).toMatchObject({ installing: null, drafting: false });
   });
 
-  it('never pauses when the bot is meant to start on', () => {
-    expect(afterSaveMessages(4, { avatarSeed: 's', avatarColor: null, turnOn: true })).toEqual([{ type: 'setBotAvatar', id: 4, seed: 's', color: null }]);
-    expect(afterSaveMessages(4, { avatarSeed: 's', avatarColor: null, turnOn: false })[0]).toEqual({ type: 'pauseBot', id: 4 });
+  it('only gives the saved bot its mascot because the save already left it off', () => {
+    expect(afterSaveMessages(4, { avatarSeed: 's', avatarColor: null })).toEqual([{ type: 'setBotAvatar', id: 4, seed: 's', color: null }]);
   });
 
   it('shows the draft of a sentence for review and saves it off only on confirmation', () => {
@@ -592,21 +599,44 @@ describe('the templates and the draft of a bot on the phone', () => {
     expect(feed.store.get()).toMatchObject({ drafting: false, draft: { notes: ['Review the schedule'] } });
     expect(sent).toHaveLength(1);
     feed.saveDraft();
-    expect(sent[1]).toEqual({ type: 'saveBot', bot: drafted() });
+    expect(sent[1]).toEqual({ type: 'saveBot', bot: drafted(), off: true });
     hear(viewOf(bot({ id: 7, name: 'PR review digest' })));
-    expect(sent[2]).toEqual({ type: 'pauseBot', id: 7 });
-    expect(sent[3]).toMatchObject({ type: 'setBotAvatar', id: 7 });
+    expect(sent[2]).toMatchObject({ type: 'setBotAvatar', id: 7 });
+    expect(sent.some(item => item.type === 'pauseBot')).toBe(false);
   });
 
   it('turns an error or a silent engine into a problem that keeps the sentence', () => {
     const { source, hear } = fake('0.2.63');
     const feed = new BotsFeed(source);
     feed.describe('watch my PRs', '/w', 'claude');
-    hear({ type: 'notice', tone: 'error', text: 'the engine failed' });
+    hear({ type: 'notice', tone: 'error', text: 'claude: the engine failed' });
     expect(feed.store.get()).toMatchObject({ drafting: false, draftProblem: true });
     feed.describe('watch my PRs', '/w', 'claude');
     jest.advanceTimersByTime(DRAFT_WAIT_MS);
     expect(feed.store.get()).toMatchObject({ drafting: false, draftProblem: true });
+  });
+
+  it('keeps drafting when an unrelated notice arrives and clears the install when the save is refused', () => {
+    const { source, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.describe('watch my PRs', '/w', 'claude');
+    hear({ type: 'notice', tone: 'warn', text: 'that session no longer exists' });
+    expect(feed.store.get()).toMatchObject({ drafting: true, draftProblem: false });
+    hear({ type: 'notice', tone: 'warn', text: 'Another draft is still being written. Try again in a moment.' });
+    expect(feed.store.get()).toMatchObject({ drafting: false, draftProblem: true });
+    feed.install(template(), '/w', 'claude');
+    hear({ type: 'botDraft', draft: drafted(), notes: [] });
+    expect(feed.store.get().installing).not.toBeNull();
+    hear({ type: 'notice', tone: 'warn', text: 'there is already a bot with that name' });
+    expect(feed.store.get().installing).toBeNull();
+  });
+
+  it('knows the notices of the core that end a draft', () => {
+    for (const text of ['describe the bot you want in a sentence', 'the agent did not answer with a bot description', 'the agent proposed a schedule that does not fit: it has no time', 'Another draft is still being written. Try again in a moment.', 'claude did not answer within 60 s', 'codex: no credits', 'give the bot a name', 'that template does not exist']) {
+      expect(isDraftProblem(text, text.startsWith('codex') ? 'codex' : 'claude')).toBe(true);
+    }
+    for (const text of ['that session no longer exists', 'the bot did not answer in time', 'there is already a bot with that name']) expect(isDraftProblem(text, 'claude')).toBe(false);
+    expect(isDraftProblem('claude: failed', null)).toBe(false);
   });
 
   it('opens the templates only on a desktop that answers and asks for them once', () => {
@@ -618,13 +648,14 @@ describe('the templates and the draft of a bot on the phone', () => {
     expect(sent.filter(item => item.type === 'botTemplates')).toHaveLength(1);
   });
 
-  it('tells in the screens that each draft is one call to the engine and that the bot starts off', () => {
+  it('tells in the screens that each draft is one call to the chosen agent and that the bot starts off', () => {
     const { readFileSync } = jest.requireActual<{ readFileSync(path: string, encoding: 'utf8'): string }>('fs');
     const { join } = jest.requireActual<{ join(...segments: string[]): string }>('path');
-    expect(DESCRIBE_NOTE).toBe('Each draft uses one call to your orchestrator engine.');
+    expect(DESCRIBE_NOTE).toBe('Each draft uses one call to the chosen agent.');
     expect(INSTALL_NOTE).toBe('Created turned off. Turn it on from your bots list.');
     const screen = readFileSync(join(__dirname, '..', 'src', 'screens', 'device', 'Templates.tsx'), 'utf8');
     expect(screen).toContain('{DESCRIBE_NOTE}');
+    expect(screen).toContain('{draftLine(draft.draft)}');
     expect(screen).toContain('{INSTALL_NOTE}');
   });
 });

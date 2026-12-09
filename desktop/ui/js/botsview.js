@@ -22,7 +22,7 @@ import {
   ALL_TEMPLATES, AUTONOMY_LEVELS, AVATAR_STYLES, BOTS_REFRESH_MS, BOTS_TAB, CANDIDATES, CHAT_POLL_MS, DRAFT_WAIT_MS, MAX_BOTS, MAX_BOT_FOLDER, MAX_BOT_NAME, MAX_BOT_SCHEDULES, MAX_CHECK_COMMAND, MAX_CHECK_TIMEOUT, MAX_SENTENCE, MOODS_SHOWN,
   afterSaveMessages, approveBotMessage, autonomyChip, autonomyHint, autonomyText, avatarMessage, botMessage, botMood, botTemplatesMessage, botsMessage, botsOf, capShare, categoryCounts, categoryLabel, chatBlocked, chatHint, chatMessage, clearChatMessage, confinementWarning, deleteBotMessage,
   denyBotMessage, describeAsk, describeReply, describeTimeout, draftFromSentenceMessage, emptyForm, filterTemplates, formFromDraft, formFromTemplate, formOf, isPaused, lastLine, mergeChat, needsCount, needsYou, newDescribe, newScheduleEntry, pauseBotMessage, resumeBotMessage, runBotMessage, runGlyph, runTotals, sayMessage,
-  saveBotMessage, scheduleLine, statusColor, templateAutonomy, templateWhen, templatesOf, thinking, triggerText, updateBotMessage, validateForm, validateSay, validateSentence,
+  saveBotMessage, saveOffCapable, scheduleLine, statusColor, templateAutonomy, templateWhen, templatesOf, thinking, triggerText, updateBotMessage, validateForm, validateSay, validateSentence,
 } from './bots.js';
 
 const TONES = { good: 't-green', bad: 't-red', busy: 't-working', waiting: 't-yellow', quiet: 't-faint' };
@@ -710,8 +710,10 @@ function saveEditor() {
     if (control) control.focus();
     return;
   }
-  saving = { id, name: form.name.trim(), updatedAt: bot ? bot.updatedAt : 0, known: store.list.map((one) => one.id), touched: editor.touched, avatar: { ...editor.avatar }, pause: Boolean(editor.source) && !editor.turnOn };
-  send(id === null ? saveBotMessage(form) : updateBotMessage(id, form));
+  const off = Boolean(editor.source) && !editor.turnOn;
+  const atomic = saveOffCapable(state.version, remote());
+  saving = { id, name: form.name.trim(), updatedAt: bot ? bot.updatedAt : 0, known: store.list.map((one) => one.id), touched: editor.touched, avatar: { ...editor.avatar }, pause: off && !atomic };
+  send(id === null ? saveBotMessage(form, off && atomic) : updateBotMessage(id, form));
   ask(id === null ? null : id);
 }
 
@@ -996,7 +998,7 @@ function openNewBotMenu(event) {
   frame.moveTo(box.right - frame.width, box.bottom + NEW_MENU_GAP);
 }
 
-const engineNote = () => h('p', { class: 'describe-engine' }, svg(ICON_NOTICE), h('span', null, t('Each draft uses one call to your orchestrator engine.')));
+const engineNote = () => h('p', { class: 'describe-engine' }, svg(ICON_NOTICE), h('span', null, t('Each draft uses one call to the chosen agent.')));
 
 const capitalized = (text) => (text ? text.charAt(0).toUpperCase() + text.slice(1) : text);
 

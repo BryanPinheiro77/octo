@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ALL_TEMPLATES, canDescribe, DESCRIBE_NOTE, filterTemplates, INSTALL_NOTE, MAX_SENTENCE, nameColor, templateLine } from '../../core/bots';
+import { ALL_TEMPLATES, canDescribe, DESCRIBE_NOTE, draftLine, filterTemplates, INSTALL_NOTE, MAX_SENTENCE, nameColor, templateLine } from '../../core/bots';
 import type { BotsFeed } from '../../core/bots';
 import type { AgentKind, Template, TemplateCategory } from '../../core/protocol';
 import { useStore } from '../../core/store';
@@ -150,6 +150,7 @@ function DescribeBody({ feed, folders, agent }: { feed: BotsFeed; folders: strin
         <SheetScroll>
           <Text style={s.draftName}>{draft.draft.name}</Text>
           <Text style={s.draftText}>{`${draft.draft.agent} · ${draft.draft.folder}`}</Text>
+          <Text style={s.draftText}>{draftLine(draft.draft)}</Text>
           <Text style={s.draftText} numberOfLines={6}>
             {draft.draft.instructions}
           </Text>

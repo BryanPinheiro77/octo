@@ -7368,6 +7368,21 @@ test('a bot saved from a template or a sentence starts off unless it is turned o
   assert.equal(on[0].seed, 'pr-digest');
 });
 
+test('a bot saved off is one saveBot with off, and an older remote computer still gets the pause after', async () => {
+  const bots = await import('../js/bots.js');
+  const form = bots.formOf(botView());
+  assert.equal(bots.saveBotMessage(form, true).off, true);
+  assert.equal(bots.saveBotMessage(form).off, false);
+  assert.equal(bots.saveOffCapable('0.2.50', false), true, 'this computer always answers');
+  assert.equal(bots.saveOffCapable('0.2.63', true), true);
+  assert.equal(bots.saveOffCapable('0.2.62', true), false);
+  assert.equal(bots.saveOffCapable(undefined, true), false);
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  assert.match(view, /const off = Boolean\(editor\.source\) && !editor\.turnOn;\n\s*const atomic = saveOffCapable\(state\.version, remote\(\)\);/);
+  assert.match(view, /pause: off && !atomic/);
+  assert.match(view, /saveBotMessage\(form, off && atomic\)/);
+});
+
 test('the describe dialog goes from input to thinking to a draft or an error', async () => {
   const bots = await import('../js/bots.js');
   const start = bots.newDescribe('/w', 'claude');
@@ -7377,8 +7392,14 @@ test('the describe dialog goes from input to thinking to a draft or an error', a
   assert.equal(thinking.status, 'thinking');
   const draft = bots.describeReply(thinking, { type: 'botDraft', draft: { name: 'PRs' }, notes: ['Check the schedule'] });
   assert.deepEqual([draft.status, draft.draft.name, draft.notes], ['draft', 'PRs', ['Check the schedule']]);
-  const failed = bots.describeReply(thinking, { type: 'notice', tone: 'error', text: 'the engine failed' });
-  assert.deepEqual([failed.status, failed.problem, failed.sentence], ['error', 'the engine failed', 'watch my PRs']);
+  const failed = bots.describeReply(thinking, { type: 'notice', tone: 'error', text: 'claude: the engine failed' });
+  assert.deepEqual([failed.status, failed.problem, failed.sentence], ['error', 'claude: the engine failed', 'watch my PRs']);
+  for (const text of ['the agent did not answer with a bot description', 'Another draft is still being written. Try again in a moment.', 'describe the bot you want in a sentence', 'claude did not answer within 60 s']) {
+    assert.equal(bots.describeReply(thinking, { type: 'notice', tone: 'warn', text }).status, 'error', text);
+  }
+  for (const text of ['that session no longer exists', 'there is already a bot with that name']) {
+    assert.equal(bots.describeReply(thinking, { type: 'notice', tone: 'warn', text }), thinking, text);
+  }
   assert.equal(bots.describeReply(thinking, { type: 'notice', tone: 'info', text: 'x' }), thinking);
   assert.equal(bots.describeTimeout(thinking).status, 'error');
   assert.equal(bots.describeTimeout(draft), draft);
@@ -7391,9 +7412,8 @@ test('the templates, the describe dialog and the New bot menu are wired and say 
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   assert.match(main, /case 'botTemplates':\n\s*onBotTemplates\(message\);/);
   assert.match(main, /case 'botDraft':\n\s*onBotDraft\(message\);/);
-  assert.match(view, /Each draft uses one call to your orchestrator engine\./);
+  assert.match(view, /Each draft uses one call to the chosen agent\./);
   assert.match(view, /afterSaveMessages\(view\.id, done\)/);
-  assert.match(view, /pause: Boolean\(editor\.source\) && !editor\.turnOn/);
   assert.match(view, /send\(botTemplatesMessage\(\)\)/);
   assert.match(view, /openMenu\(anchor, newBotItems\(\), false/);
   for (const rule of ['\\.tpl-grid', '\\.tpl-card', '\\.describe-dialog::backdrop', '\\.describe-error', '\\.menu\\.bots-new-menu', '\\.bots-source']) assert.match(css, new RegExp(rule));
@@ -7407,6 +7427,6 @@ function describeEngineCalls(view) {
 
 test('the new strings have Portuguese and the engine note is translated', async () => {
   const { PT } = await import('../js/i18n.js');
-  assert.equal(PT['Each draft uses one call to your orchestrator engine.'], 'Cada rascunho usa uma chamada ao motor do seu orquestrador.');
+  assert.equal(PT['Each draft uses one call to the chosen agent.'], 'Cada rascunho usa uma chamada ao agente escolhido.');
   for (const text of ['Use template', 'Describe it', 'Draft it', 'Edit and save', 'Turn on after saving', 'No apps needed', 'Could not draft the bot. Nothing was created.']) assert.ok(Object.hasOwn(PT, text), text);
 });

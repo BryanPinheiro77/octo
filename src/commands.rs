@@ -1182,7 +1182,7 @@ mod tests {
 
     #[test]
     fn bot_flags_build_the_whole_draft_of_the_core() {
-        let PhoneMsg::SaveBot { bot } = message(&[
+        let PhoneMsg::SaveBot { bot, .. } = message(&[
             "bot",
             "add",
             "nightly",
@@ -1242,7 +1242,7 @@ mod tests {
             ]
         );
         assert_eq!(bot.connectors, ["slack", "github"]);
-        let PhoneMsg::SaveBot { bot } = message(&["bot", "add", "plain"]) else { panic!("not a save") };
+        let PhoneMsg::SaveBot { bot, .. } = message(&["bot", "add", "plain"]) else { panic!("not a save") };
         assert!(bot.memory && bot.triggers.manual && bot.triggers.schedules.is_empty());
         assert_eq!(
             (bot.agent, bot.autonomy, bot.daily_cap, bot.missed),
@@ -1261,7 +1261,9 @@ mod tests {
             (".5", 500_000),
             ("12.345678", 12_345_678),
         ] {
-            let PhoneMsg::SaveBot { bot } = message(&["bot", "add", "a", "--cap", given]) else { panic!("not a save") };
+            let PhoneMsg::SaveBot { bot, .. } = message(&["bot", "add", "a", "--cap", given]) else {
+                panic!("not a save")
+            };
             assert_eq!(bot.daily_cap, Some(micros), "{given}");
         }
         for given in ["", ".", "-1", "1.2.3", "1,5", "ten", "0.0000001", "99999999999999999999", "1e3"] {
@@ -1353,6 +1355,35 @@ mod tests {
         ] {
             assert!(Probe::try_parse_from(std::iter::once("octo").chain(args.iter().copied())).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn a_drafted_bot_is_saved_off_with_one_save_message_and_never_paused_afterwards() {
+        let sent = std::cell::RefCell::new(Vec::new());
+        let call = |message: PhoneMsg| {
+            sent.borrow_mut().push(message.clone());
+            Ok(match message {
+                PhoneMsg::DraftFromTemplate { .. } => {
+                    vec![BridgeMsg::BotDraft {
+                        draft: crate::bots::Draft::new("n", "i", AgentKind::Claude, "/w"),
+                        notes: Vec::new(),
+                    }]
+                }
+                PhoneMsg::SaveBot { .. } => vec![BridgeMsg::Bot(Box::new(bot_view_of(7)))],
+                _ => Vec::new(),
+            })
+        };
+        let Request::Draft(drafting) =
+            parsed(&["bot", "add", "--template", "standup-summary", "-C", "/w", "--yes"]).unwrap()
+        else {
+            panic!("not a draft")
+        };
+        drafting.run(call, true).unwrap();
+        let sent = sent.into_inner();
+        let saves = sent.iter().filter(|message| matches!(message, PhoneMsg::SaveBot { off: true, .. })).count();
+        assert_eq!(saves, 1);
+        assert!(sent.iter().all(|message| !matches!(message, PhoneMsg::PauseBot { .. })), "{sent:?}");
+        assert!(sent.contains(&PhoneMsg::Bot { id: 7 }));
     }
 
     fn bot_view_of(id: u64) -> BotView {
@@ -1512,14 +1543,15 @@ mod tests {
 
     #[test]
     fn a_bot_check_is_set_with_its_timeout_kept_or_changed_and_removed_and_a_run_can_skip_it() {
-        let PhoneMsg::SaveBot { bot } = message(&["bot", "add", "a", "--check", "./watch.sh", "--check-timeout", "90"])
+        let PhoneMsg::SaveBot { bot, .. } =
+            message(&["bot", "add", "a", "--check", "./watch.sh", "--check-timeout", "90"])
         else {
             panic!("not a save")
         };
         assert_eq!(bot.check, Some(crate::botcheck::Check { command: "./watch.sh".into(), timeout_secs: 90 }));
-        let PhoneMsg::SaveBot { bot } = message(&["bot", "add", "a", "--check", "./watch.sh"]) else { panic!() };
+        let PhoneMsg::SaveBot { bot, .. } = message(&["bot", "add", "a", "--check", "./watch.sh"]) else { panic!() };
         assert_eq!(bot.check.map(|check| check.timeout_secs), Some(crate::botcheck::DEFAULT_TIMEOUT_SECS));
-        let PhoneMsg::SaveBot { bot } = message(&["bot", "add", "a"]) else { panic!() };
+        let PhoneMsg::SaveBot { bot, .. } = message(&["bot", "add", "a"]) else { panic!() };
         assert_eq!(bot.check, None);
         let current = |check: Option<crate::botcheck::Check>| BotView { check, ..bot_view_of(4) };
         let resolve = |view: BotView, args: &[&str]| {

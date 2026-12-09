@@ -159,6 +159,8 @@ pub enum PhoneMsg {
     },
     SaveBot {
         bot: bots::Draft,
+        #[serde(default)]
+        off: bool,
     },
     UpdateBot {
         id: u64,
@@ -1431,7 +1433,7 @@ mod tests {
             (r#"{"type":"bot","id":2}"#, PhoneMsg::Bot { id: 2 }),
             (
                 r#"{"type":"saveBot","bot":{"name":"Nightly","instructions":"update deps","agent":"claude","folder":"/w"}}"#,
-                PhoneMsg::SaveBot { bot: bot_draft() },
+                PhoneMsg::SaveBot { bot: bot_draft(), off: false },
             ),
             (
                 r#"{"type":"updateBot","id":2,"bot":{"name":"Nightly","instructions":"update deps","agent":"claude","folder":"/w"}}"#,
@@ -2076,7 +2078,7 @@ mod tests {
 
     #[test]
     fn a_bot_draft_without_options_reads_with_the_defaults_of_the_core() {
-        let PhoneMsg::SaveBot { bot } = serde_json::from_str::<PhoneMsg>(
+        let PhoneMsg::SaveBot { bot, off } = serde_json::from_str::<PhoneMsg>(
             r#"{"type":"saveBot","bot":{"name":"a","instructions":"x","agent":"claude","folder":"/w"}}"#,
         )
         .unwrap() else {
@@ -2084,6 +2086,10 @@ mod tests {
         };
         assert!(bot.memory && bot.triggers.manual && bot.triggers.schedules.is_empty());
         assert_eq!((bot.autonomy, bot.daily_cap, bot.missed), (Autonomy::FolderOnly, None, Missed::Skip));
+        assert!(!off, "a message from an older app saves the bot on");
+        let off_message =
+            r#"{"type":"saveBot","off":true,"bot":{"name":"a","instructions":"x","agent":"claude","folder":"/w"}}"#;
+        assert!(matches!(serde_json::from_str::<PhoneMsg>(off_message).unwrap(), PhoneMsg::SaveBot { off: true, .. }));
     }
 
     #[test]

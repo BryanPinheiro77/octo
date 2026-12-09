@@ -1103,7 +1103,7 @@ export const PT = {
   'Draft release notes every Friday': 'Rascunhar as notas de versão toda sexta',
   'Tell me about new security advisories': 'Me avisar sobre novos avisos de segurança',
   'Nothing is created until you save the draft.': 'Nada é criado até você salvar o rascunho.',
-  'Each draft uses one call to your orchestrator engine.': 'Cada rascunho usa uma chamada ao motor do seu orquestrador.',
+  'Each draft uses one call to the chosen agent.': 'Cada rascunho usa uma chamada ao agente escolhido.',
   'Draft it': 'Rascunhar',
   'Drafting your bot…': 'Rascunhando seu bot…',
   '{agent} · usually under 20 s': '{agent} · costuma levar menos de 20 s',
@@ -1649,8 +1649,8 @@ export const HUB = [
   [/^the agent proposed a schedule that does not fit: (.*)$/, (m) => `o agente propôs um horário que não serve: ${m[1]}`],
   [/^the agent proposed an autonomy level that does not exist$/, () => 'o agente propôs um nível de autonomia que não existe'],
   [/^Ignored the check script and webhook the agent proposed; set them yourself if you want them\.$/, () => 'Ignorei o script de checagem e o webhook que o agente propôs; configure você mesmo se quiser.'],
-  [/^The agent proposed full access, which you did not ask for, so the bot asks before acting\.$/, () => 'O agente propôs acesso total, que você não pediu, então o bot pergunta antes de agir.'],
-  [/^Your sentence asked for full access: review what the bot can do before you turn it on\.$/, () => 'Sua frase pediu acesso total: revise o que o bot pode fazer antes de ligá-lo.'],
+  [/^The agent proposed full access, so the bot asks before acting\. Choose Full access in the editor if you want it\.$/, () => 'O agente propôs acesso total, então o bot pergunta antes de agir. Escolha Acesso total no editor se você quiser.'],
+  [/^Another draft is still being written\. Try again in a moment\.$/, () => 'Outro rascunho ainda está sendo escrito. Tente de novo em instantes.'],
   [/^Left out connectors that do not exist: (.*)\.$/, (m) => `Conectores que não existem foram deixados de fora: ${m[1]}.`],
 ];
 

@@ -6,7 +6,8 @@ import type { DeviceLink } from './link';
 import type { MascotMood } from './mascot';
 import { colorOf } from './mascot';
 import { canSayGroup, groupSayMessage, readGroup, readGroupChat, readGroups } from './groups';
-import type { AgentKind, BotDraftBody, BotMessage, BotRun, BotRunTrigger, BotSchedule, BotView, BridgeMsg, GroupMessage, GroupView, PhoneMsg, TelegramMsg, Template, TemplateCategory, Tone } from './protocol';
+import { label } from './agents';
+import type { AgentKind, BotAutonomy, BotDraftBody, BotMessage, BotRun, BotRunTrigger, BotSchedule, BotView, BridgeMsg, GroupMessage, GroupView, PhoneMsg, TelegramMsg, Template, TemplateCategory, Tone } from './protocol';
 import { money } from './spend';
 import { Store } from './store';
 
@@ -73,11 +74,22 @@ export const MAX_SAY_CHARS = 8000;
 
 const INITIAL: BotsState = { screen: null, status: 'loading', bots: null, selected: null, detail: null, chat: null, sending: false, groups: null, selectedGroup: null, groupDetail: null, groupChat: null, telegram: null, templates: null, draft: null, drafting: false, draftProblem: false, installing: null };
 
-export const DESCRIBE_NOTE = 'Each draft uses one call to your orchestrator engine.';
+export const DESCRIBE_NOTE = 'Each draft uses one call to the chosen agent.';
 export const INSTALL_NOTE = 'Created turned off. Turn it on from your bots list.';
 export const MAX_SENTENCE = 1000;
 export const ALL_TEMPLATES = 'all';
 export const DRAFT_WAIT_MS = 90000;
+const DRAFT_PROBLEMS: RegExp[] = [
+  /^describe the bot /,
+  /^the agent (did not answer with a bot description|proposed )/,
+  /^another draft is still being written/i,
+  /^that template does not exist/,
+  /^(give the bot a name|a bot name can have|choose the folder of the bot|that folder path is too long|write what the bot should do|the instructions can have|a bot needs an AI agent|that (model name|effort level|connector name) is not valid|that agent has no effort setting|choose when the bot runs|a bot can have up to|the daily spending cap)/,
+];
+
+export function isDraftProblem(text: string, agent: AgentKind | null): boolean {
+  return DRAFT_PROBLEMS.some(rule => rule.test(text)) || (agent !== null && text.startsWith(label(agent)));
+}
 
 export function botsCapable(version: string | null): boolean {
   return atLeast(version, BOTS_SINCE);
@@ -116,14 +128,22 @@ export function filterTemplates(templates: Template[], category: TemplateCategor
   return category === ALL_TEMPLATES ? templates : templates.filter(template => template.category === category);
 }
 
-export function templateLine(template: Pick<Template, 'schedule' | 'autonomy'>): string {
-  const when = template.schedule ? scheduleText(template.schedule) : 'manual';
-  const level = template.autonomy === 'askBefore' ? 'asks first' : template.autonomy === 'fullAccess' ? 'full access' : 'own folder';
-  return `${when} · ${level}`;
+function autonomyLine(autonomy: BotAutonomy): string {
+  return autonomy === 'askBefore' ? 'asks first' : autonomy === 'fullAccess' ? 'full access' : 'own folder';
 }
 
-export function afterSaveMessages(id: number, install: Pick<Install, 'avatarSeed' | 'avatarColor' | 'turnOn'>): PhoneMsg[] {
-  return [...(install.turnOn ? [] : [botAction('pauseBot', id)]), { type: 'setBotAvatar', id, seed: install.avatarSeed, color: install.avatarColor }];
+export function templateLine(template: Pick<Template, 'schedule' | 'autonomy'>): string {
+  const when = template.schedule ? scheduleText(template.schedule) : 'manual';
+  return `${when} · ${autonomyLine(template.autonomy)}`;
+}
+
+export function draftLine(draft: Pick<BotDraftBody, 'triggers' | 'autonomy' | 'connectors'>): string {
+  const line = `${triggerText(draft)} · ${autonomyLine(draft.autonomy)}`;
+  return draft.connectors && draft.connectors.length ? `${line} · uses ${draft.connectors.join(', ')}` : line;
+}
+
+export function afterSaveMessages(id: number, install: Pick<Install, 'avatarSeed' | 'avatarColor'>): PhoneMsg[] {
+  return [{ type: 'setBotAvatar', id, seed: install.avatarSeed, color: install.avatarColor }];
 }
 
 export function sayMessage(id: number, text: string): PhoneMsg {
@@ -269,7 +289,7 @@ function scheduleText(schedule: BotSchedule): string {
   return `${work ? 'weekdays' : days.map(day => WEEKDAYS[day]).join(', ')} ${clock(schedule.at)}`;
 }
 
-export function triggerText(bot: BotView): string {
+export function triggerText(bot: Pick<BotView, 'triggers'>): string {
   const [first, ...more] = bot.triggers.schedules;
   if (!first) return 'manual only';
   return more.length ? `${scheduleText(first)} +${more.length}` : scheduleText(first);
@@ -348,6 +368,7 @@ export class BotsFeed {
   private sayer: ReturnType<typeof setTimeout> | null = null;
   private refresher: ReturnType<typeof setTimeout> | null = null;
   private drafter: ReturnType<typeof setTimeout> | null = null;
+  private draftAgent: AgentKind | null = null;
   private poller: ReturnType<typeof setInterval> | null = null;
   private readonly unlisten: () => void;
   private readonly appState: { remove(): void };
@@ -434,12 +455,14 @@ export class BotsFeed {
   }
 
   install(template: Template, folder: string, agent: AgentKind): void {
+    this.draftAgent = agent;
     this.link.send(draftFromTemplateMessage(template.id, folder, agent));
     this.store.patch({ drafting: true, draftProblem: false, installing: { draft: null, avatarSeed: template.avatarSeed, avatarColor: template.avatarColor, known: [], turnOn: false } });
     this.startDraftWait();
   }
 
   describe(sentence: string, folder: string, agent: AgentKind): void {
+    this.draftAgent = agent;
     this.link.send(draftFromSentenceMessage(sentence, folder, agent));
     this.store.patch({ drafting: true, draft: null, draftProblem: false, installing: null });
     this.startDraftWait();
@@ -520,8 +543,9 @@ export class BotsFeed {
   }
 
   private save(draft: BotDraftBody, avatarSeed: string, avatarColor: string | null, bots: BotView[] | null): void {
-    this.store.patch({ installing: { draft, avatarSeed, avatarColor, known: (bots || []).map(bot => bot.id), turnOn: false } });
-    this.link.send({ type: 'saveBot', bot: draft });
+    const install: Install = { draft, avatarSeed, avatarColor, known: (bots || []).map(bot => bot.id), turnOn: false };
+    this.store.patch({ installing: install });
+    this.link.send({ type: 'saveBot', bot: draft, off: !install.turnOn });
   }
 
   private hearDraft(message: BridgeMsg): boolean {
@@ -553,11 +577,13 @@ export class BotsFeed {
 
   private hear(message: BridgeMsg): void {
     if (message.type === 'notice' && (message.tone === 'error' || message.tone === 'warn')) {
-      if (this.store.get().drafting) {
+      const { drafting, installing } = this.store.get();
+      if (drafting && isDraftProblem(message.text, this.draftAgent)) {
         this.clearDrafter();
         this.store.patch({ drafting: false, draftProblem: true, installing: null });
         return;
       }
+      if (installing && installing.draft) this.store.patch({ installing: null });
       this.onProblem(message.tone);
       return;
     }

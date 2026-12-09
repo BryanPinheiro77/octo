@@ -529,7 +529,7 @@ export type PhoneMsg =
   | { type: 'botTemplates' }
   | { type: 'draftFromTemplate'; template: string; folder: string; agent: AgentKind }
   | { type: 'draftFromSentence'; sentence: string; folder: string; agent: AgentKind }
-  | { type: 'saveBot'; bot: BotDraftBody }
+  | { type: 'saveBot'; bot: BotDraftBody; off?: boolean }
   | { type: 'setBotAvatar'; id: number; seed?: string | null; color?: string | null }
   | { type: 'bot'; id: number }
   | { type: 'runBot' | 'pauseBot' | 'resumeBot' | 'approveBot' | 'denyBot' | 'botChatClear'; id: number }

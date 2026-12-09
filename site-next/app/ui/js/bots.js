@@ -1,3 +1,4 @@
+import { label, versionAtLeast } from './format.js';
 import { hubText, t } from './i18n.js';
 import { MAX_EVERY_HOURS, WEEK_ORDER, emptyForm as emptyScheduleForm, formOf as scheduleFormOf, parseTime, resultText, resultTone, scheduleOf, weekdayName, whenText } from './routines.js';
 import { takesEffort } from './profiles.js';
@@ -224,7 +225,9 @@ export function validateForm(form, bots = [], editing = null) {
   return checkProblem(form);
 }
 
-export const saveBotMessage = (form) => ({ type: 'saveBot', bot: draftOf(form) });
+export const SAVE_OFF_SINCE = '0.2.63';
+export const saveOffCapable = (version, remote) => !remote || versionAtLeast(version, SAVE_OFF_SINCE);
+export const saveBotMessage = (form, off = false) => ({ type: 'saveBot', bot: draftOf(form), off });
 export const updateBotMessage = (id, form) => ({ type: 'updateBot', id, bot: draftOf(form) });
 export const deleteBotMessage = (id) => ({ type: 'deleteBot', id });
 export const runBotMessage = (id) => ({ type: 'runBot', id });
@@ -406,13 +409,22 @@ export function describeAsk(current) {
   return { ...current, status: 'thinking', draft: null, notes: [], problem: '' };
 }
 
+const DRAFT_PROBLEMS = [
+  /^describe the bot /,
+  /^the agent (did not answer with a bot description|proposed )/,
+  /^another draft is still being written/i,
+  /^(give the bot a name|a bot name can have|choose the folder of the bot|that folder path is too long|write what the bot should do|the instructions can have|a bot needs an AI agent|that (model name|effort level|connector name) is not valid|that agent has no effort setting|choose when the bot runs|a bot can have up to|the daily spending cap)/,
+];
+
+export const isDraftProblem = (text, agent) => DRAFT_PROBLEMS.some((rule) => rule.test(text)) || Boolean(agent && text.startsWith(label(agent)));
+
 export function describeReply(current, message) {
   if (!current || current.status !== 'thinking' || !message) return current;
   if (message.type === 'botDraft') {
     const reply = draftReplyOf(message);
     return reply ? { ...current, status: 'draft', draft: reply.draft, notes: reply.notes } : current;
   }
-  if (message.type === 'notice' && (message.tone === 'warn' || message.tone === 'error')) return { ...current, status: 'error', problem: String(message.text || '') };
+  if (message.type === 'notice' && (message.tone === 'warn' || message.tone === 'error') && isDraftProblem(String(message.text || ''), current.agent)) return { ...current, status: 'error', problem: String(message.text || '') };
   return current;
 }
 

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
@@ -474,6 +474,7 @@ pub struct Hub {
     wake: Condvar,
     orchestrator: OnceLock<Arc<Orchestrator>>,
     serving: AtomicBool,
+    drafting: AtomicUsize,
     serving_lock: Mutex<Option<relay::Presence>>,
     follower: Mutex<Follower>,
     mutes: Mutex<Remembered>,
@@ -560,6 +561,7 @@ impl Hub {
             wake: Condvar::new(),
             orchestrator: orchestrator.map(OnceLock::from).unwrap_or_default(),
             serving: AtomicBool::new(serving),
+            drafting: AtomicUsize::new(0),
             serving_lock: Mutex::new(None),
             follower: Mutex::new(Follower::default()),
             jobs: Jobs::default(),
@@ -988,10 +990,16 @@ impl Hub {
         }
     }
 
-    pub fn save_bot(&self, draft: &bots::Draft) -> Result<u64, String> {
+    pub fn save_bot(&self, draft: &bots::Draft, off: bool) -> Result<u64, String> {
         self.check_place(draft.agent, &draft.folder)?;
         let now = now_ms();
-        self.change_bots(|bots| bots.add(draft, now, &local_offset_ms))
+        self.change_bots(|bots| {
+            let id = bots.add(draft, now, &local_offset_ms)?;
+            if off {
+                bots.set_enabled(id, false, now, &local_offset_ms)?;
+            }
+            Ok(id)
+        })
     }
 
     pub fn update_bot(&self, id: u64, draft: &bots::Draft) -> Result<(), String> {
@@ -7032,11 +7040,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orkai-hub-bot-norepo-{}-{}", std::process::id(), now_ms()));
         let (_store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
         let plain = plain_nightly(&dir, AgentKind::Claude);
-        let refused = hub.save_bot(&bots::Draft::from_routine(&plain)).unwrap_err();
+        let refused = hub.save_bot(&bots::Draft::from_routine(&plain), false).unwrap_err();
         assert!(refused.ends_with("is not inside a git repository"), "{refused}");
         assert!(hub.save_routine(&plain).unwrap_err().ends_with("is not inside a git repository"));
         assert!(hub.bots().bots().is_empty());
-        hub.save_bot(&bots::Draft::from_routine(&nightly(&dir, AgentKind::Claude))).unwrap();
+        hub.save_bot(&bots::Draft::from_routine(&nightly(&dir, AgentKind::Claude)), false).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7046,15 +7054,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (_store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
         let draft = bots::Draft { daily_cap: Some(2_500_000), ..bot_draft(&dir, AgentKind::Claude) };
-        let id = hub.save_bot(&draft).unwrap();
-        assert!(hub.save_bot(&draft).is_err(), "a repeated name changes nothing");
+        let id = hub.save_bot(&draft, false).unwrap();
+        assert!(hub.save_bot(&draft, false).is_err(), "a repeated name changes nothing");
         assert!(
-            hub.save_bot(&bots::Draft { agent: AgentKind::Codex, ..draft.clone() })
+            hub.save_bot(&bots::Draft { agent: AgentKind::Codex, ..draft.clone() }, false)
                 .unwrap_err()
                 .contains("not installed")
         );
         assert!(
-            hub.save_bot(&bots::Draft { folder: dir.join("nowhere").to_string_lossy().into(), ..draft.clone() })
+            hub.save_bot(&bots::Draft { folder: dir.join("nowhere").to_string_lossy().into(), ..draft.clone() }, false)
                 .is_err()
         );
         hub.update_bot(id, &bots::Draft { name: "Weekly".into(), memory: false, ..draft.clone() }).unwrap();
@@ -7067,6 +7075,38 @@ mod tests {
         assert!(resumed.enabled && resumed.paused_until.is_none());
         assert!(hub.resume_bot(id + 1).is_err());
         assert_eq!(hub.bot_views().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bot_saved_off_never_runs_has_no_next_due_and_gets_one_when_resumed() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-bot-off-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (_store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let scheduled = bots::Triggers { manual: true, schedules: vec![routines::Schedule::Every { hours: 1 }] };
+        let draft = bots::Draft { triggers: scheduled, ..bot_draft(&dir, AgentKind::Claude) };
+        let off = hub.save_bot(&bots::Draft { name: "Off".into(), ..draft.clone() }, true).unwrap();
+        let on = hub.save_bot(&bots::Draft { name: "On".into(), ..draft.clone() }, false).unwrap();
+        let (off_view, on_view) = (hub.bot_view(off).unwrap(), hub.bot_view(on).unwrap());
+        assert_eq!((off_view.enabled, off_view.next_due), (false, None));
+        assert_eq!(off_view.triggers.schedules.len(), 1, "the schedule is kept for when it is turned on");
+        assert!(on_view.enabled && on_view.next_due.is_some());
+        hub.resume_bot(off).unwrap();
+        let resumed = hub.bot_view(off).unwrap();
+        assert!(resumed.enabled && resumed.next_due.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn at_most_two_drafts_are_written_at_once_and_a_finished_one_frees_its_place() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-draft-slots-{}-{}", std::process::id(), now_ms()));
+        let (_store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let first = hub.take_draft_slot().unwrap();
+        let _second = hub.take_draft_slot().unwrap();
+        assert_eq!(hub.take_draft_slot().err().as_deref(), Some(bot_drafts::DRAFT_BUSY));
+        assert_eq!(hub.take_draft_slot().err().as_deref(), Some(bot_drafts::DRAFT_BUSY), "a refusal takes no place");
+        drop(first);
+        assert!(hub.take_draft_slot().is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -210,11 +210,12 @@ pub fn handle_from(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>, ori
             let _ = reply.send(Event::Reply(BridgeMsg::Bots { bots: hub.bot_views() }));
         }
         PhoneMsg::Bot { id } => send_bot(hub, id, reply),
-        PhoneMsg::SaveBot { mut bot } => match bot_check(hub, None, &mut bot, origin).and_then(|()| hub.save_bot(&bot))
-        {
-            Ok(id) => send_bot(hub, id, reply),
-            Err(problem) => notice(reply, Tone::Warn, problem),
-        },
+        PhoneMsg::SaveBot { mut bot, off } => {
+            match bot_check(hub, None, &mut bot, origin).and_then(|()| hub.save_bot(&bot, off)) {
+                Ok(id) => send_bot(hub, id, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
         PhoneMsg::UpdateBot { id, mut bot } => {
             match bot_check(hub, Some(id), &mut bot, origin).and_then(|()| hub.update_bot(id, &bot)) {
                 Ok(()) => send_bot(hub, id, reply),

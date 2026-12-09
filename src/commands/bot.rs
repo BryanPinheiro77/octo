@@ -364,6 +364,7 @@ impl BotCommand {
                     missed: add.missed,
                     check: add.check.command.map(|command| Check::new(&command, add.check.timeout)),
                 },
+                off: false,
             }),
             BotCommand::Edit(edit) => {
                 let schedules = edit.schedules.schedules();
