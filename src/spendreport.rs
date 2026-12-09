@@ -110,6 +110,10 @@ pub struct DayModels {
 #[serde(rename_all = "camelCase")]
 pub struct BotRow {
     pub bot: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub deleted: bool,
     #[serde(flatten)]
     pub total: Use,
 }
@@ -280,7 +284,29 @@ pub fn resolve(from: Option<&str>, to: Option<&str>, days: Option<u32>, today: &
     Ok((from, to.to_string()))
 }
 
-pub fn build(home: &Home, prices: &Prices, from: &str, to: &str, alive: &HashSet<AgentId>) -> io::Result<SpendReport> {
+pub fn agent_cost(home: &Home, prices: &Prices, agent: AgentId, from_ms: u64, to_ms: u64) -> io::Result<(u64, bool)> {
+    let (from, to) = (spend::day_text(from_ms), spend::day_text(to_ms.max(from_ms)));
+    let (mut cost, mut unpriced) = (0u64, false);
+    spend::read(home, &from, &to, |line| {
+        if line.agent != agent {
+            return;
+        }
+        match prices.cost(&line.model, &line.counts) {
+            Some(priced) => cost = cost.saturating_add(priced.total()),
+            None => unpriced = true,
+        }
+    })?;
+    Ok((cost, unpriced))
+}
+
+pub fn build(
+    home: &Home,
+    prices: &Prices,
+    from: &str,
+    to: &str,
+    alive: &HashSet<AgentId>,
+    bot_names: &HashMap<String, String>,
+) -> io::Result<SpendReport> {
     let length = spend::period_days(from, to)?;
     let first = day_number(from)?;
     let mut all = Acc::default();
@@ -360,7 +386,12 @@ pub fn build(home: &Home, prices: &Prices, from: &str, to: &str, alive: &HashSet
                 total,
             }
         }),
-        bots: cut(bots, |bot, total| BotRow { bot, total }),
+        bots: cut(bots, |bot, total| BotRow {
+            name: bot_names.get(&bot).cloned().unwrap_or_default(),
+            deleted: !bot_names.contains_key(&bot),
+            bot,
+            total,
+        }),
         devices: cut(devices, |device, total| DeviceRow { device, total }),
     })
 }
@@ -384,6 +415,7 @@ mod tests {
             agent,
             name: format!("agent-{agent}"),
             kind: AgentKind::Claude,
+            bot: None,
             routine: None,
             project: project.into(),
             device: device.into(),
@@ -433,7 +465,7 @@ mod tests {
     fn every_cut_adds_up_to_the_total() {
         let home = seeded("sums");
         let alive: HashSet<AgentId> = [1, 2].into_iter().collect();
-        let report = build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &alive).unwrap();
+        let report = build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &alive, &HashMap::new()).unwrap();
         let total = &report.totals.total;
         assert_eq!(report.totals.lines, 4);
         assert!(total.cost > 0);
@@ -453,10 +485,50 @@ mod tests {
     }
 
     #[test]
+    fn the_bots_cut_names_each_bot_and_marks_the_deleted_ones() {
+        let home = scratch("bots");
+        let by = |agent, bot: &str| spend::Who { bot: Some(bot.into()), ..who(agent, "octo", "pc") };
+        put(&home, &by(1, "3"), "2026-03-10", "claude-opus-4-7", "a", 1_000_000, 100_000);
+        put(&home, &by(2, "3"), "2026-03-11", "claude-opus-4-7", "b", 1_000_000, 100_000);
+        put(&home, &by(3, "9"), "2026-03-12", "claude-opus-4-7", "c", 500_000, 20_000);
+        put(&home, &who(4, "octo", "pc"), "2026-03-12", "claude-opus-4-7", "d", 500_000, 20_000);
+        let alive: HashSet<AgentId> = [1, 2, 3, 4].into_iter().collect();
+        let names = HashMap::from([("3".to_string(), "Reviewer".to_string())]);
+        let report = build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &alive, &names).unwrap();
+        let rows: Vec<(&str, &str, bool, u64)> = report
+            .bots
+            .rows
+            .iter()
+            .map(|row| (row.bot.as_str(), row.name.as_str(), row.deleted, row.total.runs))
+            .collect();
+        assert_eq!(rows, [("3", "Reviewer", false, 2), ("9", "", true, 1)]);
+        assert_eq!(report.totals.lines, 4, "agents of no bot stay in the totals only");
+    }
+
+    #[test]
+    fn the_cost_of_one_agent_adds_its_lines_at_api_prices_and_flags_a_model_with_no_price() {
+        let home = scratch("agent-cost");
+        put(&home, &who(1, "octo", "pc"), "2026-03-10", "claude-opus-4-7", "a", 1_000_000, 100_000);
+        put(&home, &who(1, "octo", "pc"), "2026-03-11", "claude-opus-4-7", "b", 1_000_000, 100_000);
+        put(&home, &who(2, "octo", "pc"), "2026-03-10", "claude-opus-4-7", "c", 5_000_000, 100_000);
+        let (from, to) = (at("2026-03-10"), at("2026-03-11"));
+        let (cost, unpriced) = agent_cost(&home, &Prices::builtin(), 1, from, to).unwrap();
+        let one = Prices::builtin()
+            .cost("claude-opus-4-7", &Counts { input: 1_000_000, output: 100_000, cache_read: 10, cache_write: 5 })
+            .unwrap()
+            .total();
+        assert_eq!((cost, unpriced), (one * 2, false));
+        assert_eq!(agent_cost(&home, &Prices::builtin(), 1, from, from).unwrap().0, one, "only the days of the run");
+        put(&home, &who(1, "octo", "pc"), "2026-03-11", "mystery-model", "d", 700, 300);
+        assert_eq!(agent_cost(&home, &Prices::builtin(), 1, from, to).unwrap(), (one * 2, true));
+        assert_eq!(agent_cost(&home, &Prices::builtin(), 9, from, to).unwrap(), (0, false));
+    }
+
+    #[test]
     fn an_unknown_model_is_listed_and_left_out_of_the_dollars() {
         let home = seeded("unpriced");
         let alive: HashSet<AgentId> = [1, 2, 3].into_iter().collect();
-        let report = build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &alive).unwrap();
+        let report = build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &alive, &HashMap::new()).unwrap();
         assert_eq!(report.totals.unpriced_models, vec!["mystery-model".to_string()]);
         let mystery = report.models.rows.iter().find(|row| row.model == "mystery-model").unwrap();
         assert!(mystery.total.unpriced);
@@ -471,7 +543,7 @@ mod tests {
     fn an_agent_that_no_longer_exists_is_marked_deleted() {
         let home = seeded("deleted");
         let alive: HashSet<AgentId> = [1, 2].into_iter().collect();
-        let report = build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &alive).unwrap();
+        let report = build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &alive, &HashMap::new()).unwrap();
         let flags: Vec<(AgentId, bool)> = report.agents.rows.iter().map(|row| (row.id, row.deleted)).collect();
         assert!(flags.contains(&(1, false)) && flags.contains(&(2, false)) && flags.contains(&(3, true)));
         let gone = report.agents.rows.iter().find(|row| row.id == 3).unwrap();
@@ -481,7 +553,8 @@ mod tests {
     #[test]
     fn every_day_of_the_period_is_listed_with_zeros_where_nothing_was_spent() {
         let home = seeded("zeros");
-        let report = build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &HashSet::new()).unwrap();
+        let report =
+            build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &HashSet::new(), &HashMap::new()).unwrap();
         let days: Vec<&str> = report.days.iter().map(|row| row.day.as_str()).collect();
         assert_eq!(
             days,
@@ -497,12 +570,12 @@ mod tests {
     fn the_period_is_bounded_and_validated() {
         let home = scratch("bounds");
         let alive = HashSet::new();
-        assert!(build(&home, &Prices::builtin(), "2025-01-01", "2026-03-15", &alive).is_err());
-        assert!(build(&home, &Prices::builtin(), "2026-03-15", "2026-03-14", &alive).is_err());
-        assert!(build(&home, &Prices::builtin(), "yesterday", "2026-03-14", &alive).is_err());
-        let longest = build(&home, &Prices::builtin(), "2025-02-09", "2026-03-15", &alive).unwrap();
+        assert!(build(&home, &Prices::builtin(), "2025-01-01", "2026-03-15", &alive, &HashMap::new()).is_err());
+        assert!(build(&home, &Prices::builtin(), "2026-03-15", "2026-03-14", &alive, &HashMap::new()).is_err());
+        assert!(build(&home, &Prices::builtin(), "yesterday", "2026-03-14", &alive, &HashMap::new()).is_err());
+        let longest = build(&home, &Prices::builtin(), "2025-02-09", "2026-03-15", &alive, &HashMap::new()).unwrap();
         assert_eq!(longest.days.len(), 400);
-        assert!(build(&home, &Prices::builtin(), "2025-02-08", "2026-03-15", &alive).is_err());
+        assert!(build(&home, &Prices::builtin(), "2025-02-08", "2026-03-15", &alive, &HashMap::new()).is_err());
     }
 
     #[test]
@@ -521,7 +594,8 @@ mod tests {
                 1,
             );
         }
-        let report = build(&home, &Prices::builtin(), "2026-03-10", "2026-03-10", &HashSet::new()).unwrap();
+        let report =
+            build(&home, &Prices::builtin(), "2026-03-10", "2026-03-10", &HashSet::new(), &HashMap::new()).unwrap();
         assert_eq!(report.projects.rows.len(), MAX_ROWS);
         let others = report.projects.others.clone().unwrap();
         assert_eq!(others.keys, extra as u64);
@@ -550,7 +624,8 @@ mod tests {
         }
         put(&home, &busy, "2026-03-11", "", "u", 5, 0);
         put(&home, &who(1, "site", "pc"), "2026-03-12", "claude-opus-4-7", "later", 5, 0);
-        let report = build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &HashSet::new()).unwrap();
+        let report =
+            build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &HashSet::new(), &HashMap::new()).unwrap();
         assert_eq!(
             report.day_models.iter().map(|entry| entry.day.as_str()).collect::<Vec<_>>(),
             ["2026-03-10", "2026-03-11", "2026-03-12"]
@@ -596,7 +671,8 @@ mod tests {
     #[test]
     fn the_report_survives_a_round_trip_through_json() {
         let home = seeded("json");
-        let report = build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &HashSet::new()).unwrap();
+        let report =
+            build(&home, &Prices::builtin(), "2026-03-09", "2026-03-15", &HashSet::new(), &HashMap::new()).unwrap();
         let text = serde_json::to_string(&report).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["totals"]["cost"], report.totals.total.cost);

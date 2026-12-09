@@ -1,4 +1,6 @@
-use std::io;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -6,11 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
 use crate::launch::takes_effort;
-use crate::model::AgentKind;
+use crate::model::{AgentId, AgentKind};
 use crate::models;
 use crate::orchestrator::relay;
 use crate::paths::Home;
-use crate::routines::{self, Missed, Offset, Routine, Run, Schedule};
+use crate::routines::{self, Failure, LastRun, Missed, Offset, Routine, Run, RunResult, Schedule, Stamp, Summary};
 use crate::util::now_ms;
 
 pub const FILE: &str = "bots.json";
@@ -25,6 +27,9 @@ pub const MAX_INSTRUCTIONS_BYTES: usize = 32 * 1_024;
 pub const MAX_SCHEDULES: usize = 8;
 pub const MAX_CONNECTORS: usize = 20;
 pub const MAX_CONNECTOR_CHARS: usize = 64;
+pub const MAX_SUMMARY_CHARS: usize = 1_000;
+pub const MAX_MEMORY_BYTES: usize = 16 * 1_024;
+pub const MEMORY_FILE: &str = "memory.md";
 
 const EMPTY_NAME: &str = "give the bot a name";
 const NAME_TOO_LONG: &str = "a bot name can have up to 60 characters";
@@ -43,7 +48,9 @@ const TOO_MANY_CONNECTORS: &str = "a bot can have up to 20 connectors";
 const BAD_CONNECTOR: &str = "that connector name is not valid";
 const TAKEN: &str = "there is already a bot with that name";
 const TOO_MANY: &str = "too many bots; delete some first";
-const UNKNOWN: &str = "that bot no longer exists";
+pub(crate) const UNKNOWN: &str = "that bot no longer exists";
+const BUSY: &str = "that bot is still running";
+const NO_NOTES: &str = "No notes yet.";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -127,6 +134,8 @@ pub struct Bot {
     pub next_due: Option<u64>,
     #[serde(default)]
     pub last_run: Option<u64>,
+    #[serde(skip)]
+    pub seen_due: Option<u64>,
     #[serde(default)]
     pub history: Vec<Run>,
     #[serde(default)]
@@ -135,9 +144,121 @@ pub struct Bot {
     pub updated_at: u64,
 }
 
+impl Draft {
+    pub fn from_routine(routine: &routines::Draft) -> Self {
+        Draft {
+            name: routine.name.clone(),
+            instructions: routine.instruction.clone(),
+            agent: routine.agent,
+            model: None,
+            effort: None,
+            folder: routine.folder.clone(),
+            memory: keeps_memory(),
+            autonomy: Autonomy::default(),
+            triggers: Triggers { manual: true, schedules: vec![routine.schedule.clone()] },
+            connectors: Vec::new(),
+            daily_cap: None,
+            missed: routine.missed,
+        }
+    }
+
+    pub fn over(bot: &Bot, routine: &routines::Draft) -> Self {
+        let same_agent = bot.agent == routine.agent;
+        let mut schedules = bot.triggers.schedules.clone();
+        match schedules.first_mut() {
+            Some(first) => *first = routine.schedule.clone(),
+            None => schedules.push(routine.schedule.clone()),
+        }
+        Draft {
+            name: routine.name.clone(),
+            instructions: routine.instruction.clone(),
+            agent: routine.agent,
+            model: bot.model.clone().filter(|_| same_agent),
+            effort: bot.effort.clone().filter(|_| same_agent),
+            folder: routine.folder.clone(),
+            memory: bot.memory,
+            autonomy: bot.autonomy,
+            triggers: Triggers { manual: bot.triggers.manual, schedules },
+            connectors: bot.connectors.clone(),
+            daily_cap: bot.daily_cap,
+            missed: routine.missed,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub result: RunResult,
+    pub note: String,
+    pub summary: String,
+    pub cost: Option<u64>,
+    pub unpriced: bool,
+}
+
+impl Outcome {
+    pub fn new(result: RunResult, note: String) -> Self {
+        Outcome { result, note, summary: String::new(), cost: None, unpriced: false }
+    }
+}
+
 impl Bot {
     pub fn memory_dir(&self, home: &Home) -> PathBuf {
         home.bot_memory_dir(self.id)
+    }
+
+    pub fn running(&self) -> bool {
+        self.history.iter().any(|run| run.result == RunResult::Running)
+    }
+
+    pub fn due(&self, now: u64) -> bool {
+        self.enabled && self.next_due.is_some_and(|due| due <= now)
+    }
+
+    fn record(&mut self, run: Run) {
+        self.history.insert(0, run);
+        while self.history.len() > routines::MAX_HISTORY {
+            let Some(oldest) = self.history.iter().rposition(|kept| kept.result != RunResult::Running) else { break };
+            self.history.remove(oldest);
+        }
+    }
+
+    fn run_limit(&self) -> u64 {
+        let longest = self.triggers.schedules.iter().map(Schedule::interval).max().unwrap_or(0);
+        (longest * 2).max(routines::MIN_RUN_LIMIT_MS)
+    }
+
+    fn legacy_schedule(&self) -> Schedule {
+        self.triggers.schedules.first().cloned().unwrap_or(Schedule::Every { hours: routines::MAX_EVERY_HOURS })
+    }
+
+    pub fn summary(&self) -> Summary {
+        Summary {
+            id: self.id,
+            name: self.name.clone(),
+            agent: self.agent,
+            enabled: self.enabled,
+            schedule: self.legacy_schedule(),
+            next_due: self.next_due,
+            last: self.history.first().map(|run| LastRun { at: run.at, agent: run.agent, result: run.result }),
+            running: self.running(),
+        }
+    }
+
+    pub fn as_routine(&self) -> Routine {
+        Routine {
+            id: self.id,
+            name: self.name.clone(),
+            folder: self.folder.clone(),
+            agent: self.agent,
+            instruction: self.instructions.clone(),
+            schedule: self.legacy_schedule(),
+            enabled: self.enabled,
+            missed: self.missed,
+            next_due: self.next_due,
+            last_run: self.last_run,
+            seen_due: None,
+            history: self.history.clone(),
+        }
     }
 
     fn from_routine(routine: &Routine, now: u64) -> Self {
@@ -158,6 +279,7 @@ impl Bot {
             missed: routine.missed,
             next_due: routine.next_due,
             last_run: routine.last_run,
+            seen_due: None,
             history: routine.history.clone(),
             created_at: now,
             updated_at: now,
@@ -272,6 +394,18 @@ fn first_due(triggers: &Triggers, now: u64, offset: Offset) -> Option<u64> {
     triggers.schedules.iter().map(|schedule| schedule.first(now, offset)).min()
 }
 
+fn next_after(triggers: &Triggers, due: u64, now: u64, offset: Offset) -> Option<u64> {
+    triggers.schedules.iter().map(|schedule| schedule.after(due, now, offset)).min()
+}
+
+fn finish(run: &mut Run, now: u64, outcome: &Outcome) {
+    run.end(outcome.result, outcome.note.clone());
+    run.ended = Some(now);
+    run.summary = outcome.summary.chars().take(MAX_SUMMARY_CHARS).collect();
+    run.cost = outcome.cost;
+    run.unpriced = outcome.unpriced;
+}
+
 impl Bots {
     pub fn bots(&self) -> &[Bot] {
         &self.bots
@@ -317,6 +451,7 @@ impl Bots {
             missed: draft.missed,
             next_due,
             last_run: None,
+            seen_due: None,
             history: Vec::new(),
             created_at: now,
             updated_at: now,
@@ -366,6 +501,152 @@ impl Bots {
         self.bots.remove(at);
         Ok(())
     }
+
+    pub fn any_enabled(&self) -> bool {
+        self.bots.iter().any(|bot| bot.enabled)
+    }
+
+    pub fn links(&self) -> HashMap<AgentId, (u64, RunResult)> {
+        self.bots
+            .iter()
+            .flat_map(|bot| bot.history.iter().filter_map(|run| run.agent.map(|agent| (agent, (bot.id, run.result)))))
+            .collect()
+    }
+
+    pub fn running(&self) -> Vec<(u64, u64, Option<AgentId>)> {
+        self.bots
+            .iter()
+            .flat_map(|bot| {
+                bot.history.iter().filter(|run| run.result == RunResult::Running).map(|run| (bot.id, run.at, run.agent))
+            })
+            .collect()
+    }
+
+    pub fn claim_due(&mut self, now: u64, offset: Offset, limit: usize) -> Vec<Bot> {
+        let mut claimed = Vec::new();
+        for bot in self.bots.iter_mut().filter(|bot| bot.due(now)) {
+            let Some(due) = bot.next_due else { continue };
+            let seen = match bot.seen_due {
+                Some(seen) if seen >= due => seen,
+                _ => now,
+            };
+            bot.seen_due = Some(seen);
+            if claimed.len() >= limit {
+                continue;
+            }
+            bot.seen_due = None;
+            bot.next_due = next_after(&bot.triggers, due, now, offset);
+            let missed = seen - due > routines::ON_TIME_MS;
+            if missed && bot.missed == Missed::Skip {
+                continue;
+            }
+            if bot.running() {
+                bot.record(Run {
+                    result: RunResult::SkippedRunning,
+                    note: routines::SKIPPED_NOTE.to_string(),
+                    ..Run::started(now)
+                });
+                continue;
+            }
+            bot.last_run = Some(now);
+            bot.record(Run::started(now));
+            claimed.push(bot.clone());
+        }
+        claimed
+    }
+
+    pub fn claim_now(&mut self, id: u64, now: u64) -> Result<Bot, String> {
+        let at = self.position(id)?;
+        let bot = &mut self.bots[at];
+        if bot.running() {
+            return Err(BUSY.to_string());
+        }
+        bot.last_run = Some(now);
+        bot.record(Run::started(now));
+        Ok(bot.clone())
+    }
+
+    fn run_mut(&mut self, id: u64, at: u64) -> Option<&mut Run> {
+        self.bots
+            .iter_mut()
+            .find(|bot| bot.id == id)?
+            .history
+            .iter_mut()
+            .find(|run| run.at == at && run.result == RunResult::Running)
+    }
+
+    pub fn attach(&mut self, id: u64, at: u64, agent: AgentId) {
+        if let Some(run) = self.run_mut(id, at) {
+            run.agent = Some(agent);
+        }
+    }
+
+    pub fn fail(&mut self, id: u64, at: u64, note: &str, now: u64) {
+        if let Some(run) = self.run_mut(id, at) {
+            let note: String = note.chars().take(routines::MAX_NOTE_CHARS).collect();
+            finish(run, now, &Outcome::new(RunResult::Failed, note));
+        }
+    }
+
+    pub fn failures(&mut self) -> Vec<Failure> {
+        let mut found = Vec::new();
+        for bot in &mut self.bots {
+            for run in bot.history.iter_mut().filter(|run| run.pending_alert) {
+                run.pending_alert = false;
+                found.push(Failure {
+                    routine: bot.id,
+                    name: bot.name.clone(),
+                    folder: bot.folder.clone(),
+                    kind: bot.agent,
+                    run: run.clone(),
+                });
+            }
+        }
+        found
+    }
+
+    pub fn has_failures(&self) -> bool {
+        self.bots.iter().any(|bot| bot.history.iter().any(|run| run.pending_alert))
+    }
+
+    pub fn stale_agents(&self, settled: &[u64]) -> Vec<AgentId> {
+        self.bots
+            .iter()
+            .filter(|bot| settled.contains(&bot.id))
+            .flat_map(|bot| bot.history.iter().skip(routines::KEEP_AGENTS))
+            .filter(|run| run.result != RunResult::Running)
+            .filter_map(|run| run.agent)
+            .collect()
+    }
+
+    pub fn settle(&mut self, now: u64, outcomes: &HashMap<AgentId, Outcome>) -> Vec<u64> {
+        let mut settled = Vec::new();
+        for bot in &mut self.bots {
+            let limit = bot.run_limit();
+            let before = settled.len();
+            for run in bot.history.iter_mut().filter(|run| run.result == RunResult::Running) {
+                let age = now.saturating_sub(run.at);
+                match run.agent {
+                    Some(agent) => {
+                        if let Some(outcome) = outcomes.get(&agent) {
+                            finish(run, now, outcome);
+                        } else if age > limit {
+                            let note = format!("still running after {}h", limit / routines::HOUR_MS);
+                            finish(run, now, &Outcome::new(RunResult::Failed, note));
+                        }
+                    }
+                    None if age > routines::START_LIMIT_MS => {
+                        finish(run, now, &Outcome::new(RunResult::Failed, routines::NEVER_STARTED.to_string()));
+                    }
+                    None => {}
+                }
+                if run.result != RunResult::Running && settled.len() == before {
+                    settled.push(bot.id);
+                }
+            }
+        }
+        settled
+    }
 }
 
 pub fn path(home: &Home) -> PathBuf {
@@ -374,6 +655,11 @@ pub fn path(home: &Home) -> PathBuf {
 
 fn migrated_path(home: &Home) -> PathBuf {
     home.root().join(MIGRATED_FILE)
+}
+
+pub fn stamp(home: &Home) -> Stamp {
+    let meta = std::fs::metadata(path(home)).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 pub fn edit<T>(home: &Home, change: impl FnOnce(&mut Bots) -> Result<T, String>) -> Result<(Bots, T), String> {
@@ -427,10 +713,86 @@ pub fn save(home: &Home, bots: &Bots) -> io::Result<()> {
     fsutil::write_json_atomic(&path(home), bots)
 }
 
+pub fn claim_due(home: &Home, now: u64, offset: Offset, limit: usize) -> Result<Vec<Bot>, String> {
+    if !load(home).bots.iter().any(|bot| bot.due(now)) {
+        return Ok(Vec::new());
+    }
+    edit(home, |bots| Ok(bots.claim_due(now, offset, limit))).map(|(_, claimed)| claimed)
+}
+
+pub fn claim_now(home: &Home, id: u64, now: u64) -> Result<Bot, String> {
+    edit(home, |bots| bots.claim_now(id, now)).map(|(_, claimed)| claimed)
+}
+
+pub fn attach(home: &Home, id: u64, at: u64, agent: AgentId) -> Result<(), String> {
+    edit(home, |bots| {
+        bots.attach(id, at, agent);
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+pub fn fail(home: &Home, id: u64, at: u64, note: &str) -> Result<(), String> {
+    edit(home, |bots| {
+        bots.fail(id, at, note, now_ms());
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+pub fn settle(home: &Home, now: u64, outcomes: &HashMap<AgentId, Outcome>) -> Result<Vec<u64>, String> {
+    edit(home, |bots| Ok(bots.settle(now, outcomes))).map(|(_, settled)| settled)
+}
+
+pub fn take_failures(home: &Home) -> Result<Vec<Failure>, String> {
+    edit(home, |bots| Ok(bots.failures())).map(|(_, failures)| failures)
+}
+
+pub fn forget(home: &Home, id: u64) -> io::Result<()> {
+    match home.bot_memory_dir(id).parent() {
+        Some(folder) => fsutil::remove_dir_all_retry(folder),
+        None => Ok(()),
+    }
+}
+
+fn memory_notes(home: &Home, bot: &Bot) -> String {
+    let Ok(mut file) = File::open(bot.memory_dir(home).join(MEMORY_FILE)) else { return String::new() };
+    let Ok(length) = file.metadata().map(|meta| meta.len()) else { return String::new() };
+    let start = length.saturating_sub(MAX_MEMORY_BYTES as u64);
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err() || file.take(MAX_MEMORY_BYTES as u64).read_to_end(&mut bytes).is_err()
+    {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let kept = match (start > 0, text.find('\n')) {
+        (true, Some(line)) => &text[line + 1..],
+        (true, None) => text.trim_start_matches('\u{FFFD}'),
+        (false, _) => &text,
+    };
+    kept.trim().to_string()
+}
+
+pub fn task(home: &Home, bot: &Bot) -> String {
+    if !bot.memory {
+        return bot.instructions.clone();
+    }
+    let folder = bot.memory_dir(home);
+    let _ = std::fs::create_dir_all(&folder);
+    let notes = memory_notes(home, bot);
+    let notes = if notes.is_empty() { NO_NOTES } else { notes.as_str() };
+    format!(
+        "{}\n\n## Memory of this bot\n\nNotes from your earlier runs, oldest first:\n\n{notes}\n\nBefore you finish, append to {} \
+         what the next run should know: what you did, what you found and what is left. Create the file if it does \
+         not exist and never rewrite earlier notes. Keep each entry short.",
+        bot.instructions,
+        folder.join(MEMORY_FILE).display()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::routines::RunResult;
 
     const HOUR: u64 = 3_600_000;
     const NOON: u64 = 20_000 * 86_400_000 + 12 * HOUR;
@@ -792,6 +1154,262 @@ mod tests {
         let bots = load(&home);
         assert_eq!(bots.bots().len(), 11, "three migrated routines once, plus eight new bots");
         assert!((0..8).all(|number| bots.bots().iter().any(|bot| bot.name == format!("worker {number}"))));
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+    const LATE: u64 = routines::ON_TIME_MS + 1_000;
+
+    fn bot_due_at(home: &Home, draft: &Draft, due: u64) -> u64 {
+        let (_, id) = edit(home, |bots| {
+            let id = bots.add(draft, NOON, &utc)?;
+            bots.bots.iter_mut().find(|bot| bot.id == id).unwrap().next_due = Some(due);
+            Ok(id)
+        })
+        .unwrap();
+        id
+    }
+
+    fn ids(claimed: &[Bot]) -> Vec<u64> {
+        claimed.iter().map(|bot| bot.id).collect()
+    }
+
+    #[test]
+    fn a_due_bot_is_claimed_once_and_moves_to_the_nearest_of_its_schedules() {
+        let home = temp_home("claim");
+        let both = with("Both", |draft| {
+            draft.triggers.schedules = vec![Schedule::Every { hours: 2 }, Schedule::Daily { at: 0 }];
+        });
+        let id = bot_due_at(&home, &both, NOON);
+        assert!(claim_due(&home, NOON - 1, &utc, 2).unwrap().is_empty(), "not yet");
+        let claimed = claim_due(&home, NOON, &utc, 2).unwrap();
+        assert_eq!(ids(&claimed), [id]);
+        assert_eq!(claimed[0].history[0].result, RunResult::Running);
+        assert!(claim_due(&home, NOON, &utc, 2).unwrap().is_empty(), "the same moment fires it only once");
+        let bot = load(&home).find(id).unwrap().clone();
+        assert_eq!((bot.last_run, bot.next_due), (Some(NOON), Some(NOON + 2 * HOUR)));
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_bot_by_hand_runs_on_demand_but_not_twice_and_a_paused_or_unscheduled_one_never_fires() {
+        let home = temp_home("manual");
+        let by_hand = with("Hand", |draft| draft.triggers = Triggers { manual: true, schedules: Vec::new() });
+        let (_, id) = edit(&home, |bots| bots.add(&by_hand, NOON, &utc)).unwrap();
+        assert_eq!(load(&home).find(id).unwrap().next_due, None);
+        assert!(claim_due(&home, NOON + 30 * HOUR, &utc, 2).unwrap().is_empty());
+        let run = claim_now(&home, id, NOON).unwrap();
+        assert_eq!((run.history[0].result, run.last_run), (RunResult::Running, Some(NOON)));
+        assert_eq!(claim_now(&home, id, NOON + 1).unwrap_err(), BUSY, "a bot that is running is not run twice");
+        assert_eq!(claim_now(&home, id + 1, NOON).unwrap_err(), UNKNOWN);
+        let paused = bot_due_at(&home, &draft("Paused"), NOON);
+        edit(&home, |bots| {
+            bots.set_enabled(paused, false, NOON, &utc)?;
+            bots.bots.iter_mut().find(|bot| bot.id == paused).unwrap().next_due = Some(NOON);
+            Ok(())
+        })
+        .unwrap();
+        assert!(claim_due(&home, NOON + 30 * HOUR, &utc, 5).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_missed_run_is_skipped_or_run_on_open_by_the_policy_of_the_bot() {
+        let home = temp_home("missed");
+        let skip = bot_due_at(&home, &with("Skip", |draft| draft.missed = Missed::Skip), NOON);
+        let open = bot_due_at(&home, &with("Open", |draft| draft.missed = Missed::RunOnOpen), NOON);
+        let claimed = claim_due(&home, NOON + LATE, &utc, 5).unwrap();
+        assert_eq!(ids(&claimed), [open]);
+        let bots = load(&home);
+        let skipped = bots.find(skip).unwrap();
+        assert!(skipped.history.is_empty(), "a skipped run leaves no run behind");
+        assert!(skipped.next_due.unwrap() > NOON + LATE, "and the schedule moved on");
+        assert_eq!(bots.find(open).unwrap().history.len(), 1);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_due_bot_still_running_is_recorded_as_skipped_and_each_tick_starts_a_bounded_number() {
+        let home = temp_home("busy");
+        let busy = bot_due_at(&home, &draft("Busy"), NOON);
+        claim_now(&home, busy, NOON - HOUR).unwrap();
+        assert!(claim_due(&home, NOON, &utc, 2).unwrap().is_empty());
+        assert_eq!(load(&home).find(busy).unwrap().history[0].result, RunResult::SkippedRunning);
+        let others: Vec<u64> = (0..5).map(|number| bot_due_at(&home, &draft(&format!("b{number}")), NOON)).collect();
+        let claimed = claim_due(&home, NOON, &utc, 2).unwrap();
+        assert_eq!(claimed.len(), 2);
+        let bots = load(&home);
+        let waiting = others.iter().filter(|id| bots.find(**id).unwrap().next_due == Some(NOON)).count();
+        assert_eq!(waiting, 3, "the rest wait for the next tick");
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_run_ends_with_its_duration_summary_and_cost_and_a_failure_is_alerted_once() {
+        let home = temp_home("outcome");
+        let (_, ok) = edit(&home, |bots| bots.add(&draft("Ok"), NOON, &utc)).unwrap();
+        let (_, bad) = edit(&home, |bots| bots.add(&draft("Bad"), NOON, &utc)).unwrap();
+        for (id, agent) in [(ok, 7), (bad, 8)] {
+            claim_now(&home, id, NOON).unwrap();
+            attach(&home, id, NOON, agent).unwrap();
+        }
+        let long = "r".repeat(MAX_SUMMARY_CHARS + 50);
+        let outcomes = HashMap::from([
+            (
+                7,
+                Outcome {
+                    summary: long,
+                    cost: Some(1_234),
+                    unpriced: true,
+                    ..Outcome::new(RunResult::Passed, String::new())
+                },
+            ),
+            (8, Outcome::new(RunResult::TestsFailed, routines::TESTS_FAILED.to_string())),
+        ]);
+        let settled = settle(&home, NOON + 5_000, &outcomes).unwrap();
+        assert_eq!(settled.len(), 2);
+        let bots = load(&home);
+        let run = &bots.find(ok).unwrap().history[0];
+        assert_eq!(
+            (run.result, run.ended, run.cost, run.unpriced),
+            (RunResult::Passed, Some(NOON + 5_000), Some(1_234), true)
+        );
+        assert_eq!((run.summary.chars().count(), run.agent), (MAX_SUMMARY_CHARS, Some(7)));
+        assert!(!run.pending_alert);
+        assert!(bots.has_failures());
+        let failures = take_failures(&home).unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!((failures[0].routine, failures[0].name.as_str()), (bad, "Bad"));
+        assert_eq!(failures[0].run.note, routines::TESTS_FAILED);
+        assert!(take_failures(&home).unwrap().is_empty(), "a failure is announced once");
+        assert!(!load(&home).has_failures());
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_run_that_never_started_or_never_ends_fails_and_a_start_error_is_kept_bounded() {
+        let home = temp_home("limits");
+        let (_, never) = edit(&home, |bots| bots.add(&draft("Never"), NOON, &utc)).unwrap();
+        let (_, long) = edit(&home, |bots| bots.add(&draft("Long"), NOON, &utc)).unwrap();
+        let (_, broken) = edit(&home, |bots| bots.add(&draft("Broken"), NOON, &utc)).unwrap();
+        claim_now(&home, never, NOON).unwrap();
+        claim_now(&home, long, NOON).unwrap();
+        attach(&home, long, NOON, 5).unwrap();
+        claim_now(&home, broken, NOON).unwrap();
+        edit(&home, |bots| {
+            bots.fail(broken, NOON, &"x".repeat(routines::MAX_NOTE_CHARS + 20), NOON + 7);
+            Ok(())
+        })
+        .unwrap();
+        assert!(settle(&home, NOON + 60_000, &HashMap::new()).unwrap().is_empty(), "too early to give up");
+        let settled = settle(&home, NOON + 3 * 24 * HOUR, &HashMap::new()).unwrap();
+        assert_eq!(settled.len(), 2);
+        let bots = load(&home);
+        assert_eq!(bots.find(never).unwrap().history[0].note, routines::NEVER_STARTED);
+        assert_eq!(bots.find(long).unwrap().history[0].note, "still running after 48h");
+        let run = &bots.find(broken).unwrap().history[0];
+        assert_eq!(
+            (run.result, run.ended, run.note.chars().count()),
+            (RunResult::Failed, Some(NOON + 7), routines::MAX_NOTE_CHARS)
+        );
+        assert!(run.pending_alert);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn the_history_of_a_bot_keeps_the_latest_runs_only() {
+        let home = temp_home("history");
+        let (_, id) = edit(&home, |bots| bots.add(&draft("Busy"), NOON, &utc)).unwrap();
+        for step in 0..routines::MAX_HISTORY as u64 + 5 {
+            claim_now(&home, id, NOON + step).unwrap();
+            edit(&home, |bots| {
+                bots.fail(id, NOON + step, "boom", NOON + step);
+                Ok(())
+            })
+            .unwrap();
+        }
+        let bot = load(&home).find(id).unwrap().clone();
+        assert_eq!(bot.history.len(), routines::MAX_HISTORY);
+        assert_eq!(bot.history[0].at, NOON + routines::MAX_HISTORY as u64 + 4);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn the_notes_of_the_bot_go_into_the_next_run_bounded_to_the_latest_ones() {
+        let home = temp_home("memory");
+        let (_, id) = edit(&home, |bots| bots.add(&draft("Rememberer"), NOON, &utc)).unwrap();
+        let bot = load(&home).find(id).unwrap().clone();
+        let fresh = task(&home, &bot);
+        let file = bot.memory_dir(&home).join(MEMORY_FILE);
+        assert!(fresh.starts_with("summarize the open pull requests\n\n## Memory of this bot"), "{fresh}");
+        assert!(fresh.contains(NO_NOTES) && fresh.contains(&file.display().to_string()));
+        assert!(bot.memory_dir(&home).is_dir(), "the folder is ready for the agent to write in");
+        let notes: String = (0..5_000).map(|number| format!("note {number:05}\n")).collect();
+        std::fs::write(&file, &notes).unwrap();
+        let with_notes = task(&home, &bot);
+        let kept = memory_notes(&home, &bot);
+        assert!(kept.len() <= MAX_MEMORY_BYTES, "{}", kept.len());
+        assert!(kept.starts_with("note ") && kept.ends_with("note 04999"), "a whole line first, the newest last");
+        assert!(!with_notes.contains("note 00000") && with_notes.contains("note 04999"));
+        assert!(with_notes.len() < MAX_MEMORY_BYTES + bot.instructions.len() + 1_000);
+        std::fs::write(&file, "é".repeat(MAX_MEMORY_BYTES + 3)).unwrap();
+        assert!(!memory_notes(&home, &bot).contains('\u{FFFD}'));
+        let forgetful = Bot { memory: false, ..bot.clone() };
+        assert_eq!(task(&home, &forgetful), "summarize the open pull requests");
+        forget(&home, id).unwrap();
+        assert!(!bot.memory_dir(&home).exists() && !home.root().join("bots").join(id.to_string()).exists());
+        forget(&home, id).unwrap();
+        assert!(task(&home, &bot).contains(NO_NOTES), "a bot without a folder starts clean");
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_routine_edit_changes_what_a_routine_has_and_keeps_the_rest_of_the_bot() {
+        let home = temp_home("alias");
+        let rich = with("Rich", |draft| {
+            draft.triggers.schedules = vec![Schedule::Daily { at: 60 }, Schedule::Every { hours: 6 }];
+            draft.connectors = vec!["github".into()];
+            draft.autonomy = Autonomy::AskBefore;
+        });
+        let (_, id) = edit(&home, |bots| bots.add(&rich, NOON, &utc)).unwrap();
+        let routine = routines::Draft {
+            name: "Rich".into(),
+            folder: "/work/other".into(),
+            agent: AgentKind::Claude,
+            instruction: "do the other thing".into(),
+            schedule: Schedule::Weekdays { days: vec![1], at: 30 },
+            missed: Missed::RunOnOpen,
+        };
+        edit(&home, |bots| {
+            let merged = Draft::over(bots.find(id).unwrap(), &routine);
+            bots.update(id, &merged, NOON + 1, &utc)
+        })
+        .unwrap();
+        let bot = load(&home).find(id).unwrap().clone();
+        assert_eq!(
+            (bot.folder.as_str(), bot.instructions.as_str(), bot.missed),
+            ("/work/other", "do the other thing", Missed::RunOnOpen)
+        );
+        assert_eq!(
+            bot.triggers.schedules,
+            [Schedule::Weekdays { days: vec![1], at: 30 }, Schedule::Every { hours: 6 }]
+        );
+        assert_eq!((bot.model.as_deref(), bot.effort.as_deref()), (Some("claude-opus-5-5"), Some("high")));
+        assert_eq!((bot.autonomy, bot.connectors.clone()), (Autonomy::AskBefore, vec!["github".to_string()]));
+        let switched = routines::Draft { agent: AgentKind::Codex, ..routine.clone() };
+        let merged = Draft::over(&bot, &switched);
+        assert_eq!(
+            (merged.agent, merged.model, merged.effort),
+            (AgentKind::Codex, None, None),
+            "a model of another agent is dropped"
+        );
+        let created = Draft::from_routine(&routine);
+        assert_eq!((created.triggers.manual, created.triggers.schedules.len(), created.memory), (true, 1, true));
+        let view = bot.as_routine();
+        assert_eq!(
+            (view.schedule.clone(), view.instruction.as_str(), view.history.len()),
+            (Schedule::Weekdays { days: vec![1], at: 30 }, "do the other thing", 0)
+        );
+        let by_hand = Bot { triggers: Triggers { manual: true, schedules: Vec::new() }, ..bot };
+        assert_eq!(by_hand.summary().schedule, Schedule::Every { hours: routines::MAX_EVERY_HOURS });
         let _ = std::fs::remove_dir_all(home.root());
     }
 }

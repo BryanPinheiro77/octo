@@ -33,11 +33,11 @@ pub const SETTLE_AFTER_MS: u64 = 3_000;
 pub const START_LIMIT_MS: u64 = 5 * 60_000;
 pub const MIN_RUN_LIMIT_MS: u64 = 6 * 3_600_000;
 const MINUTE_MS: u64 = 60_000;
-const HOUR_MS: u64 = 3_600_000;
+pub(crate) const HOUR_MS: u64 = 3_600_000;
 const LAST_WEEKDAY: u8 = 6;
 const WEEK_DAYS: i64 = 7;
 const EPOCH_WEEKDAY: i64 = 4;
-const SKIPPED_NOTE: &str = "still running";
+pub(crate) const SKIPPED_NOTE: &str = "still running";
 
 const EMPTY_NAME: &str = "give the routine a name";
 const NAME_TOO_LONG: &str = "a routine name can have up to 24 characters";
@@ -104,14 +104,32 @@ pub struct Run {
     pub note: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending_alert: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpriced: bool,
 }
 
 impl Run {
-    fn started(at: u64) -> Self {
-        Run { at, agent: None, result: RunResult::Running, note: String::new(), pending_alert: false }
+    pub(crate) fn started(at: u64) -> Self {
+        Run {
+            at,
+            agent: None,
+            result: RunResult::Running,
+            note: String::new(),
+            pending_alert: false,
+            ended: None,
+            summary: String::new(),
+            cost: None,
+            unpriced: false,
+        }
     }
 
-    fn end(&mut self, result: RunResult, note: String) {
+    pub(crate) fn end(&mut self, result: RunResult, note: String) {
         self.result = result;
         self.note = note;
         self.pending_alert = result.is_failure();
@@ -299,7 +317,7 @@ impl Schedule {
         })
     }
 
-    fn interval(&self) -> u64 {
+    pub(crate) fn interval(&self) -> u64 {
         self.step().unwrap_or(DAY_MS)
     }
 
@@ -483,11 +501,9 @@ impl Routines {
             }
             if routine.running() {
                 routine.record(Run {
-                    at: now,
-                    agent: None,
                     result: RunResult::SkippedRunning,
                     note: SKIPPED_NOTE.to_string(),
-                    pending_alert: false,
+                    ..Run::started(now)
                 });
                 continue;
             }
@@ -1045,13 +1061,7 @@ mod tests {
         assert!(sent[0].get("nextDue").is_some() && sent[0].get("lastRun").is_some());
         let every: Schedule = serde_json::from_str(r#"{"kind":"every","hours":6}"#).unwrap();
         assert_eq!(every, Schedule::Every { hours: 6 });
-        let run = serde_json::to_value(Run {
-            at: 1,
-            agent: Some(2),
-            result: RunResult::TestsFailed,
-            note: String::new(),
-            pending_alert: false,
-        });
+        let run = serde_json::to_value(Run { agent: Some(2), result: RunResult::TestsFailed, ..Run::started(1) });
         assert_eq!(run.unwrap(), serde_json::json!({"at": 1, "agent": 2, "result": "testsFailed"}));
         let old: Routine = serde_json::from_str(
             r#"{"id":1,"name":"n","folder":"/w","agent":"codex","instruction":"i","schedule":{"kind":"daily","at":60},"enabled":true}"#,

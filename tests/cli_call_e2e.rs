@@ -3,13 +3,13 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use orkai::bots;
 use orkai::client;
 use orkai::fsutil;
 use orkai::model::{AgentKind, ExitInfo, NewAgent};
 use orkai::paths::{HOME_ENV, Home};
 use orkai::protocol::ClientMsg;
 use orkai::pwa::hub::Hub;
-use orkai::routines;
 use orkai::store::Store;
 use orkai::util::now_ms;
 use serde_json::{Value, json};
@@ -496,20 +496,20 @@ fn running_a_command_does_not_start_the_background_work_of_the_hub() {
         }
     });
     succeeds(&fx, &["call", &saved.to_string()]);
-    let file = routines::path(fx.store.home());
+    let file = bots::path(fx.store.home());
     let mut stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    stored["routines"][0]["nextDue"] = json!(1);
+    stored["bots"][0]["nextDue"] = json!(1);
     std::fs::write(&file, stored.to_string()).unwrap();
-    assert!(routines::load(fx.store.home()).routines()[0].due(now_ms()));
+    assert!(bots::load(fx.store.home()).bots()[0].due(now_ms()));
 
     succeeds(&fx, &["agent", "seen", "1"]);
     let output = run(&fx, &["state", "--json"]);
     assert!(output.status.success());
     std::thread::sleep(Duration::from_millis(1500));
 
-    let after = routines::load(fx.store.home());
-    assert!(after.routines()[0].due(now_ms()), "the routine is still waiting");
-    assert!(after.routines()[0].last_run.is_none() && after.routines()[0].history.is_empty());
+    let after = bots::load(fx.store.home());
+    assert!(after.bots()[0].due(now_ms()), "the bot is still waiting");
+    assert!(after.bots()[0].last_run.is_none() && after.bots()[0].history.is_empty());
     assert!(fx.store.list_agents().unwrap().is_empty());
 }
 
@@ -549,6 +549,15 @@ fn routines_are_created_read_changed_switched_and_deleted() {
     assert_eq!(routines[0]["name"], "nightly");
     assert_eq!(routines[0]["schedule"], json!({ "kind": "weekdays", "days": [1, 5], "at": 570 }));
     let id = routines[0]["id"].as_u64().unwrap().to_string();
+    let kept = bots::load(fx.store.home());
+    assert_eq!(
+        (kept.bots().len(), kept.bots()[0].name.as_str(), kept.bots()[0].instructions.as_str()),
+        (1, "nightly", "update the dependencies")
+    );
+    assert!(
+        kept.bots()[0].triggers.manual && kept.bots()[0].memory,
+        "a routine is a bot with memory that can run by hand"
+    );
 
     let shown = succeeds(&fx, &["routine", "show", &id]);
     assert_eq!(shown[0]["type"], "routine");
@@ -569,6 +578,7 @@ fn routines_are_created_read_changed_switched_and_deleted() {
 
     succeeds(&fx, &["routine", "rm", &id]);
     assert!(listed(&fx, &["routine", "list"]).is_empty());
+    assert!(bots::load(fx.store.home()).bots().is_empty());
     assert!(refused(&fails(&fx, &["routine", "show", &id])));
 }
 
@@ -940,6 +950,7 @@ fn seed_ledger(fx: &Fixture) {
         agent,
         name: format!("agent-{agent}"),
         kind: AgentKind::Claude,
+        bot: None,
         routine: None,
         project: project.into(),
         device: "pc".into(),

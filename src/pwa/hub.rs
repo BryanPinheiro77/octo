@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 
+use crate::bots::{self, Bot, Bots, Outcome};
+use crate::chat;
 use crate::client::{self, Connection};
 use crate::config::{self, Config};
 use crate::fsutil;
@@ -27,6 +29,7 @@ use crate::orchestrator::relay::{self, Follower};
 use crate::orchestrator::runner::Jobs;
 use crate::orchestrator::{CliEngine, Engine, Orchestrator, OrchestratorView, Sight, Sighting};
 use crate::paths::Home;
+use crate::prices::Prices;
 use crate::profiles::{self, Profile, Profiles};
 use crate::protocol::{ClientMsg, HolderMsg};
 use crate::pullrequest::{self, PrState, Problem, Runner, Status, System};
@@ -36,9 +39,10 @@ use crate::pwa::protocol::{
 };
 use crate::pwa::push;
 use crate::queue::{self, Queue};
-use crate::routines::{self, Draft, Routine, Routines, RunResult};
+use crate::routines::{self, Draft, Routine, RunResult};
 use crate::search::Want;
 use crate::spend;
+use crate::spendreport;
 use crate::store::Store;
 use crate::subagents::{self, Subagent, SubagentWatcher};
 use crate::tokens::{self, Breakdown, Source, TokenView, Tokens};
@@ -332,18 +336,19 @@ impl RememberedTrash {
     }
 }
 
-struct RememberedRoutines {
-    routines: Routines,
+struct RememberedBots {
+    bots: Bots,
     stamp: routines::Stamp,
 }
 
-impl RememberedRoutines {
+impl RememberedBots {
     fn read(home: &Home) -> Self {
-        Self { stamp: routines::stamp(home), routines: routines::load(home) }
+        let _ = bots::migrate(home, now_ms());
+        Self { stamp: bots::stamp(home), bots: bots::load(home) }
     }
 
     fn refresh(&mut self, home: &Home) {
-        if routines::stamp(home) != self.stamp {
+        if bots::stamp(home) != self.stamp {
             *self = Self::read(home);
         }
     }
@@ -456,7 +461,7 @@ pub struct Hub {
     follower: Mutex<Follower>,
     mutes: Mutex<Remembered>,
     views: Mutex<RememberedViews>,
-    routines: Mutex<RememberedRoutines>,
+    bots: Mutex<RememberedBots>,
     profiles: Mutex<RememberedProfiles>,
     trash: Mutex<RememberedTrash>,
     raised: Mutex<Raised>,
@@ -515,7 +520,7 @@ impl Hub {
         Arc::new(Self {
             mutes: Mutex::new(Remembered::read(launcher.store().home())),
             views: Mutex::new(RememberedViews::read(launcher.store().home())),
-            routines: Mutex::new(RememberedRoutines::read(launcher.store().home())),
+            bots: Mutex::new(RememberedBots::read(launcher.store().home())),
             profiles: Mutex::new(RememberedProfiles::read(launcher.store().home())),
             trash: Mutex::new(RememberedTrash::read(launcher.store().home())),
             raised: Mutex::new(Raised::default()),
@@ -780,14 +785,14 @@ impl Hub {
         }
     }
 
-    pub fn routines(&self) -> Routines {
-        let mut remembered = lock(&self.routines);
+    pub fn bots(&self) -> Bots {
+        let mut remembered = lock(&self.bots);
         remembered.refresh(self.store.home());
-        remembered.routines.clone()
+        remembered.bots.clone()
     }
 
     pub fn routine(&self, id: u64) -> Option<Routine> {
-        self.routines().find(id).cloned()
+        self.bots().find(id).map(Bot::as_routine)
     }
 
     fn check_routine(&self, draft: &Draft) -> Result<(), String> {
@@ -804,38 +809,44 @@ impl Hub {
     pub fn save_routine(&self, draft: &Draft) -> Result<(), String> {
         self.check_routine(draft)?;
         let now = now_ms();
-        self.change_routines(|routines| routines.add(draft, now, &local_offset_ms).map(|_| ()))
+        self.change_bots(|bots| bots.add(&bots::Draft::from_routine(draft), now, &local_offset_ms).map(|_| ()))
     }
 
     pub fn update_routine(&self, id: u64, draft: &Draft) -> Result<(), String> {
         self.check_routine(draft)?;
         let now = now_ms();
-        self.change_routines(|routines| routines.update(id, draft, now, &local_offset_ms))
+        self.change_bots(|bots| {
+            let current = bots.find(id).ok_or_else(|| bots::UNKNOWN.to_string())?;
+            let merged = bots::Draft::over(current, draft);
+            bots.update(id, &merged, now, &local_offset_ms)
+        })
     }
 
     pub fn toggle_routine(&self, id: u64, enabled: bool) -> Result<(), String> {
         let now = now_ms();
-        self.change_routines(|routines| routines.set_enabled(id, enabled, now, &local_offset_ms))
+        self.change_bots(|bots| bots.set_enabled(id, enabled, now, &local_offset_ms))
     }
 
     pub fn delete_routine(&self, id: u64) -> Result<(), String> {
-        self.change_routines(|routines| routines.remove(id))
+        self.change_bots(|bots| bots.remove(id))?;
+        let _ = bots::forget(self.store.home(), id);
+        Ok(())
     }
 
     pub fn run_routine_now(self: &Arc<Self>, id: u64) -> Result<(), String> {
         let now = now_ms();
-        let claimed = self.change_routines(|routines| routines.claim_now(id, now))?;
+        let claimed = self.change_bots(|bots| bots.claim_now(id, now))?;
         self.start_routine(claimed, now);
         Ok(())
     }
 
-    fn change_routines<T>(&self, change: impl FnOnce(&mut Routines) -> Result<T, String>) -> Result<T, String> {
+    fn change_bots<T>(&self, change: impl FnOnce(&mut Bots) -> Result<T, String>) -> Result<T, String> {
         let made = {
-            let mut remembered = lock(&self.routines);
+            let mut remembered = lock(&self.bots);
             let home = self.store.home();
-            let (routines, made) = routines::edit(home, change)?;
-            remembered.routines = routines;
-            remembered.stamp = routines::stamp(home);
+            let (bots, made) = bots::edit(home, change)?;
+            remembered.bots = bots;
+            remembered.stamp = bots::stamp(home);
             made
         };
         self.nudge();
@@ -851,13 +862,13 @@ impl Hub {
         sessions.first().map_or_else(|| DEFAULT_SESSION.to_string(), |session| session.name.clone())
     }
 
-    fn start_routine(self: &Arc<Self>, routine: routines::Routine, at: u64) {
+    fn start_routine(self: &Arc<Self>, bot: Bot, at: u64) {
         let hub = Arc::clone(self);
         crate::pwa::actions::spawn("orkai-routine", move || {
             let home = hub.store.home();
-            let _ = match crate::pwa::actions::start_routine(&hub, &routine, at) {
-                Ok(record) => routines::attach(home, routine.id, at, record.id),
-                Err(problem) => routines::fail(home, routine.id, at, &problem),
+            let _ = match crate::pwa::actions::start_bot(&hub, &bot, at) {
+                Ok(record) => bots::attach(home, bot.id, at, record.id),
+                Err(problem) => bots::fail(home, bot.id, at, &problem),
             };
             hub.raise_routine_alerts();
             hub.nudge();
@@ -876,25 +887,26 @@ impl Hub {
         }
         self.settle_routines(true);
         let now = now_ms();
-        if let Ok(claimed) =
-            routines::claim_due(self.store.home(), now, &local_offset_ms, routines::MAX_LAUNCHES_PER_TICK)
+        if let Ok(claimed) = bots::claim_due(self.store.home(), now, &local_offset_ms, routines::MAX_LAUNCHES_PER_TICK)
         {
-            for routine in claimed {
-                self.start_routine(routine, now);
+            for bot in claimed {
+                self.start_routine(bot, now);
             }
         }
     }
 
     fn settle_routines(self: &Arc<Self>, check_removed: bool) {
         let running = {
-            let mut remembered = lock(&self.routines);
+            let mut remembered = lock(&self.bots);
             remembered.refresh(self.store.home());
-            remembered.routines.running()
+            remembered.bots.running()
         };
         if running.is_empty() && !check_removed {
             return;
         }
         let now = now_ms();
+        let started: HashMap<AgentId, u64> =
+            running.iter().filter_map(|(_, at, agent)| agent.map(|agent| (agent, *at))).collect();
         let mut verdicts: HashMap<AgentId, (RunResult, String)> = HashMap::new();
         let mut untracked = Vec::new();
         {
@@ -922,8 +934,15 @@ impl Hub {
         if verdicts.is_empty() && !check_removed {
             return;
         }
-        let Ok(settled) = routines::settle(self.store.home(), now, &verdicts) else { return };
-        if settled.is_empty() && verdicts.is_empty() {
+        let outcomes: HashMap<AgentId, Outcome> = verdicts
+            .into_iter()
+            .map(|(agent, (result, note))| {
+                let at = started.get(&agent).copied().unwrap_or(now);
+                (agent, self.outcome_of(agent, at, result, note))
+            })
+            .collect();
+        let Ok(settled) = bots::settle(self.store.home(), now, &outcomes) else { return };
+        if settled.is_empty() && outcomes.is_empty() {
             return;
         }
         self.raise_routine_alerts();
@@ -931,18 +950,35 @@ impl Hub {
         self.retire_routine_agents(&settled);
     }
 
+    fn outcome_of(&self, agent: AgentId, started: u64, result: RunResult, note: String) -> Outcome {
+        let record = self.store.load_agent(agent).ok();
+        let summary = record.as_ref().map(|record| self.run_summary(record)).unwrap_or_default();
+        let home = self.store.home();
+        let (cost, unpriced) =
+            spendreport::agent_cost(home, &Prices::load(home), agent, started, now_ms()).unwrap_or_default();
+        Outcome { result, note, summary, cost: Some(cost), unpriced }
+    }
+
+    fn run_summary(&self, record: &AgentRecord) -> String {
+        self.settle_spend(record);
+        let home = lock(&self.scanners).claude_home.clone();
+        let found = home.zip(record.conversation_id.as_deref()).filter(|_| record.kind == AgentKind::Claude);
+        let path = found.and_then(|(home, session)| chat::claude_transcript(&home, &record.cwd, session));
+        path.map(|path| chat::last_turn(&path, bots::MAX_SUMMARY_CHARS).said).unwrap_or_default()
+    }
+
     fn raise_routine_alerts(&self) {
         if !self.drains_queues() {
             return;
         }
         {
-            let mut remembered = lock(&self.routines);
+            let mut remembered = lock(&self.bots);
             remembered.refresh(self.store.home());
-            if !remembered.routines.has_failures() {
+            if !remembered.bots.has_failures() {
                 return;
             }
         }
-        let Ok(failures) = routines::take_failures(self.store.home()) else { return };
+        let Ok(failures) = bots::take_failures(self.store.home()) else { return };
         if failures.is_empty() {
             return;
         }
@@ -994,9 +1030,9 @@ impl Hub {
 
     fn retire_routine_agents(self: &Arc<Self>, settled: &[u64]) {
         let stale = {
-            let mut remembered = lock(&self.routines);
+            let mut remembered = lock(&self.bots);
             remembered.refresh(self.store.home());
-            remembered.routines.stale_agents(settled)
+            remembered.bots.stale_agents(settled)
         };
         if stale.is_empty() {
             return;
@@ -1012,9 +1048,9 @@ impl Hub {
             return;
         }
         let enabled = {
-            let mut remembered = lock(&self.routines);
+            let mut remembered = lock(&self.bots);
             remembered.refresh(self.store.home());
-            remembered.routines.any_enabled()
+            remembered.bots.any_enabled()
         };
         let mut inner = self.inner();
         if !enabled || inner.watching || inner.routines_at.is_some_and(|at| at.elapsed() < ROUTINES_EVERY) {
@@ -1660,10 +1696,10 @@ impl Hub {
         tracked.sort_by_key(|t| Reverse(t.record.last_used_ms(t.status.as_ref())));
         let mut agents: Vec<AgentView> = tracked.into_iter().map(Tracked::view).collect();
         let (links, routines) = {
-            let mut remembered = lock(&self.routines);
+            let mut remembered = lock(&self.bots);
             remembered.refresh(self.store.home());
-            let list = remembered.routines.routines();
-            (remembered.routines.links(), list.iter().map(Routine::summary).collect())
+            let list = remembered.bots.bots();
+            (remembered.bots.links(), list.iter().map(Bot::summary).collect())
         };
         for agent in &mut agents {
             agent.routine = links.get(&agent.id).map(|(id, result)| RoutineLink { id: *id, result: *result });
@@ -1898,10 +1934,10 @@ impl Hub {
             (scanners.claude_home.clone(), scanners.codex_home.clone())
         };
         let mut who = self.spend_who(record);
-        who.routine = {
-            let mut remembered = lock(&self.routines);
+        who.bot = {
+            let mut remembered = lock(&self.bots);
             remembered.refresh(self.store.home());
-            remembered.routines.links().get(&record.id).map(|(routine, _)| *routine)
+            remembered.bots.links().get(&record.id).map(|(bot, _)| bot.to_string())
         };
         spend::settle(&self.store, record, &who, claude.as_deref(), codex.as_deref());
     }
@@ -1949,15 +1985,15 @@ impl Hub {
                 }
             }
             let links = if read.iter().any(|(_, reading, _)| !reading.usages.is_empty()) {
-                let mut remembered = lock(&hub.routines);
+                let mut remembered = lock(&hub.bots);
                 remembered.refresh(hub.store.home());
-                remembered.routines.links()
+                remembered.bots.links()
             } else {
                 HashMap::new()
             };
             let mut saved: Vec<(AgentId, Tokens)> = Vec::new();
             for (id, reading, mut who) in read {
-                who.routine = links.get(&id).map(|(routine, _)| *routine);
+                who.bot = links.get(&id).map(|(bot, _)| bot.to_string());
                 if spend::persist(&hub.store, &who, &reading) {
                     saved.push((id, reading.next));
                 }
@@ -5756,6 +5792,10 @@ mod tests {
         }
     }
 
+    fn bot_draft(dir: &std::path::Path, agent: AgentKind) -> bots::Draft {
+        bots::Draft::from_routine(&nightly(dir, agent))
+    }
+
     fn open_hub(store: &Store, kinds: Vec<AgentKind>) -> Arc<Hub> {
         let launcher = Launcher::new(store.clone(), Config::default(), &std::env::current_exe().unwrap()).unwrap();
         let hub = Hub::new(launcher, "host".into());
@@ -5764,18 +5804,18 @@ mod tests {
     }
 
     fn make_due(home: &Home, id: u64) {
-        routines::edit(home, |routines| {
-            let mut file = routines.clone();
+        bots::edit(home, |bots| {
+            let mut file = bots.clone();
             file.set_enabled(id, false, 1, &|_| 0)?;
             file.set_enabled(id, true, 1, &|_| 0)?;
-            *routines = file;
+            *bots = file;
             Ok(())
         })
         .unwrap();
-        let path = routines::path(home);
+        let path = bots::path(home);
         let text = std::fs::read_to_string(&path).unwrap();
         let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
-        json["routines"][0]["nextDue"] = serde_json::json!(now_ms() - 1_000);
+        json["bots"][0]["nextDue"] = serde_json::json!(now_ms() - 1_000);
         std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
     }
 
@@ -5790,7 +5830,7 @@ mod tests {
         let gone = dir.join("gone");
         let missing = Draft { name: "Elsewhere".into(), ..nightly(&gone, AgentKind::Claude) };
         assert!(desktop.save_routine(&missing).unwrap_err().ends_with("is not a folder"));
-        let id = bridge.routines().routines()[0].id;
+        let id = bridge.bots().bots()[0].id;
         bridge.toggle_routine(id, false).unwrap();
         bridge.update_routine(id, &Draft { name: "Weekly".into(), ..nightly(&dir, AgentKind::Claude) }).unwrap();
         let shown = desktop.overview(&desktop.inner()).routines;
@@ -5798,7 +5838,7 @@ mod tests {
         assert_eq!(shown[0].next_due, None, "the desktop reads what the bridge changed");
         assert!(desktop.run_routine_now(99).is_err());
         desktop.delete_routine(id).unwrap();
-        assert!(bridge.routines().routines().is_empty());
+        assert!(bridge.bots().bots().is_empty());
         assert!(desktop.delete_routine(id).is_err(), "it is already gone");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5914,10 +5954,10 @@ mod tests {
     fn started_run(store: &Store, hub: &Arc<Hub>, agent: AgentId) -> u64 {
         let at = now_ms();
         let home = store.home();
-        let (_, id) = routines::edit(home, |routines| {
-            let id = routines.add(&nightly(&std::env::temp_dir(), AgentKind::Claude), at, &|_| 0)?;
-            routines.claim_now(id, at)?;
-            routines.attach(id, at, agent);
+        let (_, id) = bots::edit(home, |bots| {
+            let id = bots.add(&bot_draft(&std::env::temp_dir(), AgentKind::Claude), at, &|_| 0)?;
+            bots.claim_now(id, at)?;
+            bots.attach(id, at, agent);
             Ok(id)
         })
         .unwrap();
@@ -5961,12 +6001,11 @@ mod tests {
         hub.settle_routines(false);
         hub.run_routines();
         assert_eq!(hub.overview(&hub.inner()).routine_alerts.len(), 1, "a run is announced once");
-        assert!(!hub.routines().find(id).unwrap().history[0].pending_alert);
+        assert!(!hub.bots().find(id).unwrap().history[0].pending_alert);
 
         let at = now_ms() + 5;
-        let missed = routines::claim_now(store.home(), id, at).unwrap();
-        routines::fail(store.home(), id, at, "could not start the agent: /work is not inside a git repository")
-            .unwrap();
+        let missed = bots::claim_now(store.home(), id, at).unwrap();
+        bots::fail(store.home(), id, at, "could not start the agent: /work is not inside a git repository").unwrap();
         hub.run_routines();
         let raised = hub.overview(&hub.inner()).routine_alerts;
         assert_eq!(raised.len(), 2);
@@ -5983,12 +6022,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orkai-hub-alert-cap-{}-{}", std::process::id(), now_ms()));
         let (store, record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
         let id = started_run(&store, &hub, record.id);
-        routines::settle(store.home(), now_ms(), &HashMap::from([(record.id, (RunResult::Passed, String::new()))]))
-            .unwrap();
+        bots::settle(
+            store.home(),
+            now_ms(),
+            &HashMap::from([(record.id, Outcome::new(RunResult::Passed, String::new()))]),
+        )
+        .unwrap();
         for step in 0..MAX_RAISED_ALERTS as u64 + 5 {
             let at = now_ms() + 10 + step;
-            routines::claim_now(store.home(), id, at).unwrap();
-            routines::fail(store.home(), id, at, "boom").unwrap();
+            bots::claim_now(store.home(), id, at).unwrap();
+            bots::fail(store.home(), id, at, "boom").unwrap();
             hub.raise_routine_alerts();
         }
         let raised = hub.overview(&hub.inner()).routine_alerts;
@@ -6002,15 +6045,117 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orkai-hub-alert-bridge-{}-{}", std::process::id(), now_ms()));
         let (store, record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
         let id = started_run(&store, &hub, record.id);
-        routines::settle(store.home(), now_ms(), &HashMap::from([(record.id, (RunResult::Passed, String::new()))]))
-            .unwrap();
+        bots::settle(
+            store.home(),
+            now_ms(),
+            &HashMap::from([(record.id, Outcome::new(RunResult::Passed, String::new()))]),
+        )
+        .unwrap();
         let at = now_ms() + 5;
-        routines::claim_now(store.home(), id, at).unwrap();
-        routines::fail(store.home(), id, at, "boom").unwrap();
+        bots::claim_now(store.home(), id, at).unwrap();
+        bots::fail(store.home(), id, at, "boom").unwrap();
         let _desktop = relay::hold(store.home()).unwrap();
         hub.raise_routine_alerts();
         assert!(hub.overview(&hub.inner()).routine_alerts.is_empty());
-        assert!(hub.routines().find(id).unwrap().history[0].pending_alert, "still waiting for the desktop");
+        assert!(hub.bots().find(id).unwrap().history[0].pending_alert, "still waiting for the desktop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn iso_now() -> String {
+        let at = now_ms();
+        let (year, month, day) = crate::util::civil_date_from_ms(at);
+        let secs = at / 1_000;
+        format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", secs / 3_600 % 24, secs / 60 % 60, secs % 60)
+    }
+
+    #[test]
+    fn a_finished_bot_run_keeps_the_summary_the_duration_and_the_cost_and_tags_the_ledger_with_the_bot() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-botcost-{}-{}", std::process::id(), now_ms()));
+        let (store, mut record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        record.conversation_id = Some("abc-1".into());
+        record.created_at_ms = now_ms();
+        store.save_agent(&record).unwrap();
+        let project = dir.join("claude").join("projects").join("p");
+        std::fs::create_dir_all(&project).unwrap();
+        lock(&hub.scanners).claude_home = Some(dir.join("claude"));
+        let stamp = iso_now();
+        let lines = [
+            r#"{"type":"user","message":{"role":"user","content":"go"}}"#.to_string(),
+            format!(
+                r#"{{"type":"assistant","timestamp":"{stamp}","message":{{"id":"m1","model":"claude-opus-4-7","content":[{{"type":"text","text":"Reviewed 3 pull requests"}}],"usage":{{"input_tokens":1000000,"output_tokens":100000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}"#
+            ),
+            format!(
+                r#"{{"type":"assistant","timestamp":"{stamp}","message":{{"id":"m2","model":"mystery-model","content":[],"usage":{{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}"#
+            ),
+        ];
+        std::fs::write(
+            project.join("abc-1.jsonl"),
+            lines.join(
+                "
+",
+            ) + "
+",
+        )
+        .unwrap();
+        let id = started_run(&store, &hub, record.id);
+        hub.inner().agents.insert(record.id, tracked_agent(record.clone(), live_link(), Some(finished_with(None, 1))));
+        hub.settle_routines(false);
+        let run = hub.bots().find(id).unwrap().history[0].clone();
+        let counts = crate::tokens::Counts { input: 1_000_000, output: 100_000, cache_read: 0, cache_write: 0 };
+        let paid = Prices::builtin().cost("claude-opus-4-7", &counts).unwrap().total();
+        assert_eq!((run.result, run.cost, run.unpriced), (RunResult::Done, Some(paid), true));
+        assert_eq!(run.summary, "Reviewed 3 pull requests");
+        assert!(run.ended.unwrap() >= run.at && run.agent == Some(record.id));
+        let day = spend::day_text(now_ms());
+        let mut tagged = Vec::new();
+        spend::read(store.home(), &day, &day, |line| tagged.push(line.bot.clone())).unwrap();
+        assert_eq!(tagged.len(), 2);
+        assert!(tagged.iter().all(|bot| bot.as_deref() == Some(id.to_string().as_str())));
+        let names = HashMap::from([(id.to_string(), "Nightly".to_string())]);
+        let alive = HashSet::from([record.id]);
+        let report = spendreport::build(store.home(), &Prices::builtin(), &day, &day, &alive, &names).unwrap();
+        assert_eq!((report.bots.rows[0].name.as_str(), report.bots.rows[0].deleted), ("Nightly", false));
+        assert_eq!(report.bots.rows[0].total.cost, paid);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_a_bot_removes_its_memory_folder_and_a_routine_edit_keeps_what_the_routine_does_not_have() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-botmem-{}-{}", std::process::id(), now_ms()));
+        let (store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let (_, id) = bots::edit(store.home(), |bots| {
+            let draft = bots::Draft { model: Some("claude-opus-5-5".into()), ..bot_draft(&dir, AgentKind::Claude) };
+            bots.add(&draft, now_ms(), &|_| 0)
+        })
+        .unwrap();
+        let bot = hub.bots().find(id).unwrap().clone();
+        let memory = bots::task(store.home(), &bot);
+        assert!(memory.contains("## Memory of this bot") && bot.memory_dir(store.home()).is_dir());
+        hub.update_routine(id, &Draft { name: "Weekly".into(), ..nightly(&dir, AgentKind::Claude) }).unwrap();
+        let kept = hub.bots().find(id).unwrap().clone();
+        assert_eq!((kept.name.as_str(), kept.model.as_deref()), ("Weekly", Some("claude-opus-5-5")));
+        assert_eq!(hub.routine(id).unwrap().instruction, "update the dependencies");
+        hub.delete_routine(id).unwrap();
+        assert!(!bot.memory_dir(store.home()).exists(), "the notes go with the bot");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_routine_saved_after_the_migration_is_a_bot_and_one_from_before_it_is_still_a_routine_to_the_phone() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-alias-{}-{}", std::process::id(), now_ms()));
+        let (store, _record) = record_of(&dir, 1, 1);
+        std::fs::write(
+            routines::path(store.home()),
+            r#"{"routines":[{"id":3,"name":"Old","folder":"/w","agent":"claude","instruction":"tidy","schedule":{"kind":"daily","at":60},"enabled":true}],"next":3}"#,
+        )
+        .unwrap();
+        let hub = open_hub(&store, vec![AgentKind::Claude]);
+        assert_eq!(hub.routine(3).unwrap().instruction, "tidy", "a routine from before the bots is read as one");
+        hub.save_routine(&nightly(&dir, AgentKind::Claude)).unwrap();
+        let bots = bots::load(store.home());
+        assert_eq!(bots.bots().len(), 2, "the new routine is a bot");
+        assert_eq!(bots.bots()[1].id, 4);
+        assert_eq!(hub.overview(&hub.inner()).routines.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6243,24 +6388,23 @@ mod tests {
             hub.save_routine(&draft).unwrap();
         }
         let due = now_ms() - routines::ON_TIME_MS - 1_000;
-        routines::edit(store.home(), |file| {
+        bots::edit(store.home(), |file| {
             let mut changed = file.clone();
             for number in 0..5 {
-                changed.set_enabled(file.routines()[number].id, false, 1, &|_| 0)?;
-                changed.set_enabled(file.routines()[number].id, true, 1, &|_| 0)?;
+                changed.set_enabled(file.bots()[number].id, false, 1, &|_| 0)?;
+                changed.set_enabled(file.bots()[number].id, true, 1, &|_| 0)?;
             }
             *file = changed;
             Ok(())
         })
         .unwrap();
-        let text = std::fs::read_to_string(routines::path(store.home())).unwrap();
+        let text = std::fs::read_to_string(bots::path(store.home())).unwrap();
         let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
         for number in 0..5 {
-            json["routines"][number]["nextDue"] = serde_json::json!(due);
+            json["bots"][number]["nextDue"] = serde_json::json!(due);
         }
-        std::fs::write(routines::path(store.home()), serde_json::to_vec(&json).unwrap()).unwrap();
-        let started =
-            |hub: &Hub| hub.routines().routines().iter().filter(|routine| !routine.history.is_empty()).count();
+        std::fs::write(bots::path(store.home()), serde_json::to_vec(&json).unwrap()).unwrap();
+        let started = |hub: &Hub| hub.bots().bots().iter().filter(|routine| !routine.history.is_empty()).count();
         hub.run_routines();
         assert_eq!(started(&hub), 2);
         hub.inner().routines_at = None;
@@ -6270,7 +6414,7 @@ mod tests {
     }
 
     fn last_result(hub: &Hub, id: u64) -> RunResult {
-        hub.routines().find(id).unwrap().history[0].result
+        hub.bots().find(id).unwrap().history[0].result
     }
 
     #[test]
@@ -6289,7 +6433,7 @@ mod tests {
         track(finished_with(Some(TestState::Running), 1));
         assert_eq!(last_result(&hub, id), RunResult::Running, "tests that are still going are not a result");
         track(finished_with(Some(TestState::Failed), 1));
-        let failed = hub.routines().find(id).unwrap().history[0].clone();
+        let failed = hub.bots().find(id).unwrap().history[0].clone();
         assert_eq!((failed.result, failed.agent), (RunResult::TestsFailed, Some(record.id)));
         let shown = hub.overview(&hub.inner());
         assert_eq!(shown.agents[0].routine, Some(RoutineLink { id, result: RunResult::TestsFailed }));
@@ -6314,7 +6458,7 @@ mod tests {
         let exit = ExitInfo { code: Some(1), error: None, at_ms: 1 };
         hub.inner().agents.insert(record.id, tracked_agent(record.clone(), Link::Exited(exit), None));
         hub.settle_routines(false);
-        let run = hub.routines().find(id).unwrap().history[0].clone();
+        let run = hub.bots().find(id).unwrap().history[0].clone();
         assert_eq!((run.result, run.note.as_str()), (RunResult::Failed, routines::STOPPED));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6330,7 +6474,7 @@ mod tests {
         hub.settle_routines(false);
         assert_eq!(last_result(&hub, id), RunResult::Running, "removal is only checked on the slow pass");
         hub.settle_routines(true);
-        let run = hub.routines().find(id).unwrap().history[0].clone();
+        let run = hub.bots().find(id).unwrap().history[0].clone();
         assert_eq!((run.result, run.note.as_str()), (RunResult::Failed, routines::REMOVED));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6343,7 +6487,7 @@ mod tests {
         make_due(store.home(), id);
         let agents_before = store.list_agents().unwrap().len();
         hub.run_routines();
-        let routine = hub.routines().find(id).unwrap().clone();
+        let routine = hub.bots().find(id).unwrap().clone();
         assert_eq!(routine.history[0].result, RunResult::SkippedRunning);
         assert_eq!(routine.history[1].result, RunResult::Running);
         assert!(routine.next_due.unwrap() > now_ms(), "the schedule moved on");
@@ -6358,10 +6502,9 @@ mod tests {
         let bridge = open_hub(&store, vec![AgentKind::Codex]);
         desktop.inner().agents.clear();
         let id = {
-            let (_, id) = routines::edit(store.home(), |routines| {
-                routines.add(&nightly(&dir, AgentKind::Codex), now_ms(), &|_| 0)
-            })
-            .unwrap();
+            let (_, id) =
+                bots::edit(store.home(), |bots| bots.add(&bot_draft(&dir, AgentKind::Codex), now_ms(), &|_| 0))
+                    .unwrap();
             id
         };
         make_due(store.home(), id);
@@ -6373,16 +6516,16 @@ mod tests {
             worker.join().unwrap();
         }
         assert!(
-            wait_until(20, || desktop.routines().find(id).is_some_and(|routine| !routine.running())),
+            wait_until(20, || desktop.bots().find(id).is_some_and(|routine| !routine.running())),
             "the run that could not start, here for want of a repository, was recorded"
         );
-        let routine = desktop.routines().find(id).unwrap().clone();
+        let routine = desktop.bots().find(id).unwrap().clone();
         assert_eq!(routine.history.len(), 1, "one run, not one per hub: {:?}", routine.history);
         assert_eq!(routine.history[0].result, RunResult::Failed);
         assert!(routine.history[0].note.contains("not inside a git repository"), "{}", routine.history[0].note);
         make_due(store.home(), id);
         desktop.run_routines();
-        assert_eq!(desktop.routines().find(id).unwrap().history.len(), 1, "the next check waits its 30 seconds");
+        assert_eq!(desktop.bots().find(id).unwrap().history.len(), 1, "the next check waits its 30 seconds");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6393,7 +6536,7 @@ mod tests {
         hub.resume_routines();
         assert!(!hub.inner().watching, "no routine, no watching");
         hub.save_routine(&nightly(&dir, AgentKind::Claude)).unwrap();
-        let id = hub.routines().routines()[0].id;
+        let id = hub.bots().bots()[0].id;
         hub.toggle_routine(id, false).unwrap();
         hub.resume_routines();
         assert!(!hub.inner().watching, "a routine that is off needs no watching");
@@ -6415,12 +6558,12 @@ mod tests {
         assert!(hub.inner().watching, "a serving hub watches from the start");
         assert_eq!(hub.phones(), 0);
         hub.save_routine(&nightly(&dir, AgentKind::Claude)).unwrap();
-        let id = hub.routines().routines()[0].id;
+        let id = hub.bots().bots()[0].id;
         make_due(store.home(), id);
         hub.inner().routines_at = None;
         hub.nudge();
         assert!(
-            wait_until(30, || hub.routines().find(id).is_some_and(|routine| !routine.history.is_empty())),
+            wait_until(30, || hub.bots().find(id).is_some_and(|routine| !routine.history.is_empty())),
             "the routine was fired by the watch loop"
         );
         thread::sleep(WATCH_EVERY * 3);
@@ -6442,18 +6585,18 @@ mod tests {
         assert!(!second.inner().watching && second.orchestrator().is_none(), "the second one does neither");
 
         first.save_routine(&nightly(&dir, AgentKind::Claude)).unwrap();
-        let id = first.routines().routines()[0].id;
+        let id = first.bots().bots()[0].id;
         make_due(home, id);
         for hub in [&first, &second] {
             hub.inner().routines_at = None;
             hub.nudge();
         }
         assert!(
-            wait_until(30, || first.routines().find(id).is_some_and(|routine| !routine.history.is_empty())),
+            wait_until(30, || first.bots().find(id).is_some_and(|routine| !routine.history.is_empty())),
             "the routine was fired"
         );
         thread::sleep(WATCH_EVERY * 3);
-        assert_eq!(second.routines().find(id).unwrap().history.len(), 1, "once, not once per hub");
+        assert_eq!(second.bots().find(id).unwrap().history.len(), 1, "once, not once per hub");
 
         let (tx, _window) = std::sync::mpsc::channel();
         second.join(tx);
@@ -6479,12 +6622,12 @@ mod tests {
         assert!(lock(&waiting.serving_lock).is_some());
 
         waiting.save_routine(&nightly(&dir, AgentKind::Claude)).unwrap();
-        let id = waiting.routines().routines()[0].id;
+        let id = waiting.bots().bots()[0].id;
         make_due(home, id);
         waiting.inner().routines_at = None;
         waiting.nudge();
         assert!(
-            wait_until(30, || waiting.routines().find(id).is_some_and(|routine| !routine.history.is_empty())),
+            wait_until(30, || waiting.bots().find(id).is_some_and(|routine| !routine.history.is_empty())),
             "the routine is fired by the hub that took over"
         );
         let _ = std::fs::remove_dir_all(&dir);

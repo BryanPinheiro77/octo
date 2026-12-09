@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::bots::{self, Bot};
 use crate::chat::{self, ChatPage};
 use crate::cli::DEFAULT_SIZE;
 use crate::client;
@@ -29,7 +30,7 @@ use crate::pwa::protocol::{
 };
 use crate::pwa::screen;
 use crate::queue;
-use crate::routines::{self, Routine};
+use crate::routines;
 use crate::search::{self, Target, Want};
 use crate::skills;
 use crate::spend;
@@ -636,19 +637,19 @@ fn prepare_named(hub: &Hub, request: StartRequest, named: Option<String>) -> Res
     })
 }
 
-pub(crate) fn start_routine(hub: &Hub, routine: &Routine, at: u64) -> Result<AgentRecord, String> {
+pub(crate) fn start_bot(hub: &Hub, bot: &Bot, at: u64) -> Result<AgentRecord, String> {
     let session = hub.routine_session();
-    let name = routines::agent_name(&routine.name, at, local_offset_ms(at), |name| hub.name_taken(&session, name));
+    let name = routines::agent_name(&bot.name, at, local_offset_ms(at), |name| hub.name_taken(&session, name));
     let request = StartRequest {
-        kind: routine.agent,
+        kind: bot.agent,
         session,
-        cwd: routine.folder.clone(),
-        task: routine.instruction.clone(),
+        cwd: bot.folder.clone(),
+        task: bots::task(hub.store().home(), bot),
         worktree: true,
         bypass: false,
         remote_control: false,
-        model: None,
-        effort: None,
+        model: bot.model.clone(),
+        effort: bot.effort.clone(),
         attachments: Vec::new(),
         profile: None,
     };
@@ -1520,7 +1521,9 @@ fn send_spend(hub: &Arc<Hub>, from: Option<String>, to: Option<String>, days: Op
             let mut alive: HashSet<AgentId> =
                 hub.store().list_agents().unwrap_or_default().iter().map(|record| record.id).collect();
             alive.extend(trash::open_records(home, now_ms()).iter().map(|record| record.id));
-            spendreport::build(home, &Prices::load(home), &from, &to, &alive)
+            let names: HashMap<String, String> =
+                hub.bots().bots().iter().map(|bot| (bot.id.to_string(), bot.name.clone())).collect();
+            spendreport::build(home, &Prices::load(home), &from, &to, &alive, &names)
         });
         match report {
             Ok(report) => {
