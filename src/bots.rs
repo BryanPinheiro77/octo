@@ -198,6 +198,28 @@ pub struct Bot {
 }
 
 impl Draft {
+    pub fn new(name: &str, instructions: &str, agent: AgentKind, folder: &str) -> Self {
+        Draft {
+            name: name.to_string(),
+            instructions: instructions.to_string(),
+            agent,
+            model: None,
+            effort: None,
+            folder: folder.to_string(),
+            memory: keeps_memory(),
+            autonomy: Autonomy::default(),
+            triggers: Triggers::default(),
+            connectors: Vec::new(),
+            daily_cap: None,
+            missed: Missed::default(),
+            check: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        clean(self).map(|_| ())
+    }
+
     pub fn from_routine(routine: &routines::Draft) -> Self {
         Draft {
             name: routine.name.clone(),
@@ -423,13 +445,13 @@ fn fresh_seed(id: u64) -> String {
     random_bytes::<6>().map(|bytes| to_hex(&bytes)).unwrap_or_else(|_| derived_seed(id))
 }
 
-fn valid_avatar_seed(seed: &str) -> bool {
+pub(crate) fn valid_avatar_seed(seed: &str) -> bool {
     !seed.is_empty()
         && seed.len() <= MAX_AVATAR_SEED_CHARS
         && seed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn clean_avatar_color(color: &str) -> Result<String, String> {
+pub(crate) fn clean_avatar_color(color: &str) -> Result<String, String> {
     let digits = color.trim().strip_prefix('#').unwrap_or("");
     if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(BAD_AVATAR_COLOR.to_string());

@@ -24,6 +24,7 @@ use crate::queue::Queued;
 use crate::routines::{Draft, Missed, Routine, RunResult, RunTrigger, Summary};
 use crate::search::{Hit, Want};
 use crate::spendreport::SpendReport;
+use crate::templates::Template;
 use crate::tokens::{Breakdown, TokenView};
 use crate::trash;
 use crate::views::SavedView;
@@ -207,6 +208,17 @@ pub enum PhoneMsg {
     },
     BotChatClear {
         id: u64,
+    },
+    BotTemplates,
+    DraftFromTemplate {
+        template: String,
+        folder: String,
+        agent: AgentKind,
+    },
+    DraftFromSentence {
+        sentence: String,
+        folder: String,
+        agent: AgentKind,
     },
     Groups,
     Group {
@@ -677,6 +689,13 @@ pub enum BridgeMsg {
     Bot(Box<BotView>),
     Bots {
         bots: Vec<BotView>,
+    },
+    BotTemplates {
+        templates: Vec<Template>,
+    },
+    BotDraft {
+        draft: bots::Draft,
+        notes: Vec<String>,
     },
     BotChat {
         id: u64,
@@ -1446,6 +1465,23 @@ mod tests {
             (r#"{"type":"botChat","id":2,"limit":20}"#, PhoneMsg::BotChat { id: 2, limit: Some(20) }),
             (r#"{"type":"botSay","id":2,"text":"hello"}"#, PhoneMsg::BotSay { id: 2, text: "hello".into() }),
             (r#"{"type":"botChatClear","id":2}"#, PhoneMsg::BotChatClear { id: 2 }),
+            (r#"{"type":"botTemplates"}"#, PhoneMsg::BotTemplates),
+            (
+                r#"{"type":"draftFromTemplate","template":"standup-summary","folder":"/w","agent":"codex"}"#,
+                PhoneMsg::DraftFromTemplate {
+                    template: "standup-summary".into(),
+                    folder: "/w".into(),
+                    agent: AgentKind::Codex,
+                },
+            ),
+            (
+                r#"{"type":"draftFromSentence","sentence":"watch my PRs","folder":"/w","agent":"claude"}"#,
+                PhoneMsg::DraftFromSentence {
+                    sentence: "watch my PRs".into(),
+                    folder: "/w".into(),
+                    agent: AgentKind::Claude,
+                },
+            ),
             (r#"{"type":"groups"}"#, PhoneMsg::Groups),
             (r#"{"type":"group","id":3}"#, PhoneMsg::Group { id: 3, limit: None }),
             (r#"{"type":"group","id":3,"limit":10}"#, PhoneMsg::Group { id: 3, limit: Some(10) }),
@@ -2020,6 +2056,22 @@ mod tests {
             created_at: 1,
             updated_at: 2,
         }
+    }
+
+    #[test]
+    fn the_template_gallery_and_a_draft_are_sent_and_read_back() {
+        let templates = crate::templates::load().unwrap();
+        let listed = BridgeMsg::BotTemplates { templates: templates.clone() };
+        let value = serde_json::to_value(&listed).unwrap();
+        assert_eq!(value["type"], "botTemplates");
+        assert_eq!(value["templates"].as_array().unwrap().len(), templates.len());
+        assert_eq!(value["templates"][0]["avatarSeed"], templates[0].avatar_seed);
+        assert_eq!(serde_json::from_value::<BridgeMsg>(value).unwrap(), listed);
+        let drafted = BridgeMsg::BotDraft { draft: bot_draft(), notes: vec!["off".into()] };
+        let value = serde_json::to_value(&drafted).unwrap();
+        assert_eq!((value["type"].clone(), value["notes"][0].clone()), ("botDraft".into(), "off".into()));
+        assert_eq!(value["draft"]["folder"], "/w");
+        assert_eq!(serde_json::from_value::<BridgeMsg>(value).unwrap(), drafted);
     }
 
     #[test]

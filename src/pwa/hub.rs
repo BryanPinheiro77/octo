@@ -60,6 +60,7 @@ use crate::util::{local_offset_ms, lock, now_ms};
 use crate::views::{self, Views};
 use crate::worktree::{ChangeWatcher, Changes};
 
+mod bot_drafts;
 mod group_turns;
 
 pub const WATCH_EVERY: Duration = Duration::from_millis(500);

@@ -19,6 +19,7 @@ mod bot;
 mod channel;
 mod connector;
 mod device;
+mod draft;
 mod group;
 mod local;
 pub(crate) mod manage;
@@ -30,6 +31,7 @@ use bot::BotCommand;
 use channel::ChannelCommand;
 use connector::ConnectorCommand;
 use device::DeviceCommand;
+use draft::Drafting;
 use group::GroupCommand;
 use local::{AgentsCommand, DefenderCommand, Local, SettingsCommand};
 use manage::{FocusCommand, Listing, MuteCommand, Patch, ProfileCommand, RoutineCommand, ViewCommand};
@@ -576,6 +578,7 @@ pub enum Request {
     Usage,
     List(Listing),
     Patch(Patch),
+    Draft(Drafting),
     Local(Local),
 }
 
@@ -672,6 +675,7 @@ impl Remote {
             Request::List(listing) => listing.show(&hub.snapshot(), json),
             Request::Local(local) => local.run(&hub, json),
             Request::Patch(patch) => report(&call::call(&hub, patch.resolve(&hub), CALL_TIMEOUT)?, json),
+            Request::Draft(drafting) => drafting.run(|message| call::call(&hub, message, CALL_TIMEOUT), json),
             Request::Message(message) => {
                 let before = newest_agent(&message, || Ok(hub.snapshot()));
                 let mut replies = call::call(&hub, message.clone(), CALL_TIMEOUT)?;
@@ -710,6 +714,7 @@ impl Remote {
                 );
                 report(&device.call(message, CALL_TIMEOUT)?, json)
             }
+            Request::Draft(drafting) => drafting.run(|message| device.call(message, CALL_TIMEOUT), json),
             Request::Message(message) => {
                 let before = newest_agent(&message, || device.overview());
                 let mut replies = device.call(message.clone(), CALL_TIMEOUT)?;
@@ -1276,6 +1281,53 @@ mod tests {
         for args in [&["bot", "webhook", "2", "maybe"][..], &["bot", "webhook", "2"], &["bot", "webhook", "on"]] {
             assert!(Probe::try_parse_from(["octo"].into_iter().chain(args.iter().copied())).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn bot_templates_and_sentences_become_drafts_saved_only_when_asked() {
+        use super::draft::Save;
+        let folder = absolute(Path::new("/w")).unwrap();
+        assert_eq!(message(&["bot", "templates"]), PhoneMsg::BotTemplates);
+        let Request::Draft(drafting) =
+            parsed(&["bot", "add", "--template", "standup-summary", "-C", "/w", "-k", "codex"]).unwrap()
+        else {
+            panic!("not a draft")
+        };
+        let ask = PhoneMsg::DraftFromTemplate {
+            template: "standup-summary".into(),
+            folder: folder.clone(),
+            agent: AgentKind::Codex,
+        };
+        assert_eq!((drafting.ask.clone(), drafting.save), (ask, Save::Ask));
+        assert!(drafting.avatar.is_some_and(|(seed, color)| seed == "standup" && color.starts_with('#')));
+        let Request::Draft(yes) = parsed(&["bot", "add", "--template", "standup-summary", "--yes"]).unwrap() else {
+            panic!("not a draft")
+        };
+        assert_eq!(yes.save, Save::Always);
+        let Request::Draft(unknown) = parsed(&["bot", "add", "--template", "nope"]).unwrap() else { panic!() };
+        assert_eq!(unknown.avatar, None);
+        let Request::Draft(sentence) = parsed(&["bot", "draft", "watch", "my", "PRs", "-C", "/w"]).unwrap() else {
+            panic!("not a draft")
+        };
+        let ask = PhoneMsg::DraftFromSentence {
+            sentence: "watch my PRs".into(),
+            folder: folder.clone(),
+            agent: AgentKind::Claude,
+        };
+        assert_eq!((sentence.ask, sentence.save), (ask, Save::Never));
+        let Request::Draft(saved) = parsed(&["bot", "draft", "x", "--save"]).unwrap() else { panic!() };
+        assert_eq!(saved.save, Save::Always);
+        for refused in [
+            &["bot", "add"][..],
+            &["bot", "add", "name", "--template", "x"],
+            &["bot", "add", "--template", "x", "-i", "text"],
+            &["bot", "add", "--template", "x", "--daily", "09:00"],
+            &["bot", "draft"],
+        ] {
+            assert!(parsed(refused).is_err(), "{refused:?}");
+        }
+        let lone = Probe::try_parse_from(["octo", "bot", "add", "name", "--yes"]).unwrap();
+        assert!(lone.remote.request().unwrap_err().to_string().contains("--template"));
     }
 
     #[test]

@@ -24,7 +24,7 @@ const MS_PER_DAY: u64 = 24 * MS_PER_HOUR;
 const NO_SCHEDULE: &str = "give a schedule: --daily HH:MM, --weekdays mon,tue --at HH:MM or --every HOURS";
 const NO_FOCUS: &str = "no focus";
 
-pub(super) fn time_of_day(text: &str) -> Result<u16, String> {
+pub(crate) fn time_of_day(text: &str) -> Result<u16, String> {
     let invalid = || format!("{text} is not a time; use HH:MM, for example 09:30");
     let (hour, minute) = text.split_once(':').ok_or_else(invalid)?;
     let (hour, minute) = (hour.parse::<u16>().map_err(|_| invalid())?, minute.parse::<u16>().map_err(|_| invalid())?);
@@ -34,7 +34,7 @@ pub(super) fn time_of_day(text: &str) -> Result<u16, String> {
     Ok(hour * MINUTES_PER_HOUR + minute)
 }
 
-pub(super) fn weekday(text: &str) -> Result<u8, String> {
+pub(crate) fn weekday(text: &str) -> Result<u8, String> {
     let lower = text.to_ascii_lowercase();
     WEEKDAYS
         .iter()

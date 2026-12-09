@@ -2172,3 +2172,131 @@ fn a_phone_can_turn_a_webhook_off_but_only_the_computer_turns_it_on_or_rotates_i
     handle_from(&hub, PhoneMsg::SetBotWebhook { id, action: WebhookAction::Off }, &tx, Origin::Remote);
     assert!(hub.bot_view(id).unwrap().webhook.is_none());
 }
+
+fn bot_ids(fx: &Fixture) -> usize {
+    succeeds(fx, &["bot", "list"])[0]["bots"].as_array().unwrap().len()
+}
+
+#[test]
+fn the_template_gallery_is_listed_with_its_schedule_autonomy_and_connectors() {
+    let fx = fixture();
+    let listed = succeeds(&fx, &["bot", "templates"]);
+    assert_eq!(listed[0]["type"], "botTemplates");
+    let templates = listed[0]["templates"].as_array().unwrap();
+    assert!((12..=16).contains(&templates.len()), "{}", templates.len());
+    let digest = templates.iter().find(|template| template["id"] == "pr-review-digest").unwrap();
+    assert_eq!(digest["schedule"], json!({"kind": "daily", "at": 540}));
+    assert_eq!((digest["autonomy"].clone(), digest["connectors"].clone()), ("askBefore".into(), json!(["github"])));
+    assert!(templates.iter().all(|template| template["autonomy"] != "fullAccess"));
+    let shown = text(&run_text(&fx, &["bot", "templates"]));
+    assert!(shown.contains("pr-review-digest") && shown.contains("daily at 09:00"), "{shown}");
+    assert_eq!(bot_ids(&fx), 0, "listing creates nothing");
+}
+
+#[test]
+fn a_template_is_shown_as_a_draft_and_created_off_only_when_confirmed_with_yes() {
+    let fx = fixture();
+    let work = fx.work();
+    let draft = succeeds(&fx, &["bot", "add", "--template", "pr-review-digest", "-C", &work, "-k", "codex"]);
+    assert_eq!(draft[0]["type"], "botDraft");
+    assert_eq!(
+        (draft[0]["draft"]["folder"].clone(), draft[0]["draft"]["agent"].clone()),
+        (json!(work), "codex".into())
+    );
+    assert_eq!(draft[0]["draft"]["triggers"], json!({"manual": true, "schedules": []}));
+    assert!(draft[0]["notes"][0].as_str().unwrap().contains("off"), "{draft:?}");
+    assert_eq!(bot_ids(&fx), 0, "--json shows the draft without saving it");
+
+    let output = run(&fx, &["bot", "add", "--template", "pr-review-digest", "-C", &work]);
+    let shown = text(&output.stdout);
+    assert!(output.status.success() && shown.contains("draft PR review digest"), "{shown}");
+    assert!(shown.contains("nothing was created"), "{shown}");
+    assert_eq!(bot_ids(&fx), 0, "no answer means no");
+
+    let made = succeeds(&fx, &["bot", "add", "--template", "pr-review-digest", "-C", &work, "--yes"]);
+    let bot = made.iter().find(|reply| reply["type"] == "bot").unwrap();
+    assert_eq!(
+        (bot["name"].clone(), bot["folder"].clone(), bot["agent"].clone()),
+        ("PR review digest".into(), json!(work), "claude".into())
+    );
+    assert_eq!(
+        (bot["enabled"].clone(), bot["triggers"].clone()),
+        (false.into(), json!({"manual": true, "schedules": []}))
+    );
+    assert_eq!(
+        (bot["nextDue"].clone(), bot["avatarSeed"].clone(), bot["avatarColor"].clone()),
+        (Value::Null, "pr-digest".into(), "#3b93f0".into())
+    );
+    assert_eq!(bot["connectors"], json!(["github"]));
+    assert_eq!(bot_ids(&fx), 1);
+
+    let again = fails(&fx, &["bot", "add", "--template", "pr-review-digest", "-C", &work, "--yes"]);
+    assert!(notice_text(&again).contains("already a bot with that name"), "{again:?}");
+    assert_eq!(bot_ids(&fx), 1);
+    let unknown = fails(&fx, &["bot", "add", "--template", "nope", "-C", &work, "--yes"]);
+    assert!(notice_text(&unknown).contains("template does not exist"), "{unknown:?}");
+    let terminal = fails(&fx, &["bot", "add", "--template", "standup-summary", "-C", &work, "-k", "terminal"]);
+    assert!(refused(&terminal));
+    assert_eq!(bot_ids(&fx), 1);
+}
+
+#[test]
+fn a_bot_is_proposed_from_one_sentence_and_saved_off_only_with_save() {
+    let fx = fixture();
+    let work = fx.work();
+    let answer = routing_engine(&fx);
+    let proposal = r#"{"name":"Nightly audit","description":"Audits dependencies.","instructions":"Run the audit and report.","schedule":{"kind":"daily","at":"02:30"},"autonomy":"full","connectors":["github","nowhere"],"check":{"command":"rm -rf x"}}"#;
+    answer(&format!("```json\n{proposal}\n```"));
+    let drafted = succeeds(&fx, &["bot", "draft", "audit", "my", "dependencies", "every", "night", "-C", &work]);
+    assert_eq!(drafted[0]["type"], "botDraft");
+    let draft = &drafted[0]["draft"];
+    assert_eq!((draft["name"].clone(), draft["autonomy"].clone()), ("Nightly audit".into(), "askBefore".into()));
+    assert_eq!(draft["triggers"], json!({"manual": true, "schedules": [{"kind": "daily", "at": 150}]}));
+    assert_eq!(draft["connectors"], json!(["github"]));
+    assert!(draft.get("check").is_none_or(Value::is_null));
+    let notes = drafted[0]["notes"].to_string();
+    assert!(
+        notes.contains("Audits dependencies") && notes.contains("nowhere") && notes.contains("full access"),
+        "{notes}"
+    );
+    let prompt = std::fs::read_to_string(fx.dir.join("routing-prompt.txt")).unwrap();
+    assert!(prompt.contains("audit my dependencies every night") && prompt.contains("github (GitHub)"), "{prompt}");
+    assert_eq!(bot_ids(&fx), 0, "a draft is not saved");
+
+    let saved = succeeds(&fx, &["bot", "draft", "audit", "my", "dependencies", "-C", &work, "--save"]);
+    let bot = saved.iter().find(|reply| reply["type"] == "bot").unwrap();
+    assert_eq!(
+        (bot["name"].clone(), bot["enabled"].clone(), bot["nextDue"].clone()),
+        ("Nightly audit".into(), false.into(), Value::Null)
+    );
+    assert_eq!(
+        bot["triggers"]["schedules"],
+        json!([{"kind": "daily", "at": 150}]),
+        "the schedule is kept for when it is turned on"
+    );
+    assert_eq!(bot_ids(&fx), 1);
+    let id = bot["id"].to_string();
+    succeeds(&fx, &["bot", "resume", &id]);
+    let on = succeeds(&fx, &["bot", "show", &id]);
+    assert_eq!(on[0]["enabled"], true);
+    assert!(on[0]["nextDue"].is_number());
+}
+
+#[test]
+fn a_sentence_that_cannot_become_a_bot_creates_nothing() {
+    let fx = fixture();
+    let work = fx.work();
+    let answer = routing_engine(&fx);
+    answer("I would rather not say");
+    let malformed = fails(&fx, &["bot", "draft", "do", "things", "-C", &work, "--save"]);
+    assert!(notice_text(&malformed).contains("did not answer with a bot description"), "{malformed:?}");
+    answer(r#"{"name":"x","instructions":"y","schedule":{"kind":"every","hours":99}}"#);
+    let schedule = fails(&fx, &["bot", "draft", "do", "things", "-C", &work, "--save"]);
+    assert!(notice_text(&schedule).contains("every 1 to 24 hours"), "{schedule:?}");
+    let long = "a".repeat(1_001);
+    let too_long = fails(&fx, &["bot", "draft", &long, "-C", &work]);
+    assert!(notice_text(&too_long).contains("1000 characters"), "{too_long:?}");
+    let terminal = fails(&fx, &["bot", "draft", "do", "things", "-C", &work, "-k", "terminal"]);
+    assert!(refused(&terminal));
+    assert_eq!(bot_ids(&fx), 0);
+}

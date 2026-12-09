@@ -49,6 +49,7 @@ use crate::spendreport;
 use crate::store::Store;
 use crate::subagents::{self, SubagentWatcher};
 use crate::telegram;
+use crate::templates;
 use crate::termfmt;
 use crate::tokens;
 use crate::trash;
@@ -262,6 +263,19 @@ pub fn handle_from(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>, ori
             Ok(()) => send_bot_chat(hub, id, None, reply),
             Err(problem) => notice(reply, Tone::Warn, problem),
         },
+        PhoneMsg::BotTemplates => match templates::load() {
+            Ok(templates) => {
+                let _ = reply.send(Event::Reply(BridgeMsg::BotTemplates { templates }));
+            }
+            Err(problem) => notice(reply, Tone::Error, problem),
+        },
+        PhoneMsg::DraftFromTemplate { template, folder, agent } => {
+            send_draft(templates::install(&template, &folder, agent), reply)
+        }
+        PhoneMsg::DraftFromSentence { sentence, folder, agent } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-bot-draft", move || send_draft(hub.draft_from_sentence(&sentence, &folder, agent), &reply));
+        }
         PhoneMsg::Connectors => send_connectors(hub, reply),
         PhoneMsg::ConnectConnector { id, url, name, auth, api_key, header } => {
             let (hub, reply) = (Arc::clone(hub), reply.clone());
@@ -572,6 +586,15 @@ fn send_bot(hub: &Hub, id: u64, reply: &Sender<Event>) {
             let _ = reply.send(Event::Reply(BridgeMsg::Bot(Box::new(bot))));
         }
         None => notice(reply, Tone::Error, bots::UNKNOWN),
+    }
+}
+
+fn send_draft(drafted: Result<(bots::Draft, Vec<String>), String>, reply: &Sender<Event>) {
+    match drafted {
+        Ok((draft, notes)) => {
+            let _ = reply.send(Event::Reply(BridgeMsg::BotDraft { draft, notes }));
+        }
+        Err(problem) => notice(reply, Tone::Warn, problem),
     }
 }
 

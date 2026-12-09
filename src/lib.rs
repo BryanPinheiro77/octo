@@ -1,6 +1,7 @@
 pub mod agent_updates;
 pub mod botchat;
 pub mod botcheck;
+pub mod botdraft;
 pub mod bots;
 pub mod browser;
 pub mod call;
@@ -54,6 +55,7 @@ pub mod ssh;
 pub mod store;
 pub mod subagents;
 pub mod telegram;
+pub mod templates;
 pub mod termfmt;
 pub mod terminal_profile;
 pub mod termlink;

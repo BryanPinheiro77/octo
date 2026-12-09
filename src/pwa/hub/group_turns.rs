@@ -197,8 +197,9 @@ impl Hub {
         let me = Member { id: lead.id, name: &lead.name, instructions: &lead.instructions };
         let prompt = groups::routing_prompt(group, &me, &listed, recap, text);
         let allowed: Vec<u64> = members.iter().map(|bot| bot.id).collect();
+        let call = Call { ticket: ROUTING_TICKET, kind: lead.agent, model: lead.model.as_deref(), prompt: &prompt };
         let chosen = self
-            .ask_engine(lead, &prompt)
+            .ask_engine(&call, ROUTING_WAIT)
             .and_then(|said| groups::parse_choice(&said, &allowed).ok_or_else(|| NOT_USABLE.to_string()));
         match chosen {
             Ok(ids) => {
@@ -216,12 +217,11 @@ impl Hub {
         }
     }
 
-    fn ask_engine(&self, lead: &Bot, prompt: &str) -> Result<String, String> {
+    pub(super) fn ask_engine(&self, call: &Call, wait: Duration) -> Result<String, String> {
         let launcher = self.launcher();
-        let call = Call { ticket: ROUTING_TICKET, kind: lead.agent, model: lead.model.as_deref(), prompt };
         match self.orchestrator() {
-            Some(octo) => octo.ask(launcher.config(), &call),
-            None => CliEngine::with_timeout(self.store.home(), ROUTING_WAIT).ask(launcher.config(), &call),
+            Some(octo) => octo.ask(launcher.config(), call),
+            None => CliEngine::with_timeout(self.store.home(), wait).ask(launcher.config(), call),
         }
     }
 

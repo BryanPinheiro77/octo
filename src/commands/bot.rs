@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
+use super::draft::{Drafting, Save};
 use super::manage::{instructions, missed, time_of_day, weekday};
 use super::{Place, Request, agent_kind};
 use crate::botcheck::Check;
@@ -10,6 +11,7 @@ use crate::bots::{self, Autonomy, AvatarStyle, Triggers};
 use crate::model::AgentKind;
 use crate::pwa::protocol::{BotView, PhoneMsg, WebhookAction};
 use crate::routines::{Missed, Schedule};
+use crate::templates;
 
 const MICROS_PER_USD: u64 = 1_000_000;
 const MICRO_DIGITS: usize = 6;
@@ -103,7 +105,17 @@ impl BotSchedules {
 
 #[derive(Args, Debug, PartialEq, Eq)]
 pub struct BotAdd {
-    name: String,
+    #[arg(required_unless_present = "template", conflicts_with = "template")]
+    name: Option<String>,
+    #[arg(
+        long,
+        value_name = "ID",
+        conflicts_with_all = ["instruction", "instructions_file", "connector", "daily", "weekdays", "every", "cap", "model", "effort"],
+        help = "Start from a template (see bot templates): shows the bot to review, off until you turn it on"
+    )]
+    template: Option<String>,
+    #[arg(long, help = "Create the bot from the template without asking, off until you turn it on")]
+    yes: bool,
     #[arg(short = 'C', long = "cwd", alias = "folder", help = "Folder the bot runs in (defaults to the current one)")]
     folder: Option<PathBuf>,
     #[arg(short, long, alias = "agent", default_value = "claude", value_parser = agent_kind)]
@@ -142,6 +154,18 @@ pub struct BotAdd {
     missed: Missed,
     #[command(flatten)]
     check: BotCheck,
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct BotDraft {
+    #[arg(required = true, help = "What the bot should do, in a sentence")]
+    sentence: Vec<String>,
+    #[arg(short = 'C', long = "cwd", alias = "folder", help = "Folder the bot runs in (defaults to the current one)")]
+    folder: Option<PathBuf>,
+    #[arg(short, long, alias = "agent", default_value = "claude", value_parser = agent_kind)]
+    kind: AgentKind,
+    #[arg(long, help = "Create the proposed bot, off until you turn it on")]
+    save: bool,
 }
 
 #[derive(Args, Debug, Default, PartialEq, Eq)]
@@ -227,8 +251,12 @@ pub enum BotCommand {
     List,
     #[command(about = "Show a bot with its history")]
     Show { id: u64 },
-    #[command(about = "Create a bot")]
+    #[command(about = "List the bot templates")]
+    Templates,
+    #[command(about = "Create a bot, or start from a template with --template")]
     Add(Box<BotAdd>),
+    #[command(about = "Propose a bot from one sentence, to review before it is created")]
+    Draft(Box<BotDraft>),
     #[command(about = "Change a bot, keeping what is not given")]
     Edit(Box<BotEdit>),
     #[command(about = "Delete a bot and its memory")]
@@ -293,9 +321,36 @@ impl BotCommand {
         Ok(match self {
             BotCommand::List => Request::Message(PhoneMsg::Bots),
             BotCommand::Show { id } => Request::Message(PhoneMsg::Bot { id }),
+            BotCommand::Add(add) if add.yes && add.template.is_none() => {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "--yes goes with --template"));
+            }
+            BotCommand::Templates => Request::Message(PhoneMsg::BotTemplates),
+            BotCommand::Draft(draft) => Request::Draft(Drafting {
+                ask: PhoneMsg::DraftFromSentence {
+                    sentence: draft.sentence.join(" "),
+                    folder: place.folder(&draft.folder)?,
+                    agent: draft.kind,
+                },
+                save: if draft.save { Save::Always } else { Save::Never },
+                avatar: None,
+            }),
+            BotCommand::Add(add) if add.template.is_some() => {
+                let id = add.template.unwrap_or_default();
+                let avatar = templates::find(&id).ok().map(|template| (template.avatar_seed, template.avatar_color));
+                let save = if add.yes { Save::Always } else { Save::Ask };
+                Request::Draft(Drafting {
+                    ask: PhoneMsg::DraftFromTemplate {
+                        template: id,
+                        folder: place.folder(&add.folder)?,
+                        agent: add.kind,
+                    },
+                    save,
+                    avatar,
+                })
+            }
             BotCommand::Add(add) => Request::Message(PhoneMsg::SaveBot {
                 bot: bots::Draft {
-                    name: add.name,
+                    name: add.name.unwrap_or_default(),
                     instructions: instructions(add.instruction, add.instructions_file)?.unwrap_or_default(),
                     agent: add.kind,
                     model: add.model,

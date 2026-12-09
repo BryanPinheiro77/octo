@@ -20,6 +20,7 @@ use crate::pwa::hub::{Event, Hub};
 use crate::pwa::protocol::{BotView, BridgeMsg, GroupView, PhoneMsg, RunView, Tone, UsageEntry};
 use crate::routines::{RunResult, RunTrigger};
 use crate::spendreport::{DayRow, SpendReport, Use};
+use crate::templates::Template;
 use crate::tui::format::duration_short;
 use crate::util::now_ms;
 
@@ -321,6 +322,33 @@ fn print_bot(bot: &BotView, now: u64) {
     bot.history.iter().for_each(|run| println!("  {}", describe_run(run, now)));
 }
 
+fn print_draft(draft: &bots::Draft, notes: &[String]) {
+    let mut when: Vec<String> = draft.triggers.schedules.iter().map(describe).collect();
+    if draft.triggers.manual {
+        when.push("manual".to_string());
+    }
+    println!("draft {} ({}, {}): {}", draft.name, draft.agent.label(), autonomy_label(draft.autonomy), when.join(", "));
+    println!("folder {}, memory {}", draft.folder, if draft.memory { "on" } else { "off" });
+    if !draft.connectors.is_empty() {
+        println!("connectors: {}", draft.connectors.join(", "));
+    }
+    println!("instructions:");
+    draft.instructions.lines().for_each(|line| println!("  {line}"));
+    notes.iter().for_each(|note| println!("note: {note}"));
+}
+
+fn describe_template(template: &Template) -> String {
+    let when = template.schedule.as_ref().map_or_else(|| "manual".to_string(), describe);
+    format!(
+        "{:<24} {:<12} {:<6} {:<18} {}",
+        template.id,
+        template.category.label(),
+        autonomy_label(template.autonomy),
+        when,
+        template.description
+    )
+}
+
 fn describe_connection(connection: &ConnectionView) -> String {
     format!(
         "{:<14} {:<12} {:<8} {} {}",
@@ -369,6 +397,10 @@ fn print_readable(reply: &BridgeMsg) -> bool {
             bots.iter().for_each(|bot| println!("{}", describe_bot(bot, now)));
         }
         BridgeMsg::Bot(bot) => print_bot(bot, now_ms()),
+        BridgeMsg::BotTemplates { templates } => {
+            templates.iter().for_each(|template| println!("{}", describe_template(template)))
+        }
+        BridgeMsg::BotDraft { draft, notes } => print_draft(draft, notes),
         BridgeMsg::Groups { groups } => {
             if groups.is_empty() {
                 println!("no groups");
