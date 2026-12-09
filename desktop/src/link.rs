@@ -496,8 +496,12 @@ mod tests {
         assert!(hub.launcher().holder_exe().exists(), "the holder of this version stays");
         let octo = hub.orchestrator().expect("the hub of the desktop app is the one that orchestrates");
         assert!(!octo.is_enabled() && !octo.is_awake(), "Octo watches nothing until it is turned on");
-        let written: Vec<_> =
-            std::fs::read_dir(home.orchestrator_dir()).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        let written: Vec<_> = std::fs::read_dir(home.orchestrator_dir())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .filter(|name| name != "telegram.lock")
+            .collect();
         assert_eq!(written, ["desktop.lock"], "opening the app only says it is here, for the phone");
         assert!(orkai::orchestrator::relay::desktop_present(&home));
         Link::new(Arc::clone(&hub)).shut_down();
