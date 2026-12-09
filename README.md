@@ -460,6 +460,7 @@ any other file of yours.
 orkai ls [-s session] [--json]   lists agents with their live status
 orkai new -k <agent> -C <folder> [--worktree] <task...>   (claude, codex, kilo, opencode, agy, grok, qwen, kimi, pi, cursor, kiro, terminal)
 orkai send <id> <text...>        types into the agent and presses enter
+octo agent pr-comments <id> [--json]   asks the PR agent to address review comments, test and push
 orkai wait <id> [--timeout s]    waits until the agent finishes its turn, needs you or ends
 orkai attach <id>                uses the current terminal straight in the agent (ctrl+] detaches)
 orkai logs <id> [-n lines]       recorded transcript of the agent
@@ -477,6 +478,13 @@ orkai pwa --stop · orkai pwa --new-code     turns it off · forgets the paired 
 
 With `--json` a command prints one JSON document and exits 0, or exits non-zero with either `{"error": "..."}` (it could
 not run) or the array of replies that holds a warning or error notice (it ran and was refused).
+
+The pull request menu also offers **Send review comments to the agent**. This fetches unresolved, current
+review threads and review summaries only when requested, then sends one task through the agent's message
+queue. A busy agent gets it after its turn. Bot presentation is stripped, long threads keep the first comment
+and last two replies, and size limits are reported in the task. An identical queued task is not added twice.
+The action only reads GitHub; it asks the agent to fix the code, run tests and push to the same branch without
+publishing, resolving or replying to reviews on GitHub.
 
 ### Running a command on another Octo (`--device`)
 

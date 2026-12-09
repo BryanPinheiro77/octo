@@ -119,6 +119,10 @@ export function fixText(agent) {
   return `The checks of pull request #${agent.pr.number} are failing${which}. Look at why they fail, fix it and push the fix to the same branch.`;
 }
 
+export function commentsMessage(agent) {
+  return agent.pr?.state === 'open' && queueable(agent) ? { type: 'prComments', agent: agent.id } : null;
+}
+
 export function fixMessage(agent) {
   return agent.pr && queueable(agent) ? queueMessage(agent, fixText(agent)) : null;
 }

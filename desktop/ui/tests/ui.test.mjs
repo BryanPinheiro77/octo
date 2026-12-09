@@ -5841,3 +5841,17 @@ test('the Spend screen is a page of the app: a tab, a sidebar line above the pla
   assert.match(css, /\.spend-bar \{[^}]*background: var\(--color-accent\)/, 'the bars take the accent of the app');
   assert.doesNotMatch(css.split('\n.spend {')[1].split('@media (prefers-reduced-motion: reduce) {\n  *')[0], /#de805c|#ff|pink/i, 'pink stays with Kai');
 });
+
+
+test('open review comments can be sent only to a running AI agent with an open PR', async () => {
+  const { commentsMessage } = await import('../js/pr.js');
+  const open = withPr({ ...PR, state: 'open' }, { state: 'idle' });
+  assert.deepEqual(commentsMessage(open), { type: 'prComments', agent: open.id });
+  for (const state of ['working', 'paused', 'done']) {
+    assert.deepEqual(commentsMessage({ ...open, state }), { type: 'prComments', agent: open.id });
+  }
+  for (const state of ['exited', 'lost']) assert.equal(commentsMessage({ ...open, state }), null);
+  for (const state of ['merged', 'closed']) assert.equal(commentsMessage({ ...open, pr: { ...PR, state } }), null);
+  assert.equal(commentsMessage({ ...open, kind: 'terminal' }), null);
+  assert.equal(commentsMessage({ ...open, pr: null }), null);
+});
