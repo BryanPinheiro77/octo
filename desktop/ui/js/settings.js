@@ -8,7 +8,6 @@ import { ICON_BELL, ICON_BELL_OFF, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_COPY } fr
 import { choose, hideTip, motion, reducedMotion, rise, settle, slideThumb } from './motion.js';
 import { NOTES, noteBlock } from './notes.js';
 import { profilesSection, profilesSignature } from './profilesview.js';
-import { routinesSection, routinesSignature } from './routinesview.js';
 import { agents, state } from './state.js';
 import { ACCENT_KEY, DEFAULT_THEME, KAI_KEY, KAI_ON, OLD_THEME, THEME_KEY, accentChoice, applyAccent, applyTheme, kaiChoice, shownAccent, shownTheme, themeChoice } from './theme.js';
 import { toast } from './toast.js';
@@ -44,10 +43,10 @@ let closeTimer = 0;
 let previewTimer = 0;
 let liveInstalls = new Map();
 let openAgent = () => {};
+let openBots = () => {};
 const pendingInstalls = new Map();
 let shownSection = 'Appearance';
 let update = null;
-let shownRoutines = '';
 let shownProfiles = '';
 
 export { accentChoice, applyTheme, kaiChoice, themeChoice };
@@ -573,6 +572,10 @@ export function setAgentOpener(open) {
   openAgent = open;
 }
 
+export function setBotsOpener(open) {
+  openBots = open;
+}
+
 async function recheck() {
   try {
     const statuses = await invoke('recheck_agents');
@@ -994,7 +997,16 @@ function transcribeSection() {
   );
 }
 
-const SECTIONS = { Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Transcription: transcribeSection, Routines: () => routinesSection(openAgent, render), Phone: phoneSection, Updates: updatesSection };
+function routinesMovedSection() {
+  return h(
+    'section',
+    { class: 'settings-section' },
+    h('div', { class: 'settings-heading with-text' }, h('h2', null, t('Routines')), h('p', null, t('Routines are now Bots. Your routines became bots with the same schedule, and each bot can also chat, remember and ask before it acts.'))),
+    h('div', { class: 'routine-bar' }, h('button', { class: 'button primary', type: 'button', onclick: () => openBots() }, t('Open Bots'))),
+  );
+}
+
+const SECTIONS = { Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Transcription: transcribeSection, Routines: routinesMovedSection, Phone: phoneSection, Updates: updatesSection };
 
 export function pickSection(name) {
   shownSection = name;
@@ -1019,11 +1031,6 @@ function nav() {
   );
 }
 
-export function showRoutines(force = false) {
-  if (shownSection !== 'Routines' || (!force && routinesSignature() === shownRoutines)) return;
-  render();
-}
-
 export function showProfiles(force = false) {
   if (shownSection !== 'Profiles' || (!force && profilesSignature() === shownProfiles)) return;
   render();
@@ -1032,7 +1039,6 @@ export function showProfiles(force = false) {
 function render() {
   const host = $('settings-view');
   if (!current || dragging) return;
-  shownRoutines = routinesSignature();
   shownProfiles = profilesSignature();
   const scroll = host.scrollTop;
   const onSlider = host.contains(document.activeElement) && document.activeElement.matches('.volume-slider');

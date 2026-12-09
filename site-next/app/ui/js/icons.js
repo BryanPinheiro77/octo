@@ -93,3 +93,7 @@ export const ICON_COPY = lucide('copy', 14, 2, '<rect class="e0" x="8" y="8" wid
 export const ICON_CHECK = lucide('check', 14, 2, '<path class="e0" d="M4 12 9 17L20 6" pathLength="1"/>');
 export const ICON_SPEND = lucide('chart-no-axes-column', 14, 2, '<line class="e0" x1="18" x2="18" y1="20" y2="10"/><line class="e1" x1="12" x2="12" y1="20" y2="4"/><line class="e2" x1="6" x2="6" y1="20" y2="14"/>');
 export const ICON_NOTICE = lucideStatic(14, 2, '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>');
+export const ICON_BOT = lucide('bot', 14, 2, '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path class="e0" d="M15 13v2"/><path class="e1" d="M9 13v2"/>');
+export const ICON_PLAY = lucideStatic(12, 2.2, '<polygon points="6 3 20 12 6 21 6 3"/>');
+export const ICON_ARROW_UP = lucideStatic(16, 2.4, '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>');
+export const ICON_ARROW_UP_RIGHT = lucideStatic(12, 2.2, '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>');

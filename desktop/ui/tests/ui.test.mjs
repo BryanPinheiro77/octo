@@ -2626,7 +2626,7 @@ test('installing asks first, sends only the kind and is out of reach of the phon
 
 test('settings show one section at a time, so every entry of the nav always does something', () => {
   const settings = readFileSync(join(REPO, 'desktop/ui/js/settings.js'), 'utf8');
-  assert.match(settings, /const SECTIONS = \{ Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Transcription: transcribeSection, Routines: \(\) => routinesSection\(openAgent, render\), Phone: phoneSection, Updates: updatesSection \};/);
+  assert.match(settings, /const SECTIONS = \{ Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Transcription: transcribeSection, Routines: routinesMovedSection, Phone: phoneSection, Updates: updatesSection \};/);
   assert.match(settings, /h\('div', \{ class: 'settings-content' \}, SECTIONS\[shownSection\]\(\)\)/, 'only the chosen section is on the page');
   assert.match(settings, /'aria-current': String\(name === shownSection\), onclick: \(\) => showSection\(name\)/);
   assert.doesNotMatch(settings, /scrollIntoView|addEventListener\('scroll'/, 'the nav depends on nothing that a short page cannot do');
@@ -3426,11 +3426,11 @@ test('Bypass is confirmed in plain words before the default mode or a project go
 
 test('Octo is a pinned tab with its own block in the sidebar, a view of its own and no cost while it is off', async () => {
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<section class="orchestrator">\s*<button id="open-octo" class="orchestrator-head" type="button"[^>]*>\s*<span class="caps" data-i18n="Orchestrator">Orchestrator<\/span>\s*<span id="octo-mode" class="orchestrator-mode"><\/span>\s*<\/button>\s*<nav id="octo-nav" class="orchestrator-nav"[^>]*><\/nav>\s*<\/section>\s*<section class="sessions">/, 'above the sessions');
+  assert.match(html, /<section class="orchestrator">\s*<button id="open-octo" class="orchestrator-head" type="button"[^>]*>\s*<span class="caps" data-i18n="Orchestrator">Orchestrator<\/span>\s*<span id="octo-mode" class="orchestrator-mode"><\/span>\s*<\/button>\s*<nav id="octo-nav" class="orchestrator-nav"[^>]*><\/nav>\s*<\/section>\s*(?:<section id="bots-section"[^>]*>[\s\S]*?<\/section>\s*)?<section class="sessions">/, 'above the sessions');
   assert.match(html, /<section id="octo-view" class="octo" hidden><\/section>/);
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
-  assert.match(main, /const VIEWS = \['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view'\];/);
-  assert.match(main, /state\.version = message\.version;\n\s*send\(viewRequest\(\)\);\n\s*refreshSpendLine\(\);\n\s*break;/, 'asked once each time the app connects');
+  assert.match(main, /const VIEWS = \['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view', 'bots-view'\];/);
+  assert.match(main, /state\.version = message\.version;\n\s*send\(viewRequest\(\)\);\n\s*refreshSpendLine\(\);\n\s*refreshBots\(true\);\n\s*break;/, 'asked once each time the app connects');
   assert.equal(main.match(/viewRequest\(\)/g).length, 1, 'and never polled');
   assert.match(main, /case 'orchestrator':\n\s*state\.orchestrator = orchestratorView\(message\);\n\s*renderTabs\(\);\n\s*renderOctoNav\(\);\n\s*renderStatusBar\(\);\n\s*if \(state\.active === OCTO_TAB\) renderOcto\(\);\n\s*break;/, 'the page is only painted while it is the one on screen');
   assert.match(main, /case 'orchestratorInstructions':\n\s*showInstructions\(message\);/);
@@ -4774,12 +4774,6 @@ test('the routine list reads the short summary of the overview and says when a r
 
 test('the routine editor focuses the first weekday when no day is chosen and the list fetches a routine only when it needs it', async () => {
   const { validateForm } = await import('../js/routines.js');
-  const view = readFileSync(join(REPO, 'desktop/ui/js/routinesview.js'), 'utf8');
-  assert.match(view, /const control = fieldToFocus\(\$\('dialog'\), found\.field\);/);
-  assert.match(view, /if \(open\) wantDetails\(routine\);/, 'only an open history asks for the runs');
-  assert.match(view, /send\(routineMessage\(routine\.id\)\)/);
-  assert.match(view, /t\('Loading…'\)/);
-  assert.match(view, /export function onRoutine\(routine\) \{\n  if \(!routine \|\| routine\.id === undefined\) return;/, 'a reply without a routine is ignored');
   assert.deepEqual(validateForm({ name: 'a', folder: '/w', agent: 'claude', instruction: 'go', kind: 'weekdays', time: '09:00', days: [], hours: 6, missed: 'skip' }), { field: 'days', message: 'Choose at least one day' });
 });
 
@@ -5031,9 +5025,9 @@ test('the routine limits, messages and words match the core and have pt-BR texts
 
 test('the routines have their own section in the settings and the overview redraws it', () => {
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
-  assert.match(main, /if \(state\.active === 'settings'\) \{\n        showRoutines\(\);\n        showProfiles\(\);\n      \}/);
+  assert.match(main, /if \(state\.active === 'settings'\) showProfiles\(\);/);
   assert.match(main, /for \(const item of ended\.alerts\)/);
-  assert.match(main, /case 'routine':\n      onRoutine\(message\);\n      showRoutines\(true\);/);
+  assert.match(main, /case 'bots':\n      onBots\(message\);/);
   const protocol = rust('src/pwa/protocol.rs');
   for (const kind of ['SaveRoutine', 'UpdateRoutine', 'DeleteRoutine', 'ToggleRoutine', 'RunRoutine', 'Routine']) assert.match(protocol, new RegExp(`${kind} \\{`), kind);
 });
@@ -5819,7 +5813,7 @@ test('the Spend screen asks for its period on opening, shows a notice when no an
 test('the Spend screen is a page of the app: a tab, a sidebar line above the plan usage, a core message and Portuguese', async () => {
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
   assert.match(main, /spend: \{ label: t\('Spend'\), icon: ICON_SPEND, render: showSpend \}/);
-  assert.match(main, /const VIEWS = \[[^\]]*'spend-view'\]/);
+  assert.match(main, /const VIEWS = \[[^\]]*'spend-view'[^\]]*\]/);
   assert.match(main, /case 'spend':\n\s*onSpend\(message\);/);
   assert.match(main, /\$\('open-spend'\)\.addEventListener\('click', \(\) => openPage\(SPEND_TAB\)\);/);
   assert.match(main, /send\(viewRequest\(\)\);\n\s*refreshSpendLine\(\);/, 'the sidebar figure is asked for as soon as the core says hello');
@@ -6045,5 +6039,192 @@ test('animated bot mascots blink and move on one shared loop that sleeps when no
     env.reduced = false;
   } finally {
     Object.assign(globalThis, keep);
+  }
+});
+
+function botView(overrides) {
+  return {
+    id: 1,
+    name: 'Triage',
+    agent: 'claude',
+    model: null,
+    effort: null,
+    folder: '/w/api',
+    memory: true,
+    autonomy: 'askBefore',
+    effectiveAutonomy: 'askBefore',
+    triggers: { manual: true, schedules: [{ kind: 'daily', at: 540 }] },
+    connectors: [],
+    dailyCap: 5_000_000,
+    missed: 'skip',
+    enabled: true,
+    pausedUntil: null,
+    avatarSeed: 'abc123',
+    avatarColor: null,
+    avatarStyle: 'flat',
+    running: false,
+    waiting: null,
+    last: null,
+    spentToday: 0,
+    updatedAt: 1,
+    instructions: 'Triage the inbox',
+    history: [],
+    ...overrides,
+  };
+}
+
+test('a bot mood follows what it is doing: approval, running, paused, failed, recently done, else idle', async () => {
+  const { botMood } = await import('../js/bots.js');
+  assert.equal(botMood(botView({ waiting: 4, running: true }), NOW), 'waiting');
+  assert.equal(botMood(botView({ running: true }), NOW), 'working');
+  assert.equal(botMood(botView({ enabled: false }), NOW), 'asleep');
+  assert.equal(botMood(botView({ pausedUntil: NOW + 1000 }), NOW), 'asleep');
+  assert.equal(botMood(botView({ last: { result: 'failed', at: NOW - 1000 } }), NOW), 'failed');
+  assert.equal(botMood(botView({ last: { result: 'done', at: NOW - 60_000, ended: NOW - 30_000 } }), NOW), 'responded');
+  assert.equal(botMood(botView({ last: { result: 'done', at: NOW - 3_600_000, ended: NOW - 3_500_000 } }), NOW), 'idle');
+  assert.equal(botMood(botView(), NOW), 'idle');
+});
+
+test('the daily cap is typed in dollars and sent in exact micro-dollars', async () => {
+  const { parseCap, capText, draftOf, emptyForm } = await import('../js/bots.js');
+  assert.deepEqual(parseCap(''), { micros: null });
+  assert.deepEqual(parseCap('5'), { micros: 5_000_000 });
+  assert.deepEqual(parseCap('$2.50'), { micros: 2_500_000 });
+  assert.deepEqual(parseCap('0.000001'), { micros: 1 });
+  assert.deepEqual(parseCap('19.99'), { micros: 19_990_000 });
+  assert.ok(parseCap('0').error);
+  assert.ok(parseCap('abc').error);
+  assert.ok(parseCap('-1').error);
+  assert.ok(parseCap('1.2.3').error);
+  assert.ok(parseCap('1234567890').error);
+  assert.equal(capText(2_500_000), '2.50');
+  assert.equal(capText(null), '');
+  const form = { ...emptyForm('claude', '/w'), name: 'a', instructions: 'go', cap: '2.50' };
+  assert.equal(draftOf(form).dailyCap, 2_500_000);
+});
+
+test('the bot form is validated with the same limits as the core, and names the field to focus', async () => {
+  const bots = await import('../js/bots.js');
+  const core = rust('src/bots.rs');
+  const limit = (name) => Number(core.match(new RegExp(`pub const ${name}: usize = ([0-9_ *]+);`))[1].replace(/_/g, '').split('*').reduce((a, b) => a * Number(b), 1));
+  assert.equal(bots.MAX_BOTS, limit('MAX_BOTS'));
+  assert.equal(bots.MAX_BOT_NAME, limit('MAX_NAME_CHARS'));
+  assert.equal(bots.MAX_BOT_FOLDER, limit('MAX_FOLDER_CHARS'));
+  assert.equal(bots.MAX_BOT_INSTRUCTIONS_BYTES, limit('MAX_INSTRUCTIONS_BYTES'));
+  assert.equal(bots.MAX_BOT_SCHEDULES, limit('MAX_SCHEDULES'));
+  const ok = { ...bots.emptyForm('claude', '/w'), name: 'Triage', instructions: 'go' };
+  assert.equal(bots.validateForm(ok, []), null);
+  assert.equal(bots.validateForm({ ...ok, name: ' ' }, []).field, 'name');
+  assert.equal(bots.validateForm({ ...ok, name: 'x'.repeat(61) }, []).field, 'name');
+  assert.equal(bots.validateForm({ ...ok, name: 'TRIAGE' }, [botView()]).field, 'name');
+  assert.equal(bots.validateForm({ ...ok, name: 'TRIAGE' }, [botView()], 1), null, 'a bot may keep its own name');
+  assert.equal(bots.validateForm(ok, Array.from({ length: 50 }, (_, id) => botView({ id: id + 10, name: `b${id}` }))).field, 'name');
+  assert.equal(bots.validateForm({ ...ok, instructions: '' }, []).field, 'instructions');
+  assert.equal(bots.validateForm({ ...ok, instructions: 'é'.repeat(16_385) }, []).field, 'instructions', 'the limit counts bytes');
+  assert.equal(bots.validateForm({ ...ok, folder: '' }, []).field, 'folder');
+  assert.equal(bots.validateForm({ ...ok, cap: '0' }, []).field, 'cap');
+  const scheduled = { ...ok, scheduled: true };
+  assert.equal(bots.validateForm({ ...scheduled, schedules: [{ kind: 'weekdays', time: '09:00', days: [], hours: 6 }] }, []).field, 'days-0');
+  assert.equal(bots.validateForm({ ...scheduled, schedules: [{ kind: 'daily', time: '25:00', days: [], hours: 6 }] }, []).field, 'time-0');
+  assert.equal(bots.validateForm({ ...scheduled, schedules: [{ kind: 'every', time: '09:00', days: [], hours: 0 }] }, []).field, 'hours-0');
+  assert.equal(bots.validateForm({ ...scheduled, schedules: Array.from({ length: 9 }, () => ({ kind: 'daily', time: '09:00', days: [], hours: 6 })) }, []).field, 'schedule');
+});
+
+test('every bot action is one message of the protocol and a draft carries every field', async () => {
+  const bots = await import('../js/bots.js');
+  assert.deepEqual(bots.botsMessage(), { type: 'bots' });
+  assert.deepEqual(bots.botMessage(3), { type: 'bot', id: 3 });
+  assert.deepEqual(bots.runBotMessage(3), { type: 'runBot', id: 3 });
+  assert.deepEqual(bots.pauseBotMessage(3), { type: 'pauseBot', id: 3 });
+  assert.deepEqual(bots.resumeBotMessage(3), { type: 'resumeBot', id: 3 });
+  assert.deepEqual(bots.approveBotMessage(3), { type: 'approveBot', id: 3 });
+  assert.deepEqual(bots.denyBotMessage(3), { type: 'denyBot', id: 3 });
+  assert.deepEqual(bots.deleteBotMessage(3), { type: 'deleteBot', id: 3 });
+  assert.deepEqual(bots.chatMessage(3), { type: 'botChat', id: 3, limit: 50 });
+  assert.deepEqual(bots.sayMessage(3, '  hi  '), { type: 'botSay', id: 3, text: 'hi' });
+  assert.deepEqual(bots.clearChatMessage(3), { type: 'botChatClear', id: 3 });
+  assert.deepEqual(bots.avatarMessage(3, { seed: 's', color: null, style: 'flat' }), { type: 'setBotAvatar', id: 3, seed: 's', color: null, style: 'flat' });
+  const form = bots.formOf(botView());
+  const draft = bots.saveBotMessage(form).bot;
+  assert.deepEqual(Object.keys(draft).sort(), ['agent', 'autonomy', 'connectors', 'dailyCap', 'effort', 'folder', 'instructions', 'memory', 'missed', 'model', 'name', 'triggers']);
+  assert.deepEqual(bots.updateBotMessage(1, form), { type: 'updateBot', id: 1, bot: draft });
+  assert.deepEqual(draft.triggers, { manual: true, schedules: [{ kind: 'daily', at: 540 }] });
+  assert.deepEqual(bots.draftOf({ ...form, scheduled: false }).triggers, { manual: true, schedules: [] });
+});
+
+test('the chat is blocked while the bot thinks, waits for you or is paused, and replies merge by id', async () => {
+  const bots = await import('../js/bots.js');
+  const asked = { id: 1, author: 'user', text: 'hi', status: 'done', at: 1 };
+  const waiting = { id: 2, author: 'bot', text: '', status: 'thinking', at: 2 };
+  const answer = { id: 2, author: 'bot', text: 'hello', status: 'done', at: 3 };
+  assert.equal(bots.thinking([asked, waiting]), true);
+  assert.equal(bots.chatBlocked(botView(), [asked, waiting]), true);
+  assert.equal(bots.chatBlocked(botView(), [asked, answer]), false);
+  assert.equal(bots.chatBlocked(botView({ waiting: 9 }), [asked, answer]), true);
+  assert.equal(bots.chatBlocked(botView({ enabled: false }), [asked, answer]), true);
+  assert.equal(bots.chatHint(botView({ waiting: 9 }), []), 'Approve or deny what the bot asked first');
+  const merged = bots.mergeChat([asked, waiting], [answer]);
+  assert.deepEqual(merged.map((message) => message.text), ['hi', 'hello']);
+  assert.deepEqual(bots.mergeChat([asked], []), []);
+  assert.equal(bots.mergeChat(Array.from({ length: 120 }, (_, id) => ({ id, author: 'user', text: '', status: 'done', at: id })), [{ id: 200, author: 'bot', text: '', status: 'done', at: 200 }]).length, 100, 'the cache stays bounded');
+  assert.ok(bots.validateSay('   '));
+  assert.ok(bots.validateSay('x'.repeat(8001)));
+  assert.equal(bots.validateSay('ok'), '');
+});
+
+test('the bot list line, schedule summary and run totals read the view of the core', async () => {
+  const bots = await import('../js/bots.js');
+  assert.equal(bots.lastLine(botView({ running: true }), NOW).tone, 'busy');
+  assert.equal(bots.lastLine(botView({ waiting: 4 }), NOW).tone, 'waiting');
+  assert.equal(bots.lastLine(botView({ enabled: false }), NOW).text, 'Paused');
+  assert.equal(bots.lastLine(botView(), NOW).text, 'Never ran');
+  assert.equal(bots.lastLine(botView({ last: { result: 'failed', at: NOW - 5000, summary: '' } }), NOW).glyph, '×');
+  assert.equal(bots.scheduleLine(botView({ triggers: { manual: true, schedules: [] } }), () => 'x'), 'Manual only');
+  assert.equal(bots.scheduleLine(botView({ triggers: { manual: true, schedules: [1, 2, 3] } }), (n) => `s${n}`), 's1 + 2 more');
+  const history = [
+    { at: NOW - 1000, result: 'done', cost: 2_000_000 },
+    { at: NOW - 2000, result: 'failed', cost: 0, unpriced: true },
+    { at: NOW - 3000, result: 'skippedCap' },
+    { at: NOW - 40 * 86_400_000, result: 'done', cost: 9_000_000 },
+  ];
+  const totals = bots.runTotals(botView({ history }), NOW);
+  assert.equal(totals.runs, 4);
+  assert.equal(totals.done, 2);
+  assert.equal(totals.failed, 1);
+  assert.equal(totals.skipped, 1);
+  assert.equal(totals.cost, 2_000_000, 'only the last 30 days count');
+  assert.equal(totals.unpriced, true);
+  assert.equal(bots.needsCount([botView(), botView({ id: 2, waiting: 1 })]), 1);
+});
+
+test('the Bots page is wired as a tab, a sidebar section and a view, and Settings points to it', () => {
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  const settings = readFileSync(join(REPO, 'desktop/ui/js/settings.js'), 'utf8');
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  assert.match(main, /bots: \{ label: t\('Bots'\), icon: ICON_BOT, render: showBots, badge: botsBadge \}/);
+  assert.match(main, /case 'bots':\n\s*onBots\(message\);/);
+  assert.match(main, /case 'bot':\n\s*onBot\(message\);/);
+  assert.match(main, /case 'botChat':\n\s*onBotChat\(message\);/);
+  assert.match(main, /watchBotAgents\(message\.agents\);/, 'the list is fetched again when the agents change');
+  assert.match(html, /<section id="bots-view" class="bots" hidden><\/section>/);
+  assert.match(html, /<section id="bots-section"[^>]*>\s*<button id="open-bots"[^>]*><\/button>\s*<div id="bots-nav"[^>]*><\/div>\s*<\/section>/);
+  assert.match(view, /export const BOTS_REFRESH_MS|BOTS_REFRESH_MS/);
+  assert.match(view, /Date\.now\(\) - lastAsk > BOTS_REFRESH_MS/, 'the list is polled while the page is open');
+  assert.match(view, /destroy\(\)/, 'every mounted mascot is destroyed before a repaint');
+  assert.match(view, /chat\.input\.disabled = blocked;/);
+  assert.match(view, /disabled: style === 'plush'/, 'plush stays disabled until a renderer exists');
+  assert.match(settings, /function routinesMovedSection\(\)/);
+  assert.ok(!existsSync(join(REPO, 'desktop/ui/js/routinesview.js')), 'routines live in the Bots page now');
+});
+
+test('the Bots screen is in Portuguese, including the messages of the core', async () => {
+  const { PT, HUB, translateHub } = await import('../js/i18n.js');
+  for (const text of ['Bots', 'New bot', 'Run now', 'Running…', 'Approve', 'Deny', 'Open agent session', 'Own folder only', 'Avatars: bloub (MIT)', 'Thinking…', 'No bots yet', 'Open Bots']) assert.ok(Object.hasOwn(PT, text), text);
+  assert.ok(HUB.length > 0);
+  for (const message of ['give the bot a name', 'there is already a bot with that name', 'the bot is still answering the last message', 'this bot is paused; resume it to talk to it', 'the daily spending cap must be more than zero']) {
+    const translated = translateHub ? translateHub(message) : null;
+    assert.ok(HUB.some(([pattern]) => pattern.test(message)), message);
+    if (translated) assert.notEqual(translated, message);
   }
 });

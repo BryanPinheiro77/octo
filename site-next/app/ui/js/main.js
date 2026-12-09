@@ -23,7 +23,7 @@ import { OCTO_TAB, OVERVIEW_TAB, SPINNER, alive, tabAfterClosing } from './forma
 import { deactivateGrid, gridAgents, peekRequest, renderGrid, rowsOnScreen, tickGrid } from './grid.js';
 import { renderHelp } from './help.js';
 import { applyStatic, hubText, language, pageToReopen, t } from './i18n.js';
-import { ICON_HELP, ICON_OCTO, ICON_PAIR, ICON_SETTINGS, ICON_SPEND } from './icons.js';
+import { ICON_BOT, ICON_HELP, ICON_OCTO, ICON_PAIR, ICON_SETTINGS, ICON_SPEND } from './icons.js';
 import { glyph as kai, moodOf } from './kai.js';
 import { initTooltips } from './motion.js';
 import { renderList, tickList } from './list.js';
@@ -31,12 +31,13 @@ import { initNotes } from './notes.js';
 import { initOcto, renderOcto, renderOctoNav, showActivity, showInstructions, tickOcto } from './octo.js';
 import { needsCount, orchestratorView, viewRequest } from './orchestrator.js';
 import { openPairing, watchPhone } from './pair.js';
-import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, showProfiles, showRoutines, watchInstalls } from './settings.js';
+import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, setBotsOpener, showProfiles, watchInstalls } from './settings.js';
 import { showConsumption } from './consumptionview.js';
 import { SPEND_REFRESH_MS, SPEND_TAB, initSpend, onSpend, refreshSpendLine, renderSpend, renderSpendLine, showSpend, spendCapable } from './spendview.js';
 import { initSearchView, onSearchResults } from './searchview.js';
 import { onModelsHeard, onProfile } from './profilesview.js';
-import { onRoutine } from './routinesview.js';
+import { BOTS_TAB } from './bots.js';
+import { botsBadge, initBots, onBot, onBotChat, onBots, onBotsModels, openBot, refreshBots, renderBots, renderBotsNav, showBots, watchBotAgents } from './botsview.js';
 import { onTrash, trashShown } from './trashview.js';
 import { trashMessage, trashedNotice } from './trash.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
@@ -61,10 +62,11 @@ const RENDERERS = { board: [renderBoard, tickBoard], list: [renderList, tickList
 const PAGES = {
   octo: { label: t('Octo'), icon: ICON_OCTO, render: renderOcto, badge: () => needsCount(state.orchestrator) },
   spend: { label: t('Spend'), icon: ICON_SPEND, render: showSpend },
+  bots: { label: t('Bots'), icon: ICON_BOT, render: showBots, badge: botsBadge },
   help: { label: t('How to use'), icon: ICON_HELP, render: renderHelp },
   settings: { label: t('Settings'), icon: ICON_SETTINGS, render: renderSettings },
 };
-const VIEWS = ['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view'];
+const VIEWS = ['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view', 'bots-view'];
 
 const REMOTE = activeDevice();
 const remoteView = REMOTE ? new RemoteView(send, (id) => alive(findAgent(id))) : null;
@@ -188,6 +190,7 @@ function render() {
   renderMascot();
   renderSidebar(onSelect, openAgent);
   renderOctoNav();
+  renderBotsNav();
   renderSpendLine();
   renderStatusBar();
   if (state.active === null) {
@@ -201,6 +204,8 @@ function render() {
     renderOcto();
   } else if (state.active === SPEND_TAB) {
     renderSpend();
+  } else if (state.active === BOTS_TAB) {
+    renderBots();
   }
 }
 
@@ -382,6 +387,7 @@ function onMessage(message) {
       state.version = message.version;
       send(viewRequest());
       refreshSpendLine();
+      refreshBots(true);
       break;
     case 'link':
       onLink(message.phase, message.note);
@@ -401,11 +407,9 @@ function onMessage(message) {
         watchAgentUpdates(message.agents);
       }
       raiseAlerts(message.agents);
+      watchBotAgents(message.agents);
       render();
-      if (state.active === 'settings') {
-        showRoutines();
-        showProfiles();
-      }
+      if (state.active === 'settings') showProfiles();
       if (remoteView) remoteView.settle();
       reopenTerminal();
       if (agentAfterReload !== null) {
@@ -463,6 +467,7 @@ function onMessage(message) {
       renderComposer();
       onModelsHeard(message.kind);
       if (state.active === OCTO_TAB) renderOcto();
+      onBotsModels(message.kind);
       break;
     case 'skills':
       state.skills = { kind: message.kind, cwd: message.cwd, names: message.skills.map((skill) => skill.name), at: Date.now() };
@@ -477,9 +482,21 @@ function onMessage(message) {
     case 'prPreview':
       askPrPreview(message);
       break;
-    case 'routine':
-      onRoutine(message);
-      showRoutines(true);
+    case 'bots':
+      onBots(message);
+      renderBotsNav();
+      renderTabs();
+      renderBots();
+      break;
+    case 'bot':
+      onBot(message);
+      renderBotsNav();
+      renderTabs();
+      renderBots();
+      break;
+    case 'botChat':
+      onBotChat(message);
+      renderBots();
       break;
     case 'profile':
       onProfile(message);
@@ -705,7 +722,7 @@ function initWindow() {
 function spin() {
   state.frame += 1;
   const text = SPINNER[state.frame % SPINNER.length];
-  for (const node of document.querySelectorAll('.tabs [data-spin], #menu [data-spin], .agent-title [data-spin], #list [data-spin], #grid [data-spin], #dialog [data-spin], #details [data-spin], #statusbar [data-spin], #octo-view [data-spin]')) node.textContent = text;
+  for (const node of document.querySelectorAll('#bots-view [data-spin], #bots-nav [data-spin], .tabs [data-spin], #menu [data-spin], .agent-title [data-spin], #list [data-spin], #grid [data-spin], #dialog [data-spin], #details [data-spin], #statusbar [data-spin], #octo-view [data-spin]')) node.textContent = text;
   spinBoard();
   spinSidebar();
 }
@@ -759,6 +776,8 @@ function start() {
   initFlyout();
   setCommandRunner((text) => runCommand(text, commands));
   setAgentOpener(openAgent);
+  setBotsOpener(() => openBot(null, 'list'));
+  initBots({ openAgent, openPage });
   initOcto({ openAgent, openPage });
   initSpend({ newSession: () => promptNewSession(onSelect), capable: () => spendCapable(state.version, REMOTE) });
   $('recover').addEventListener('click', () => send({ type: 'recover', session: state.session }));
