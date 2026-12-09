@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::botchat;
 use crate::fsutil;
 use crate::launch::{can_confine, takes_effort};
 use crate::model::{AgentId, AgentKind};
@@ -150,6 +151,8 @@ pub struct Bot {
     pub avatar_style: AvatarStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_until: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_agent: Option<AgentId>,
     pub enabled: bool,
     #[serde(default)]
     pub missed: Missed,
@@ -244,6 +247,16 @@ impl Bot {
         self.paused_until.is_some_and(|until| until > now)
     }
 
+    pub fn chat_allowed(&self, now: u64, spent: &HashMap<u64, u64>) -> Result<(), String> {
+        if !self.enabled {
+            return Err(botchat::PAUSED.to_string());
+        }
+        if self.paused(now) || self.over_cap(spent) {
+            return Err(OVER_CAP_TODAY.to_string());
+        }
+        Ok(())
+    }
+
     fn over_cap(&self, spent: &HashMap<u64, u64>) -> bool {
         self.daily_cap.is_some_and(|cap| spent.get(&self.id).copied().unwrap_or(0) >= cap)
     }
@@ -323,6 +336,7 @@ impl Bot {
             avatar_color: None,
             avatar_style: AvatarStyle::default(),
             paused_until: None,
+            chat_agent: None,
             enabled: routine.enabled,
             missed: routine.missed,
             next_due: routine.next_due,
@@ -521,6 +535,7 @@ impl Bots {
             avatar_color: None,
             avatar_style: AvatarStyle::default(),
             paused_until: None,
+            chat_agent: None,
             enabled: true,
             missed: draft.missed,
             next_due,
@@ -603,6 +618,12 @@ impl Bots {
         self.set_enabled(id, true, now, offset)
     }
 
+    pub fn set_chat_agent(&mut self, id: u64, agent: Option<AgentId>) -> Result<(), String> {
+        let at = self.position(id)?;
+        self.bots[at].chat_agent = agent;
+        Ok(())
+    }
+
     pub fn remove(&mut self, id: u64) -> Result<(), String> {
         let at = self.position(id)?;
         self.bots.remove(at);
@@ -616,7 +637,10 @@ impl Bots {
     pub fn links(&self) -> HashMap<AgentId, (u64, RunResult)> {
         self.bots
             .iter()
-            .flat_map(|bot| bot.history.iter().filter_map(|run| run.agent.map(|agent| (agent, (bot.id, run.result)))))
+            .flat_map(|bot| {
+                let chat = bot.chat_agent.map(|agent| (agent, (bot.id, RunResult::Running)));
+                bot.history.iter().filter_map(|run| run.agent.map(|agent| (agent, (bot.id, run.result)))).chain(chat)
+            })
             .collect()
     }
 
@@ -898,6 +922,10 @@ pub fn attach(home: &Home, id: u64, at: u64, agent: AgentId) -> Result<(), Strin
         Ok(())
     })
     .map(|_| ())
+}
+
+pub fn attach_chat(home: &Home, id: u64, agent: Option<AgentId>) -> Result<(), String> {
+    edit(home, |bots| bots.set_chat_agent(id, agent)).map(|_| ())
 }
 
 pub fn fail(home: &Home, id: u64, at: u64, note: &str) -> Result<(), String> {
@@ -1220,6 +1248,41 @@ mod tests {
         let routine: Routine =
             serde_json::from_str::<routines::Routines>(SAMPLE_ROUTINES).unwrap().routines()[0].clone();
         assert_eq!(Bot::from_routine(&routine, NOON).avatar_seed, format!("bot-{}", routine.id));
+    }
+
+    #[test]
+    fn a_bot_can_be_talked_to_unless_it_is_paused_or_over_its_cap() {
+        let mut bots = Bots::default();
+        let id = bots.add(&Draft { daily_cap: Some(100), ..draft("Talker") }, NOON, &utc).unwrap();
+        let none = HashMap::new();
+        let spent = |amount: u64| HashMap::from([(id, amount)]);
+        let bot = |bots: &Bots| bots.find(id).unwrap().clone();
+        assert_eq!(bot(&bots).chat_allowed(NOON, &none), Ok(()));
+        assert_eq!(bot(&bots).chat_allowed(NOON, &spent(99)), Ok(()));
+        assert_eq!(bot(&bots).chat_allowed(NOON, &spent(100)).unwrap_err(), OVER_CAP_TODAY);
+        bots.set_enabled(id, false, NOON, &utc).unwrap();
+        assert_eq!(bot(&bots).chat_allowed(NOON, &none).unwrap_err(), botchat::PAUSED);
+        bots.set_enabled(id, true, NOON, &utc).unwrap();
+        bots.bots[0].paused_until = Some(NOON + 1);
+        assert_eq!(bot(&bots).chat_allowed(NOON, &none).unwrap_err(), OVER_CAP_TODAY);
+        assert_eq!(bot(&bots).chat_allowed(NOON + 1, &none), Ok(()), "the pause of the day ends");
+    }
+
+    #[test]
+    fn the_agent_of_a_chat_links_to_its_bot_like_the_agent_of_a_run_and_is_kept_on_disk() {
+        let home = temp_home("chat-agent");
+        let (_, id) = edit(&home, |bots| bots.add(&draft("Talker"), NOON, &utc)).unwrap();
+        assert!(load(&home).links().is_empty());
+        attach_chat(&home, id, Some(31)).unwrap();
+        assert_eq!(load(&home).find(id).unwrap().chat_agent, Some(31));
+        assert_eq!(load(&home).links().get(&31), Some(&(id, RunResult::Running)));
+        let sent = serde_json::to_value(load(&home).bots()).unwrap();
+        assert_eq!(sent[0]["chatAgent"], 31);
+        attach_chat(&home, id, None).unwrap();
+        assert!(load(&home).links().is_empty());
+        assert!(serde_json::to_value(load(&home).bots()).unwrap()[0].get("chatAgent").is_none());
+        assert_eq!(attach_chat(&home, 99, Some(1)).unwrap_err(), UNKNOWN);
+        let _ = std::fs::remove_dir_all(home.root());
     }
 
     #[test]

@@ -474,6 +474,9 @@ orkai bot add <name> -C <folder> -i <text> [--daily HH:MM|--weekdays mon,fri --a
 orkai bot edit <id> [flags]      changes only what is given · orkai bot rm <id> deletes it with its memory
 orkai bot run|pause|resume <id>  runs it now · stops its schedules · lets it run again (also after its daily cap)
 orkai bot approve|deny <id>      answers a bot that waits for permission (autonomy ask)
+orkai bot chat <id> <message>    talks to a bot: prints its reply (it keeps its memory, autonomy, cap and the same agent session)
+orkai bot chat <id> --history [--limit N]|--clear   reads or forgets the conversation
+orkai bot avatar <id> [--seed S] [--color #hex|--no-color] [--style flat|plush]   changes the mascot of a bot
 orkai mcp                        serves orkai to an agent over MCP (see below)
 orkai serve                      runs the server until stopped, with no desktop (see Run Octo on a server)
 orkai pwa [--tunnel cloudflare|tailscale]   turns on the orkai PWA and prints the QR code

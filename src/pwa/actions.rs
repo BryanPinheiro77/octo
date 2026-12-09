@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::botchat::{self, Status};
 use crate::bots::{self, Autonomy, Bot};
 use crate::chat::{self, ChatPage};
 use crate::cli::DEFAULT_SIZE;
@@ -57,6 +58,9 @@ pub const MAX_SEARCH_AGENTS: usize = 60;
 const SEARCH_DEADLINE: Duration = Duration::from_secs(2);
 const SEARCH_SCREENS_AT_ONCE: usize = 8;
 const ATTACHMENTS_HEADING: &str = "Attached files:";
+pub const BOT_SAY_WAIT: Duration = Duration::from_secs(100);
+const BOT_SAY_PAGE: usize = 2;
+const BOT_STILL_ANSWERING: &str = "the bot is still answering; its reply will show in the chat";
 pub const MAX_CALLS: usize = 4;
 pub const TOO_MANY_CALLS: &str = "too many calls at once on this connection; wait for one to finish";
 const NESTED_CALL: &str = "a call cannot hold another call";
@@ -188,6 +192,24 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         PhoneMsg::ResumeBot { id } => reported(hub.resume_bot(id), reply),
         PhoneMsg::ApproveBot { id } => reported(hub.answer_bot(id, true), reply),
         PhoneMsg::DenyBot { id } => reported(hub.answer_bot(id, false), reply),
+        PhoneMsg::SetBotAvatar { id, seed, color, style } => {
+            match hub.set_bot_avatar(id, seed.as_deref(), color.as_deref(), style) {
+                Ok(()) => send_bot(hub, id, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::BotChat { id, limit } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-bot-chat", move || send_bot_chat(&hub, id, limit, &reply));
+        }
+        PhoneMsg::BotSay { id, text } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-bot-say", move || say_to_bot(&hub, id, &text, &reply));
+        }
+        PhoneMsg::BotChatClear { id } => match hub.clear_bot_chat(id) {
+            Ok(()) => send_bot_chat(hub, id, None, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
         PhoneMsg::SaveProfile { profile } => reported(hub.save_profile(&profile), reply),
         PhoneMsg::UpdateProfile { id, profile } => reported(hub.update_profile(id, &profile), reply),
         PhoneMsg::DeleteProfile { id } => reported(hub.delete_profile(id), reply),
@@ -281,6 +303,33 @@ fn send_bot(hub: &Hub, id: u64, reply: &Sender<Event>) {
             let _ = reply.send(Event::Reply(BridgeMsg::Bot(Box::new(bot))));
         }
         None => notice(reply, Tone::Error, bots::UNKNOWN),
+    }
+}
+
+fn send_bot_chat(hub: &Arc<Hub>, id: u64, limit: Option<usize>, reply: &Sender<Event>) {
+    match hub.bot_chat(id, limit) {
+        Ok(messages) => {
+            let _ = reply.send(Event::Reply(BridgeMsg::BotChat { id, messages }));
+        }
+        Err(problem) => notice(reply, Tone::Warn, problem),
+    }
+}
+
+fn say_to_bot(hub: &Arc<Hub>, id: u64, text: &str, reply: &Sender<Event>) {
+    if let Err(problem) = hub.say_to_bot(id, text) {
+        return notice(reply, Tone::Warn, problem);
+    }
+    let answered = hub.await_bot_turn(id, BOT_SAY_WAIT);
+    let messages = match hub.bot_chat(id, Some(BOT_SAY_PAGE)) {
+        Ok(messages) => messages,
+        Err(problem) => return notice(reply, Tone::Warn, problem),
+    };
+    let last = messages.last().cloned();
+    let _ = reply.send(Event::Reply(BridgeMsg::BotChat { id, messages }));
+    match last {
+        Some(message) if message.status == Status::Failed => notice(reply, Tone::Error, message.text),
+        _ if !answered => notice(reply, Tone::Info, BOT_STILL_ANSWERING),
+        _ => {}
     }
 }
 
@@ -671,14 +720,24 @@ fn prepare_named(hub: &Hub, request: StartRequest, named: Option<String>) -> Res
 }
 
 pub(crate) fn start_bot(hub: &Hub, bot: &Bot, at: u64) -> Result<AgentRecord, String> {
-    let level = bot.effective_autonomy();
     let session = hub.routine_session();
     let name = routines::agent_name(&bot.name, at, local_offset_ms(at), |name| hub.name_taken(&session, name));
+    launch_bot(hub, bot, session, name, bots::task(hub.store().home(), bot))
+}
+
+pub(crate) fn start_bot_chat(hub: &Hub, bot: &Bot, task: String) -> Result<AgentRecord, String> {
+    let session = hub.routine_session();
+    let name = botchat::agent_name(&bot.name, |name| hub.name_taken(&session, name));
+    launch_bot(hub, bot, session, name, task)
+}
+
+fn launch_bot(hub: &Hub, bot: &Bot, session: String, name: String, task: String) -> Result<AgentRecord, String> {
+    let level = bot.effective_autonomy();
     let request = StartRequest {
         kind: bot.agent,
         session,
         cwd: bot.folder.clone(),
-        task: bots::task(hub.store().home(), bot),
+        task,
         worktree: true,
         bypass: level == Autonomy::FullAccess,
         remote_control: false,
@@ -1485,7 +1544,7 @@ pub fn tail(screen: &vt100::Screen, rows: u16) -> Vec<Vec<Run>> {
     lines[end.saturating_sub(usize::from(rows))..end].to_vec()
 }
 
-fn preview(store: &Store, agent: AgentId, rows: u16) -> Option<Preview> {
+pub(crate) fn preview(store: &Store, agent: AgentId, rows: u16) -> Option<Preview> {
     let runtime = store.read_runtime(agent).ok().flatten()?;
     let snapshot = client::peek(&runtime).ok()?;
     let mut parser = vt100::Parser::new(snapshot.size.rows, snapshot.size.cols, 0);

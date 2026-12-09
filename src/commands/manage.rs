@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
-use super::bot::BotChange;
+use super::bot::{AvatarChange, BotChange};
 use super::{Place, Request, agent_kind, text_file};
 use crate::cli::print_json;
 use crate::model::{AgentId, AgentKind};
@@ -543,6 +543,7 @@ fn print_mute(rule: &Rule) {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Patch {
     Bot { id: u64, change: BotChange },
+    BotAvatar { id: u64, change: AvatarChange },
     Routine { id: u64, change: RoutineChange },
     Profile { id: u64, change: ProfileChange },
     View { id: u64, filter: Option<String>, sort: Option<String> },
@@ -568,6 +569,10 @@ impl Patch {
         match self {
             Patch::Bot { id, change } => match bot(id) {
                 Some(bot) => PhoneMsg::UpdateBot { id, bot: change.apply(bot) },
+                None => PhoneMsg::Bot { id },
+            },
+            Patch::BotAvatar { id, change } => match bot(id) {
+                Some(bot) => change.apply(id, bot),
                 None => PhoneMsg::Bot { id },
             },
             Patch::Routine { id, change } => match routine(id) {

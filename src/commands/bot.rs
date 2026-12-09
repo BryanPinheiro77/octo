@@ -5,7 +5,7 @@ use clap::{Args, Subcommand};
 
 use super::manage::{instructions, missed, time_of_day, weekday};
 use super::{Place, Request, agent_kind};
-use crate::bots::{self, Autonomy, Triggers};
+use crate::bots::{self, Autonomy, AvatarStyle, Triggers};
 use crate::model::AgentKind;
 use crate::pwa::protocol::{BotView, PhoneMsg};
 use crate::routines::{Missed, Schedule};
@@ -27,6 +27,14 @@ fn autonomy(text: &str) -> Result<Autonomy, String> {
         "ask" => Ok(Autonomy::AskBefore),
         "full" => Ok(Autonomy::FullAccess),
         _ => Err("use folder, ask or full".to_string()),
+    }
+}
+
+fn avatar_style(text: &str) -> Result<AvatarStyle, String> {
+    match text {
+        "flat" => Ok(AvatarStyle::Flat),
+        "plush" => Ok(AvatarStyle::Plush),
+        _ => Err("use flat or plush".to_string()),
     }
 }
 
@@ -174,6 +182,34 @@ pub enum BotCommand {
     Approve { id: u64 },
     #[command(about = "Refuse what a bot waits to do")]
     Deny { id: u64 },
+    #[command(about = "Talk to a bot: send a message and print its reply, or read or clear the conversation")]
+    Chat {
+        id: u64,
+        #[arg(
+            required_unless_present_any = ["history", "clear"],
+            conflicts_with_all = ["history", "clear"],
+            trailing_var_arg = true
+        )]
+        text: Vec<String>,
+        #[arg(long, conflicts_with = "clear", help = "Show the conversation instead of sending a message")]
+        history: bool,
+        #[arg(long, requires = "history", value_name = "COUNT", help = "How many of the latest messages to show")]
+        limit: Option<usize>,
+        #[arg(long, help = "Forget the conversation and start a new one")]
+        clear: bool,
+    },
+    #[command(about = "Change the mascot of a bot, keeping what is not given")]
+    Avatar {
+        id: u64,
+        #[arg(long, help = "What the mascot is drawn from")]
+        seed: Option<String>,
+        #[arg(long, conflicts_with = "no_color", help = "A hex color like #3b93f0")]
+        color: Option<String>,
+        #[arg(long, help = "Go back to the color of the mascot's seed")]
+        no_color: bool,
+        #[arg(long, value_parser = avatar_style, help = "flat or plush")]
+        style: Option<AvatarStyle>,
+    },
 }
 
 impl BotCommand {
@@ -224,7 +260,34 @@ impl BotCommand {
             BotCommand::Resume { id } => Request::Message(PhoneMsg::ResumeBot { id }),
             BotCommand::Approve { id } => Request::Message(PhoneMsg::ApproveBot { id }),
             BotCommand::Deny { id } => Request::Message(PhoneMsg::DenyBot { id }),
+            BotCommand::Chat { id, text, history, limit, clear } => Request::Message(match (clear, history) {
+                (true, _) => PhoneMsg::BotChatClear { id },
+                (_, true) => PhoneMsg::BotChat { id, limit },
+                _ => PhoneMsg::BotSay { id, text: text.join(" ") },
+            }),
+            BotCommand::Avatar { id, seed, color, no_color, style } => Request::Patch(super::Patch::BotAvatar {
+                id,
+                change: AvatarChange { seed, color: if no_color { Some(None) } else { color.map(Some) }, style },
+            }),
         })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AvatarChange {
+    seed: Option<String>,
+    color: Option<Option<String>>,
+    style: Option<AvatarStyle>,
+}
+
+impl AvatarChange {
+    pub(super) fn apply(self, id: u64, bot: BotView) -> PhoneMsg {
+        PhoneMsg::SetBotAvatar {
+            id,
+            seed: self.seed,
+            color: self.color.unwrap_or(bot.avatar_color),
+            style: self.style.unwrap_or(bot.avatar_style),
+        }
     }
 }
 

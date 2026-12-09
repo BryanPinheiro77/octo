@@ -1,14 +1,18 @@
+use std::io::Write;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orkai::bots;
 use orkai::client;
 use orkai::fsutil;
-use orkai::model::{AgentKind, ExitInfo, NewAgent};
+use orkai::model::{AgentKind, AgentState, ExitInfo, NewAgent, RuntimeInfo, StatusReport};
 use orkai::paths::{HOME_ENV, Home};
-use orkai::protocol::ClientMsg;
+use orkai::prices::Prices;
+use orkai::protocol::{ClientMsg, HolderMsg, PROTOCOL_VERSION, Snapshot, TermSize, Welcome};
 use orkai::pwa::hub::Hub;
 use orkai::store::Store;
 use orkai::util::now_ms;
@@ -1217,4 +1221,293 @@ fn spend_refuses_a_period_past_the_ledger_limit() {
     assert!(notice_text(&replies).contains("400"), "{replies:?}");
     assert_eq!(tone(&fails(&fx, &["spend", "--from", "2026-03-10", "--days", "3"])), "error");
     assert_eq!(succeeds(&fx, &["spend", "--all"])[0]["days"].as_array().unwrap().len(), 400);
+}
+
+const SESSION: &str = "11111111-2222-3333-4444-555555555555";
+
+fn status_of(state: AgentState, since: u64, last_turn: Option<u64>) -> StatusReport {
+    StatusReport {
+        state,
+        state_since_ms: since,
+        turn_started_ms: None,
+        last_turn_ms: last_turn,
+        started_at_ms: 1,
+        title: String::new(),
+        activity: String::new(),
+        rows: 24,
+        cols: 80,
+        exit: None,
+        nested: None,
+        viewers: None,
+        test: None,
+        input_at_ms: 0,
+    }
+}
+
+struct Held {
+    streams: Vec<TcpStream>,
+    typed: Vec<String>,
+    turns: usize,
+    status: StatusReport,
+}
+
+struct Script {
+    agent: u32,
+    transcript: PathBuf,
+    answers: Vec<(&'static str, u64, u64)>,
+    dies: bool,
+}
+
+fn iso_now() -> String {
+    let at = now_ms();
+    let (year, month, day) = orkai::util::civil_date_from_ms(at);
+    let secs = at / 1_000;
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", secs / 3_600 % 24, secs / 60 % 60, secs % 60)
+}
+
+fn broadcast(held: &mut Held, message: &HolderMsg) {
+    held.streams.retain_mut(|stream| stream.write_all(&message.to_frame()).is_ok());
+}
+
+fn answer_turn(held: &Arc<Mutex<Held>>, script: &Script) {
+    let (turn, asked) = {
+        let mut held = held.lock().unwrap();
+        let turn = held.turns;
+        held.turns += 1;
+        let working = status_of(AgentState::Working, now_ms(), Some(1));
+        held.status = working.clone();
+        broadcast(&mut held, &HolderMsg::Status(working));
+        (turn, held.typed.last().cloned().unwrap_or_default())
+    };
+    std::thread::sleep(Duration::from_millis(150));
+    let mut held = held.lock().unwrap();
+    if script.dies {
+        let gone = ExitInfo { code: Some(1), error: None, at_ms: now_ms() };
+        return broadcast(&mut held, &HolderMsg::Exited(gone));
+    }
+    let (said, input, output) = script.answers[turn];
+    let user = json!({"type": "user", "message": {"role": "user", "content": asked}});
+    let usage = json!({"input_tokens": input, "output_tokens": output, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0});
+    let assistant = json!({"type": "assistant", "timestamp": iso_now(), "message": {"id": format!("m{turn}"), "model": "claude-opus-4-7", "content": [{"type": "text", "text": said}], "usage": usage}});
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&script.transcript).unwrap();
+    writeln!(file, "{user}\n{assistant}").unwrap();
+    let idle = status_of(AgentState::Idle, now_ms(), Some(150));
+    held.status = idle.clone();
+    broadcast(&mut held, &HolderMsg::Status(idle));
+}
+
+fn serve(mut stream: TcpStream, held: Arc<Mutex<Held>>, script: Arc<Script>) {
+    let Ok(ClientMsg::Hello(_)) = ClientMsg::read(&mut stream) else { return };
+    let welcome = Welcome { agent_id: script.agent, protocol: PROTOCOL_VERSION, version: "test".into(), holder_pid: 1 };
+    let _ = stream.write_all(&HolderMsg::Welcome(welcome).to_frame());
+    {
+        let mut held = held.lock().unwrap();
+        let _ = stream.write_all(&HolderMsg::Status(held.status.clone()).to_frame());
+        if let Ok(copy) = stream.try_clone() {
+            held.streams.push(copy);
+        }
+    }
+    while let Ok(message) = ClientMsg::read(&mut stream) {
+        match message {
+            ClientMsg::Input(bytes) if bytes == b"\r" => answer_turn(&held, &script),
+            ClientMsg::Input(bytes) => held.lock().unwrap().typed.push(String::from_utf8_lossy(&bytes).into_owned()),
+            ClientMsg::Peek => {
+                let empty = Snapshot { size: TermSize { rows: 24, cols: 80 }, data: Vec::new() };
+                let _ = stream.write_all(&HolderMsg::Snapshot(empty).to_frame());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn fake_chat_agent(fx: &Fixture, answers: Vec<(&'static str, u64, u64)>, dies: bool) -> (u32, Arc<Mutex<Held>>) {
+    let agent = fx.agent(AgentKind::Claude, "reviewer chat");
+    let mut record = fx.store.load_agent(agent).unwrap();
+    record.conversation_id = Some(SESSION.into());
+    fx.store.save_agent(&record).unwrap();
+    let projects = fx.dir.join("claude").join("projects").join("p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let held = Arc::new(Mutex::new(Held {
+        streams: Vec::new(),
+        typed: Vec::new(),
+        turns: 0,
+        status: status_of(AgentState::Idle, 1, Some(1)),
+    }));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let runtime = RuntimeInfo {
+        holder_pid: std::process::id(),
+        child_pid: None,
+        port: listener.local_addr().unwrap().port(),
+        token: "test".into(),
+        started_at_ms: 1,
+        protocol: PROTOCOL_VERSION,
+        version: "test".into(),
+        exe: None,
+    };
+    fsutil::write_json_atomic(&fx.store.home().runtime_file(agent), &runtime).unwrap();
+    let script = Arc::new(Script { agent, transcript: projects.join(format!("{SESSION}.jsonl")), answers, dies });
+    let shared = Arc::clone(&held);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (held, script) = (Arc::clone(&shared), Arc::clone(&script));
+            std::thread::spawn(move || serve(stream, held, script));
+        }
+    });
+    (agent, held)
+}
+
+fn a_bot_with_a_chat_agent(
+    fx: &Fixture,
+    answers: Vec<(&'static str, u64, u64)>,
+    dies: bool,
+) -> (String, u32, Arc<Mutex<Held>>) {
+    repository(fx);
+    let id = succeeds(fx, &["bot", "add", "reviewer", "-C", &fx.work(), "-i", "review the pull requests"])[0]["id"]
+        .to_string();
+    let (agent, held) = fake_chat_agent(fx, answers, dies);
+    bots::attach_chat(fx.store.home(), id.parse().unwrap(), Some(agent)).unwrap();
+    (id, agent, held)
+}
+
+fn paid(input: u64, output: u64) -> u64 {
+    let counts = orkai::tokens::Counts { input, output, cache_read: 0, cache_write: 0 };
+    Prices::builtin().cost("claude-opus-4-7", &counts).unwrap().total()
+}
+
+#[test]
+fn talking_to_a_bot_gets_a_reply_keeps_the_history_resumes_the_same_agent_and_puts_the_cost_on_the_bot() {
+    let fx = fixture();
+    let (id, agent, held) = a_bot_with_a_chat_agent(
+        &fx,
+        vec![
+            ("Two pull requests need a look.", 1_000_000, 100_000),
+            ("The first one is the risky one.", 500_000, 50_000),
+        ],
+        false,
+    );
+    let first = succeeds(&fx, &["bot", "chat", &id, "what", "is", "open?"]);
+    assert_eq!(first[0]["type"], "botChat");
+    let messages = first[0]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!((messages[0]["author"].clone(), messages[0]["text"].clone()), ("user".into(), "what is open?".into()));
+    assert_eq!(
+        (messages[1]["author"].clone(), messages[1]["status"].clone(), messages[1]["text"].clone()),
+        ("bot".into(), "done".into(), "Two pull requests need a look.".into())
+    );
+    assert_eq!(messages[1]["cost"], paid(1_000_000, 100_000));
+    assert_eq!(held.lock().unwrap().typed, ["what is open?"]);
+
+    let history = succeeds(&fx, &["bot", "chat", &id, "--history"]);
+    assert_eq!(history[0]["messages"].as_array().unwrap().len(), 2);
+    let last = succeeds(&fx, &["bot", "chat", &id, "--history", "--limit", "1"]);
+    assert_eq!(last[0]["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(last[0]["messages"][0]["author"], "bot");
+
+    let second = succeeds(&fx, &["bot", "chat", &id, "which", "one?"]);
+    assert_eq!(second[0]["messages"][1]["text"], "The first one is the risky one.");
+    assert_eq!(
+        held.lock().unwrap().typed,
+        ["what is open?", "which one?"],
+        "the second message went to the same agent"
+    );
+    assert_eq!(fx.store.list_agents().unwrap().len(), 1, "no new agent was started");
+    assert_eq!(bots::load(fx.store.home()).find(id.parse().unwrap()).unwrap().chat_agent, Some(agent));
+    let all = succeeds(&fx, &["bot", "chat", &id, "--history"]);
+    assert_eq!(all[0]["messages"].as_array().unwrap().len(), 4);
+    let shown = text(&run_text(&fx, &["bot", "chat", &id, "--history"]));
+    assert!(shown.contains("> what is open?") && shown.contains("The first one is the risky one."), "{shown}");
+
+    let total = paid(1_000_000, 100_000) + paid(500_000, 50_000);
+    assert_eq!(succeeds(&fx, &["bot", "show", &id])[0]["spentToday"], total);
+    let date = |at: u64| {
+        let (year, month, day) = orkai::util::civil_date_from_ms(at);
+        format!("{year:04}-{month:02}-{day:02}")
+    };
+    let (from, to) = (date(now_ms() - 86_400_000), date(now_ms() + 86_400_000));
+    let mut tagged = Vec::new();
+    orkai::spend::read(fx.store.home(), &from, &to, |line| tagged.push((line.agent, line.bot.clone()))).unwrap();
+    assert_eq!(tagged.len(), 2);
+    assert!(tagged.iter().all(|(owner, bot)| *owner == agent && bot.as_deref() == Some(id.as_str())), "{tagged:?}");
+
+    let capped = succeeds(&fx, &["bot", "edit", &id, "--cap", "0.000001"]);
+    assert_eq!(capped[0]["type"], "bot");
+    let over = fails(&fx, &["bot", "chat", &id, "again"]);
+    assert!(notice_text(&over).contains("daily spending cap"), "{over:?}");
+    assert_eq!(held.lock().unwrap().typed.len(), 2, "an over-cap message never reaches the agent");
+    succeeds(&fx, &["bot", "edit", &id, "--no-cap"]);
+
+    let cleared = succeeds(&fx, &["bot", "chat", &id, "--clear"]);
+    assert_eq!(cleared[0]["messages"], json!([]));
+    assert_eq!(bots::load(fx.store.home()).find(id.parse().unwrap()).unwrap().chat_agent, None);
+    assert_eq!(succeeds(&fx, &["bot", "chat", &id, "--history"])[0]["messages"], json!([]));
+    assert!(text(&run_text(&fx, &["bot", "chat", &id, "--history"])).contains("no messages yet"));
+}
+
+#[test]
+fn a_bot_that_is_paused_or_unknown_or_given_an_empty_message_refuses_the_chat() {
+    let fx = fixture();
+    let (id, _agent, held) = a_bot_with_a_chat_agent(&fx, vec![("ok", 1, 1)], false);
+    succeeds(&fx, &["bot", "pause", &id]);
+    let paused = fails(&fx, &["bot", "chat", &id, "hello"]);
+    assert!(refused(&paused) && notice_text(&paused).contains("paused"), "{paused:?}");
+    assert!(held.lock().unwrap().typed.is_empty());
+    succeeds(&fx, &["bot", "resume", &id]);
+    assert!(refused(&fails(&fx, &["bot", "chat", &id, "   "])));
+    for args in
+        [&["bot", "chat", "99", "hello"][..], &["bot", "chat", "99", "--history"], &["bot", "chat", "99", "--clear"]]
+    {
+        assert!(refused(&fails(&fx, args)), "{args:?}");
+    }
+    assert!(botchat_is_empty(&fx, &id));
+    for args in [
+        &["bot", "chat", "1"][..],
+        &["bot", "chat", "1", "--limit", "3"],
+        &["bot", "chat", "1", "--history", "--clear"],
+    ] {
+        assert_eq!(run(&fx, args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+fn botchat_is_empty(fx: &Fixture, id: &str) -> bool {
+    orkai::botchat::load(fx.store.home(), id.parse().unwrap()).messages().is_empty()
+}
+
+#[test]
+fn an_agent_that_stops_before_answering_fails_the_message_and_the_history_keeps_it() {
+    let fx = fixture();
+    let (id, _agent, _held) = a_bot_with_a_chat_agent(&fx, vec![], true);
+    let failed = fails(&fx, &["bot", "chat", &id, "hello"]);
+    assert_eq!(failed[0]["type"], "botChat");
+    assert_eq!(failed[0]["messages"][1]["status"], "failed");
+    assert!(notice_text(&failed).contains("stopped before it answered"), "{failed:?}");
+    let history = succeeds(&fx, &["bot", "chat", &id, "--history"]);
+    assert_eq!(history[0]["messages"][1]["status"], "failed");
+}
+
+#[test]
+fn the_mascot_of_a_bot_is_changed_keeping_what_is_not_given() {
+    let fx = fixture();
+    let work = fx.work();
+    let id = succeeds(&fx, &["bot", "add", "painter", "-C", &work, "-i", "paint"])[0]["id"].to_string();
+    let changed = succeeds(&fx, &["bot", "avatar", &id, "--seed", "fox-1", "--color", "#3B93F0", "--style", "plush"]);
+    assert_eq!(changed[0]["type"], "bot");
+    let shown = |fx: &Fixture| {
+        let bot = succeeds(fx, &["bot", "show", &id])[0].clone();
+        (bot["avatarSeed"].clone(), bot["avatarColor"].clone(), bot["avatarStyle"].clone())
+    };
+    assert_eq!(shown(&fx), ("fox-1".into(), "#3b93f0".into(), "plush".into()));
+    succeeds(&fx, &["bot", "avatar", &id, "--seed", "owl_2"]);
+    assert_eq!(shown(&fx), ("owl_2".into(), "#3b93f0".into(), "plush".into()));
+    succeeds(&fx, &["bot", "avatar", &id, "--no-color", "--style", "flat"]);
+    assert_eq!(shown(&fx), ("owl_2".into(), Value::Null, "flat".into()));
+    for args in [
+        &["bot", "avatar", &id, "--color", "blue"][..],
+        &["bot", "avatar", &id, "--seed", "a b"],
+        &["bot", "avatar", "99", "--seed", "x"],
+    ] {
+        assert!(refused(&fails(&fx, args)), "{args:?}");
+    }
+    assert_eq!(run(&fx, &["bot", "avatar", &id, "--style", "shiny"]).status.code(), Some(2));
+    assert_eq!(run(&fx, &["bot", "avatar", &id, "--color", "#fff", "--no-color"]).status.code(), Some(2));
+    assert_eq!(shown(&fx), ("owl_2".into(), Value::Null, "flat".into()), "a refused change leaves the mascot");
 }

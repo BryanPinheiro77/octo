@@ -1249,9 +1249,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn editing_a_bot_changes_only_what_is_given_and_can_clear_the_cap_the_schedules_and_the_connectors() {
-        let current = |id: u64| BotView {
+    fn bot_view_of(id: u64) -> BotView {
+        BotView {
             id,
             name: "old".into(),
             instructions: "keep".into(),
@@ -1266,6 +1265,9 @@ mod tests {
             connectors: vec!["slack".into()],
             daily_cap: Some(1_000_000),
             spent_today: 0,
+            avatar_seed: String::new(),
+            avatar_color: None,
+            avatar_style: crate::bots::AvatarStyle::Flat,
             paused_until: None,
             enabled: true,
             missed: Missed::RunOnOpen,
@@ -1277,7 +1279,78 @@ mod tests {
             history: Vec::new(),
             created_at: 1,
             updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn talking_to_a_bot_sends_a_message_reads_the_conversation_or_clears_it_and_never_mixes_them() {
+        assert_eq!(
+            message(&["bot", "chat", "2", "what", "is", "open?"]),
+            PhoneMsg::BotSay { id: 2, text: "what is open?".into() }
+        );
+        assert_eq!(message(&["bot", "chat", "2", "--history"]), PhoneMsg::BotChat { id: 2, limit: None });
+        assert_eq!(
+            message(&["bot", "chat", "2", "--history", "--limit", "5"]),
+            PhoneMsg::BotChat { id: 2, limit: Some(5) }
+        );
+        assert_eq!(message(&["bot", "chat", "2", "--clear"]), PhoneMsg::BotChatClear { id: 2 });
+        assert_eq!(
+            message(&["bot", "chat", "2", "hi", "--history"]),
+            PhoneMsg::BotSay { id: 2, text: "hi --history".into() },
+            "after the first word everything is the message"
+        );
+        for args in [
+            &["bot", "chat", "2"][..],
+            &["bot", "chat", "2", "--history", "--clear"],
+            &["bot", "chat", "2", "--limit", "5"],
+            &["bot", "chat", "x", "hi"],
+        ] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_avatar_of_a_bot_keeps_the_color_and_the_style_that_are_not_given_and_can_drop_the_color() {
+        let current = |id: u64| BotView {
+            avatar_seed: "fox".into(),
+            avatar_color: Some("#3b93f0".into()),
+            avatar_style: crate::bots::AvatarStyle::Plush,
+            ..bot_view_of(id)
         };
+        let resolve = |args: &[&str]| {
+            let Request::Patch(patch) = parsed(args).unwrap() else { panic!("not a patch") };
+            patch.resolve_with(|id| Some(current(id)), |_| None, |_| None, |_| None)
+        };
+        use crate::bots::AvatarStyle;
+        assert_eq!(
+            resolve(&["bot", "avatar", "3"]),
+            PhoneMsg::SetBotAvatar { id: 3, seed: None, color: Some("#3b93f0".into()), style: AvatarStyle::Plush }
+        );
+        assert_eq!(
+            resolve(&["bot", "avatar", "3", "--seed", "owl", "--color", "#fff000", "--style", "flat"]),
+            PhoneMsg::SetBotAvatar {
+                id: 3,
+                seed: Some("owl".into()),
+                color: Some("#fff000".into()),
+                style: AvatarStyle::Flat
+            }
+        );
+        assert_eq!(
+            resolve(&["bot", "avatar", "3", "--no-color"]),
+            PhoneMsg::SetBotAvatar { id: 3, seed: None, color: None, style: AvatarStyle::Plush }
+        );
+        for args in
+            [&["bot", "avatar", "3", "--color", "#fff", "--no-color"][..], &["bot", "avatar", "3", "--style", "shiny"]]
+        {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+        let Request::Patch(patch) = parsed(&["bot", "avatar", "9"]).unwrap() else { panic!("not a patch") };
+        assert_eq!(patch.resolve_with(|_| None, |_| None, |_| None, |_| None), PhoneMsg::Bot { id: 9 });
+    }
+
+    #[test]
+    fn editing_a_bot_changes_only_what_is_given_and_can_clear_the_cap_the_schedules_and_the_connectors() {
+        let current = bot_view_of;
         let resolve = |args: &[&str]| {
             let Request::Patch(patch) = parsed(args).unwrap() else { panic!("not a patch") };
             let PhoneMsg::UpdateBot { id, bot } =

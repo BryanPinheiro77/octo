@@ -78,6 +78,10 @@ impl Home {
         self.root.join("bots").join(id.to_string()).join("memory")
     }
 
+    pub fn bot_chat_dir(&self, id: u64) -> PathBuf {
+        self.root.join("bots").join(id.to_string()).join("chat")
+    }
+
     pub fn trash_dir(&self) -> PathBuf {
         self.root.join("trash")
     }

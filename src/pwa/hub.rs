@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 
-use crate::bots::{self, Bot, Bots, Outcome};
+use crate::botchat::{self, Status as ChatStatus};
+use crate::bots::{self, AvatarStyle, Bot, Bots, Outcome};
 use crate::chat;
 use crate::client::{self, Connection};
 use crate::config::{self, Config};
@@ -65,6 +66,8 @@ const ROUTINES_EVERY: Duration = Duration::from_secs(30);
 const APPROVE_INPUT: &[u8] = b"\r";
 const DENY_INPUT: &[u8] = b"\x1b";
 const NOT_WAITING: &str = "that bot is not waiting for an answer";
+const CHAT_POLL: Duration = Duration::from_millis(250);
+const CHAT_SCREEN_ROWS: u16 = 24;
 const TRASH_EVERY: Duration = Duration::from_secs(300);
 const TOKENS_EVERY: Duration = Duration::from_secs(15);
 const TOKENS_RECENT_MS: u64 = 10 * 60 * 1_000;
@@ -419,6 +422,7 @@ struct Inner {
     checks_busy: bool,
     checks_after: AgentId,
     routines_at: Option<Instant>,
+    chatting: Option<HashSet<u64>>,
     trash_at: Option<Instant>,
     relaunching: HashSet<AgentId>,
     continuing: HashSet<AgentId>,
@@ -483,6 +487,12 @@ impl Tools {
         let kinds = launch::installed_kinds(launcher.config());
         Self { launcher: Arc::new(launcher), kinds }
     }
+}
+
+enum ChatTurn {
+    Waiting,
+    Answered(AgentId),
+    Failed(&'static str),
 }
 
 enum Check {
@@ -834,9 +844,12 @@ impl Hub {
         self.change_bots(|bots| bots.set_enabled(id, enabled, now, &local_offset_ms))
     }
 
-    pub fn delete_routine(&self, id: u64) -> Result<(), String> {
+    pub fn delete_routine(self: &Arc<Self>, id: u64) -> Result<(), String> {
+        let chat_agent = self.bots().find(id).and_then(|bot| bot.chat_agent);
         self.change_bots(|bots| bots.remove(id))?;
         let _ = bots::forget(self.store.home(), id);
+        self.unmark_chatting(id);
+        self.retire_chat_agent(chat_agent);
         Ok(())
     }
 
@@ -887,6 +900,9 @@ impl Hub {
             connectors: bot.connectors.clone(),
             daily_cap: bot.daily_cap,
             spent_today: spent,
+            avatar_seed: bot.avatar_seed.clone(),
+            avatar_color: bot.avatar_color.clone(),
+            avatar_style: bot.avatar_style,
             paused_until: bot.paused_until.filter(|until| *until > now),
             enabled: bot.enabled,
             missed: bot.missed,
@@ -902,8 +918,8 @@ impl Hub {
     }
 
     fn waiting_agent(&self, bot: &Bot) -> Option<AgentId> {
-        let run = bot.history.iter().find(|run| run.result == RunResult::Running)?;
-        run.agent.filter(|agent| self.state(*agent) == Some(AgentState::Paused))
+        let running = bot.history.iter().find(|run| run.result == RunResult::Running).and_then(|run| run.agent);
+        running.into_iter().chain(bot.chat_agent).find(|agent| self.state(*agent) == Some(AgentState::Paused))
     }
 
     pub fn save_bot(&self, draft: &bots::Draft) -> Result<u64, String> {
@@ -930,6 +946,235 @@ impl Hub {
         let input = if allow { APPROVE_INPUT } else { DENY_INPUT };
         self.send(agent, &ClientMsg::Input(input.to_vec()))
             .map_err(|err| format!("the answer did not reach the agent: {err}"))
+    }
+
+    pub fn set_bot_avatar(
+        &self,
+        id: u64,
+        seed: Option<&str>,
+        color: Option<&str>,
+        style: AvatarStyle,
+    ) -> Result<(), String> {
+        let now = now_ms();
+        self.change_bots(|bots| bots.set_avatar(id, seed, color, style, now))
+    }
+
+    pub fn bot_chat(self: &Arc<Self>, id: u64, limit: Option<usize>) -> Result<Vec<botchat::Message>, String> {
+        self.bots().find(id).ok_or_else(|| bots::UNKNOWN.to_string())?;
+        self.settle_bot_chat(id);
+        Ok(botchat::load(self.store.home(), id).tail(limit))
+    }
+
+    pub fn say_to_bot(self: &Arc<Self>, id: u64, text: &str) -> Result<(), String> {
+        let home = self.store.home();
+        let now = now_ms();
+        let bots = self.bots();
+        let bot = bots.find(id).ok_or_else(|| bots::UNKNOWN.to_string())?.clone();
+        let spent = bots::spent_by_capped(home, &bots, now, &local_offset_ms, |other| other.id == id);
+        bot.chat_allowed(now, &spent)?;
+        self.settle_bot_chat(id);
+        if self.waiting_agent(&bot).is_some() {
+            return Err(botchat::WAITING_FOR_YOU.to_string());
+        }
+        let alive = self.live_chat_agent(&bot);
+        if alive.is_some_and(|agent| self.state(agent) == Some(AgentState::Working)) {
+            return Err(botchat::STILL_ANSWERING.to_string());
+        }
+        if alive.is_none() && bot.chat_agent.is_some() {
+            bots::attach_chat(home, id, None)?;
+        }
+        let before = botchat::load(home, id);
+        botchat::edit(home, id, |chat| chat.say(text, now))?;
+        self.mark_chatting(id);
+        let text = text.trim();
+        let delivered = match alive {
+            Some(agent) => self.type_into_chat_agent(agent, text),
+            None => {
+                let task = botchat::opening(home, &bot, &before.recap(), text);
+                crate::pwa::actions::start_bot_chat(self, &bot, task)
+                    .and_then(|record| bots::attach_chat(home, id, Some(record.id)))
+            }
+        };
+        if let Err(problem) = &delivered {
+            let _ = botchat::edit(home, id, |chat| Ok(chat.answer(problem, ChatStatus::Failed, None, now_ms())));
+            self.unmark_chatting(id);
+        }
+        self.broadcast_bot_chat(id);
+        self.nudge();
+        delivered
+    }
+
+    pub fn clear_bot_chat(self: &Arc<Self>, id: u64) -> Result<(), String> {
+        let chat_agent = self.bots().find(id).ok_or_else(|| bots::UNKNOWN.to_string())?.chat_agent;
+        botchat::edit(self.store.home(), id, |chat| {
+            chat.clear();
+            Ok(())
+        })?;
+        bots::attach_chat(self.store.home(), id, None)?;
+        self.unmark_chatting(id);
+        self.retire_chat_agent(chat_agent);
+        self.broadcast_bot_chat(id);
+        Ok(())
+    }
+
+    pub fn await_bot_turn(self: &Arc<Self>, id: u64, limit: Duration) -> bool {
+        let until = Instant::now() + limit;
+        loop {
+            if !self.settle_bot_chat(id) {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(CHAT_POLL);
+        }
+    }
+
+    fn live_chat_agent(self: &Arc<Self>, bot: &Bot) -> Option<AgentId> {
+        let agent = bot.chat_agent?;
+        if self.state(agent).is_none() {
+            self.snapshot();
+        }
+        self.state(agent).filter(|state| !matches!(state, AgentState::Exited | AgentState::Lost)).map(|_| agent)
+    }
+
+    fn type_into_chat_agent(self: &Arc<Self>, agent: AgentId, text: &str) -> Result<(), String> {
+        let view = self.agent_view(agent).ok_or_else(|| botchat::GONE.to_string())?;
+        crate::orchestrator::runner::type_message(self, &view, text)
+            .map_err(|failure| format!("the message did not reach the agent: {failure}"))
+    }
+
+    fn retire_chat_agent(self: &Arc<Self>, agent: Option<AgentId>) {
+        if let Some(agent) = agent {
+            let hub = Arc::clone(self);
+            crate::pwa::actions::spawn("orkai-bot-retire", move || {
+                crate::pwa::actions::retire_agents(&hub, &[agent]);
+            });
+        }
+    }
+
+    fn broadcast_bot_chat(&self, id: u64) {
+        let messages = botchat::load(self.store.home(), id).tail(None);
+        self.broadcast(&BridgeMsg::BotChat { id, messages });
+    }
+
+    fn open_chats(&self) -> Vec<u64> {
+        if let Some(open) = &self.inner().chatting {
+            return open.iter().copied().collect();
+        }
+        let home = self.store.home();
+        let open: HashSet<u64> = self
+            .bots()
+            .bots()
+            .iter()
+            .filter(|bot| bot.chat_agent.is_some() && botchat::load(home, bot.id).thinking().is_some())
+            .map(|bot| bot.id)
+            .collect();
+        let ids = open.iter().copied().collect();
+        self.inner().chatting = Some(open);
+        ids
+    }
+
+    fn mark_chatting(&self, id: u64) {
+        self.open_chats();
+        self.inner().chatting.get_or_insert_with(HashSet::new).insert(id);
+    }
+
+    fn unmark_chatting(&self, id: u64) {
+        self.open_chats();
+        self.inner().chatting.get_or_insert_with(HashSet::new).remove(&id);
+    }
+
+    fn settle_chats(self: &Arc<Self>) {
+        for id in self.open_chats() {
+            self.settle_bot_chat(id);
+        }
+    }
+
+    fn settle_bot_chat(self: &Arc<Self>, id: u64) -> bool {
+        let home = self.store.home();
+        let Some(turn) = botchat::load(home, id).thinking().cloned() else {
+            self.unmark_chatting(id);
+            return false;
+        };
+        self.mark_chatting(id);
+        let Some(agent) = self.bots().find(id).map(|bot| bot.chat_agent) else {
+            self.unmark_chatting(id);
+            return false;
+        };
+        if agent.is_some_and(|agent| self.state(agent).is_none()) {
+            self.snapshot();
+        }
+        let now = now_ms();
+        let (text, status, cost) = match self.chat_turn(agent, turn.at, now) {
+            ChatTurn::Waiting => return true,
+            ChatTurn::Failed(problem) => (problem.to_string(), ChatStatus::Failed, None),
+            ChatTurn::Answered(answering) => {
+                let Some(record) = self.record(answering) else { return true };
+                let reply = self.chat_reply(&record);
+                let cost = spendreport::turn_cost(home, &Prices::load(home), record.id, turn.at, now_ms())
+                    .ok()
+                    .map(|(cost, _)| cost)
+                    .filter(|cost| *cost > 0);
+                (reply, ChatStatus::Done, cost)
+            }
+        };
+        let finished = botchat::edit(home, id, |chat| Ok(chat.answer(&text, status, cost, now_ms())));
+        self.unmark_chatting(id);
+        if finished.is_ok_and(|(_, finished)| finished) {
+            self.broadcast_bot_chat(id);
+        }
+        false
+    }
+
+    fn chat_turn(&self, agent: Option<AgentId>, since: u64, now: u64) -> ChatTurn {
+        if now.saturating_sub(since) > botchat::TURN_LIMIT_MS {
+            return ChatTurn::Failed(botchat::TOO_SLOW);
+        }
+        let unseen = || {
+            if now.saturating_sub(since) > routines::START_LIMIT_MS {
+                ChatTurn::Failed(botchat::GONE)
+            } else {
+                ChatTurn::Waiting
+            }
+        };
+        let Some(agent) = agent else { return unseen() };
+        let inner = self.inner();
+        let Some(tracked) = inner.agents.get(&agent) else { return unseen() };
+        let state = tracked.shown_state();
+        match (state, tracked.status.as_ref()) {
+            (AgentState::Exited | AgentState::Lost, _) => ChatTurn::Failed(botchat::STOPPED),
+            (AgentState::Idle | AgentState::Done, Some(status)) => {
+                let finished = match state {
+                    AgentState::Idle => status.last_turn_ms.is_some(),
+                    _ => true,
+                };
+                let settled = status.state_since_ms >= since
+                    && now.saturating_sub(status.state_since_ms) >= routines::SETTLE_AFTER_MS;
+                if finished && settled { ChatTurn::Answered(agent) } else { ChatTurn::Waiting }
+            }
+            _ => ChatTurn::Waiting,
+        }
+    }
+
+    fn chat_reply(&self, record: &AgentRecord) -> String {
+        self.settle_spend(record);
+        let said = self.said_by(record, botchat::MAX_REPLY_CHARS);
+        let said = if said.is_empty() { self.screen_text(record.id) } else { said };
+        if said.is_empty() { botchat::NO_ANSWER.to_string() } else { said }
+    }
+
+    fn screen_text(&self, agent: AgentId) -> String {
+        crate::pwa::actions::preview(&self.store, agent, CHAT_SCREEN_ROWS)
+            .map(|preview| {
+                let lines: Vec<String> = preview
+                    .lines
+                    .iter()
+                    .map(|runs| runs.iter().map(|run| run.0.as_str()).collect::<String>().trim_end().to_string())
+                    .collect();
+                lines.join("\n").trim().to_string()
+            })
+            .unwrap_or_default()
     }
 
     fn change_bots<T>(&self, change: impl FnOnce(&mut Bots) -> Result<T, String>) -> Result<T, String> {
@@ -1062,10 +1307,14 @@ impl Hub {
 
     fn run_summary(&self, record: &AgentRecord) -> String {
         self.settle_spend(record);
+        self.said_by(record, bots::MAX_SUMMARY_CHARS)
+    }
+
+    fn said_by(&self, record: &AgentRecord, max_chars: usize) -> String {
         let home = lock(&self.scanners).claude_home.clone();
         let found = home.zip(record.conversation_id.as_deref()).filter(|_| record.kind == AgentKind::Claude);
         let path = found.and_then(|(home, session)| chat::claude_transcript(&home, &record.cwd, session));
-        path.map(|path| chat::last_turn(&path, bots::MAX_SUMMARY_CHARS).said).unwrap_or_default()
+        path.map(|path| chat::last_turn(&path, max_chars).said).unwrap_or_default()
     }
 
     fn raise_routine_alerts(&self) {
@@ -1532,6 +1781,7 @@ impl Hub {
             self.refresh_checks();
             self.continue_exhausted();
             self.run_routines();
+            self.settle_chats();
             self.run_trash();
             self.refresh_config();
             self.refresh_scan();
@@ -6218,6 +6468,101 @@ mod tests {
         let report = spendreport::build(store.home(), &Prices::builtin(), &day, &day, &alive, &names).unwrap();
         assert_eq!((report.bots.rows[0].name.as_str(), report.bots.rows[0].deleted), ("Nightly", false));
         assert_eq!(report.bots.rows[0].total.cost, paid);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn chat_bot(tag: &str) -> (Arc<Hub>, AgentRecord, u64, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-{tag}-{}-{}", std::process::id(), now_ms()));
+        let (store, record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let (_, id) =
+            bots::edit(store.home(), |bots| bots.add(&bot_draft(&dir, AgentKind::Claude), now_ms(), &|_| 0)).unwrap();
+        bots::attach_chat(store.home(), id, Some(record.id)).unwrap();
+        (hub, record, id, dir)
+    }
+
+    fn chat_status(state: AgentState, since: u64) -> StatusReport {
+        StatusReport { last_turn_ms: Some(5), state_since_ms: since, ..report_of_a_run(1, state) }
+    }
+
+    #[test]
+    fn a_chat_that_waits_for_approval_shows_the_agent_like_a_run_is_answered_the_same_way_and_takes_no_message() {
+        let (hub, record, id, dir) = chat_bot("chatwait");
+        let tracked = tracked_agent(record.clone(), live_link(), Some(chat_status(AgentState::Paused, now_ms())));
+        hub.inner().agents.insert(record.id, tracked);
+        assert_eq!(hub.bot_view(id).unwrap().waiting, Some(record.id));
+        assert_eq!(hub.bots().links().get(&record.id).map(|link| link.0), Some(id), "its spend is tagged with the bot");
+        assert_eq!(hub.say_to_bot(id, "hello").unwrap_err(), botchat::WAITING_FOR_YOU);
+        assert!(botchat::load(hub.store().home(), id).messages().is_empty());
+        assert!(hub.answer_bot(id, true).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_chat_turn_ends_when_the_agent_is_idle_after_it_and_not_before() {
+        let (hub, record, id, dir) = chat_bot("chatturn");
+        let home = hub.store().home().clone();
+        let past = now_ms() - 20_000;
+        botchat::edit(&home, id, |chat| chat.say("hello", past)).unwrap();
+        let working = tracked_agent(record.clone(), live_link(), Some(chat_status(AgentState::Working, past + 1)));
+        hub.inner().agents.insert(record.id, working);
+        assert!(hub.settle_bot_chat(id), "a working agent has not answered");
+        assert!(!hub.await_bot_turn(id, Duration::from_millis(300)));
+        let before = chat_status(AgentState::Idle, past - 5_000);
+        hub.inner().agents.get_mut(&record.id).unwrap().status = Some(before);
+        assert!(hub.settle_bot_chat(id), "an idle state from before the message is not an answer");
+        let recent = chat_status(AgentState::Idle, now_ms());
+        hub.inner().agents.get_mut(&record.id).unwrap().status = Some(recent);
+        assert!(hub.settle_bot_chat(id), "the answer is read once the agent has been idle for a moment");
+        let after = chat_status(AgentState::Idle, past + 1);
+        hub.inner().agents.get_mut(&record.id).unwrap().status = Some(after);
+        assert!(!hub.settle_bot_chat(id));
+        let kept = botchat::load(&home, id);
+        assert_eq!(
+            (kept.messages()[1].status, kept.messages()[1].text.as_str()),
+            (ChatStatus::Done, botchat::NO_ANSWER)
+        );
+        assert!(hub.open_chats().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_chat_turn_fails_when_the_agent_stops_is_gone_or_takes_too_long() {
+        let (hub, record, id, dir) = chat_bot("chatfail");
+        let home = hub.store().home().clone();
+        let failed = |expected: &str| {
+            let chat = botchat::load(&home, id);
+            let last = chat.messages().last().unwrap();
+            assert_eq!((last.status, last.text.as_str()), (ChatStatus::Failed, expected));
+        };
+        botchat::edit(&home, id, |chat| chat.say("one", now_ms())).unwrap();
+        let mut stopped = tracked_agent(record.clone(), live_link(), None);
+        stopped.link = Link::Exited(ExitInfo { code: Some(1), error: None, at_ms: now_ms() });
+        hub.inner().agents.insert(record.id, stopped);
+        assert!(!hub.settle_bot_chat(id));
+        failed(botchat::STOPPED);
+        botchat::edit(&home, id, |chat| chat.say("two", now_ms() - botchat::TURN_LIMIT_MS - 1)).unwrap();
+        let idle = tracked_agent(record.clone(), live_link(), Some(chat_status(AgentState::Working, now_ms())));
+        hub.inner().agents.insert(record.id, idle);
+        assert!(!hub.settle_bot_chat(id));
+        failed(botchat::TOO_SLOW);
+        bots::attach_chat(&home, id, None).unwrap();
+        botchat::edit(&home, id, |chat| chat.say("three", now_ms() - routines::START_LIMIT_MS - 1)).unwrap();
+        assert!(!hub.settle_bot_chat(id));
+        failed(botchat::GONE);
+        botchat::edit(&home, id, |chat| chat.say("four", now_ms())).unwrap();
+        assert!(hub.settle_bot_chat(id), "a bot that is still starting its agent is given time");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_chat_is_refused_for_a_paused_bot_or_one_past_its_cap_and_an_unknown_bot() {
+        let (hub, _record, id, dir) = chat_bot("chatrefuse");
+        assert_eq!(hub.say_to_bot(99, "hello").unwrap_err(), bots::UNKNOWN);
+        assert_eq!(hub.bot_chat(99, None).unwrap_err(), bots::UNKNOWN);
+        assert_eq!(hub.clear_bot_chat(99).unwrap_err(), bots::UNKNOWN);
+        hub.toggle_routine(id, false).unwrap();
+        assert_eq!(hub.say_to_bot(id, "hello").unwrap_err(), botchat::PAUSED);
+        assert!(botchat::load(hub.store().home(), id).messages().is_empty(), "nothing is kept for a refused message");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

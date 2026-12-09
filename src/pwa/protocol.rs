@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::bots::{self, Autonomy, Triggers};
+use crate::botchat;
+use crate::bots::{self, Autonomy, AvatarStyle, Triggers};
 use crate::chat::ChatItem;
 use crate::config::DEFAULT_PLAN_WARN_PERCENT;
 use crate::folders::{MakeProblem, PlaceKind};
@@ -172,6 +173,27 @@ pub enum PhoneMsg {
         id: u64,
     },
     DenyBot {
+        id: u64,
+    },
+    SetBotAvatar {
+        id: u64,
+        #[serde(default)]
+        seed: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        style: AvatarStyle,
+    },
+    BotChat {
+        id: u64,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    BotSay {
+        id: u64,
+        text: String,
+    },
+    BotChatClear {
         id: u64,
     },
     SaveProfile {
@@ -573,6 +595,10 @@ pub enum BridgeMsg {
     Bots {
         bots: Vec<BotView>,
     },
+    BotChat {
+        id: u64,
+        messages: Vec<botchat::Message>,
+    },
     Profile(Profile),
     Consumption(Breakdown),
     Spend(Box<SpendReport>),
@@ -842,6 +868,12 @@ pub struct BotView {
     pub daily_cap: Option<u64>,
     #[serde(default)]
     pub spent_today: u64,
+    #[serde(default)]
+    pub avatar_seed: String,
+    #[serde(default)]
+    pub avatar_color: Option<String>,
+    #[serde(default)]
+    pub avatar_style: AvatarStyle,
     #[serde(default)]
     pub paused_until: Option<u64>,
     pub enabled: bool,
@@ -1184,6 +1216,23 @@ mod tests {
             (r#"{"type":"resumeBot","id":2}"#, PhoneMsg::ResumeBot { id: 2 }),
             (r#"{"type":"approveBot","id":2}"#, PhoneMsg::ApproveBot { id: 2 }),
             (r#"{"type":"denyBot","id":2}"#, PhoneMsg::DenyBot { id: 2 }),
+            (
+                r##"{"type":"setBotAvatar","id":2,"seed":"fox","color":"#3b93f0","style":"plush"}"##,
+                PhoneMsg::SetBotAvatar {
+                    id: 2,
+                    seed: Some("fox".into()),
+                    color: Some("#3b93f0".into()),
+                    style: AvatarStyle::Plush,
+                },
+            ),
+            (
+                r#"{"type":"setBotAvatar","id":2}"#,
+                PhoneMsg::SetBotAvatar { id: 2, seed: None, color: None, style: AvatarStyle::Flat },
+            ),
+            (r#"{"type":"botChat","id":2}"#, PhoneMsg::BotChat { id: 2, limit: None }),
+            (r#"{"type":"botChat","id":2,"limit":20}"#, PhoneMsg::BotChat { id: 2, limit: Some(20) }),
+            (r#"{"type":"botSay","id":2,"text":"hello"}"#, PhoneMsg::BotSay { id: 2, text: "hello".into() }),
+            (r#"{"type":"botChatClear","id":2}"#, PhoneMsg::BotChatClear { id: 2 }),
             (
                 r#"{"type":"saveProfile","profile":{"name":"Reviewer","agent":"claude","model":"claude-opus-5-5","effort":"high","instructions":"review"}}"#,
                 PhoneMsg::SaveProfile { profile: profile_draft() },
@@ -1614,6 +1663,9 @@ mod tests {
             connectors: Vec::new(),
             daily_cap: Some(2_500_000),
             spent_today: 120_000,
+            avatar_seed: "fox".into(),
+            avatar_color: Some("#3b93f0".into()),
+            avatar_style: AvatarStyle::Plush,
             paused_until: Some(9_000),
             enabled: true,
             missed: Missed::Skip,
@@ -1654,6 +1706,10 @@ mod tests {
             (2_500_000.into(), 120_000.into(), 9_000.into())
         );
         assert_eq!(
+            (sent["avatarSeed"].clone(), sent["avatarColor"].clone(), sent["avatarStyle"].clone()),
+            ("fox".into(), "#3b93f0".into(), "plush".into())
+        );
+        assert_eq!(
             (sent["waiting"].clone(), sent["nextDue"].clone(), sent["lastRun"].clone()),
             (7.into(), 8_000.into(), 1_000.into())
         );
@@ -1675,6 +1731,31 @@ mod tests {
         let listed = serde_json::to_value(BridgeMsg::Bots { bots: vec![view.clone()] }).unwrap();
         assert_eq!(listed["type"], "bots");
         assert_eq!(serde_json::from_value::<BridgeMsg>(listed).unwrap(), BridgeMsg::Bots { bots: vec![view] });
+    }
+
+    #[test]
+    fn a_bot_chat_is_sent_with_its_messages_and_reads_back() {
+        let mut chat = botchat::Chat::default();
+        chat.say("hello", 5).unwrap();
+        chat.answer("hi", botchat::Status::Done, Some(90), 6);
+        let reply = BridgeMsg::BotChat { id: 2, messages: chat.tail(None) };
+        let sent = serde_json::to_value(&reply).unwrap();
+        assert_eq!((sent["type"].clone(), sent["id"].clone()), ("botChat".into(), 2.into()));
+        assert_eq!(
+            (sent["messages"][1]["author"].clone(), sent["messages"][1]["cost"].clone()),
+            ("bot".into(), 90.into())
+        );
+        assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), reply);
+    }
+
+    #[test]
+    fn a_bot_view_without_avatar_fields_still_reads() {
+        let mut sent = serde_json::to_value(bot_view()).unwrap();
+        for key in ["avatarSeed", "avatarColor", "avatarStyle"] {
+            sent.as_object_mut().unwrap().remove(key);
+        }
+        let old: BotView = serde_json::from_value(sent).unwrap();
+        assert_eq!((old.avatar_seed.as_str(), old.avatar_color, old.avatar_style), ("", None, AvatarStyle::Flat));
     }
 
     #[test]

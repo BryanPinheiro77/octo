@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::botchat::{Author, Message, Status};
 use crate::bots::Autonomy;
 use crate::chat::ChatItem;
 use crate::cli::print_json;
@@ -195,6 +196,18 @@ fn describe_run(run: &RunView, now: u64) -> String {
     if said.is_empty() { line } else { format!("{line}: {said}") }
 }
 
+fn describe_message(message: &Message) {
+    match (message.author, message.status) {
+        (Author::User, _) => println!("> {}", message.text),
+        (Author::Bot, Status::Done) => match message.cost {
+            Some(cost) => println!("{} ({})", message.text, format_usd(cost)),
+            None => println!("{}", message.text),
+        },
+        (Author::Bot, Status::Thinking) => println!("..."),
+        (Author::Bot, Status::Failed) => println!("failed: {}", message.text),
+    }
+}
+
 fn describe_bot(bot: &BotView, now: u64) -> String {
     let state = if !bot.enabled {
         "paused"
@@ -263,6 +276,12 @@ fn print_readable(reply: &BridgeMsg) -> bool {
             bots.iter().for_each(|bot| println!("{}", describe_bot(bot, now)));
         }
         BridgeMsg::Bot(bot) => print_bot(bot, now_ms()),
+        BridgeMsg::BotChat { messages, .. } => {
+            if messages.is_empty() {
+                println!("no messages yet");
+            }
+            messages.iter().for_each(describe_message);
+        }
         BridgeMsg::Usage { entries } => {
             if entries.is_empty() {
                 println!("no provider is signed in");
