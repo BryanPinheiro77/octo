@@ -1509,6 +1509,7 @@ $e = [char]27
 #[derive(Clone, Copy)]
 enum Fake {
     Prompt,
+    PlainPrompt,
     ReadLine,
     Say(&'static str),
     Hook(&'static str),
@@ -1525,6 +1526,7 @@ fn fake_ps1(fx: &Fixture, step: Fake) -> String {
     let id = orkai::launch::AGENT_ID_ENV;
     match step {
         Fake::Prompt => "[Console]::Write(\"$e[2J$e[H$e[?2004h> ready`r`n\")".to_string(),
+        Fake::PlainPrompt => "[Console]::Write(\"$e[2J$e[H> ready`r`n\")".to_string(),
         Fake::ReadLine => "while (($c = [char][Console]::In.Read()) -ne [char]13) { [Console]::Write($c) }".to_string(),
         Fake::Say(text) => format!("[Console]::Write(\"$e[2J$e[999;1H{text}\")"),
         Fake::Hook(event) => format!(
@@ -1545,6 +1547,7 @@ fn fake_sh(fx: &Fixture, step: Fake) -> String {
     let id = orkai::launch::AGENT_ID_ENV;
     match step {
         Fake::Prompt => r"printf '\033[2J\033[H\033[?2004h> ready\r\n'".to_string(),
+        Fake::PlainPrompt => r"printf '\033[2J\033[H> ready\r\n'".to_string(),
         Fake::ReadLine => "read orkai_line".to_string(),
         Fake::Say(text) => format!(r"printf '\033[2J\033[999;1H{text}'"),
         Fake::Hook(event) => format!(
@@ -1995,7 +1998,8 @@ fn run_a_routine(test: Option<&str>) -> (Fixture, Overview) {
     if test.is_some() {
         project::trust(fx.store.home(), &project::load(&repo).unwrap().unwrap()).unwrap();
     }
-    let steps = [Fake::Prompt, Fake::ReadLine, Fake::EndTurn, Fake::Hook("Stop"), Fake::Hang];
+    // A shell read consumes one line; do not advertise bracketed paste for the multiline bot task.
+    let steps = [Fake::PlainPrompt, Fake::ReadLine, Fake::EndTurn, Fake::Hook("Stop"), Fake::Hang];
     fx.hub.reconfigure(config_running(AgentKind::Claude, fake_agent(&fx, "routine", &steps))).unwrap();
     phone.send(&PhoneMsg::SaveRoutine {
         routine: Draft {
@@ -2023,7 +2027,7 @@ fn a_routine_started_by_hand_runs_its_agent_in_a_new_worktree_and_ends_done_with
     let id = run.agent.expect("the run names its agent");
     let view = agent(&shown, id).expect("the agent is in the overview");
     assert!(view.name.starts_with("Nightly 20"), "{}", view.name);
-    assert_eq!(view.task, "update the dependencies");
+    assert!(view.task.starts_with("update the dependencies\n\n"), "{}", view.task);
     assert_eq!(view.routine.map(|link| link.result), Some(RunResult::Done));
     let record = fx.store.load_agent(id).unwrap();
     let tree = record.worktree.expect("a new worktree");
