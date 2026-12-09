@@ -5900,3 +5900,150 @@ test('the mascots come from bloub and keep its MIT notice, in the desktop app an
   }
   assert.doesNotMatch(readFileSync(join(REPO, 'desktop/ui/vendor/bloub/engine.js'), 'utf8'), /@solidjs|from"solid-js"/, 'no framework behind it');
 });
+
+test('animated bot mascots blink and move on one shared loop that sleeps when nothing is watching', async () => {
+  const { mountMascot, mascotSvg } = await import('../js/mascot.js');
+  const keep = { document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame, IntersectionObserver: globalThis.IntersectionObserver, matchMedia: globalThis.matchMedia };
+  let queue = [];
+  let requested = 0;
+  let now = 0;
+  let watcher = null;
+  const listeners = new Map();
+  const env = { hidden: false, focused: true, reduced: false };
+  globalThis.document = {
+    get hidden() { return env.hidden; },
+    hasFocus: () => env.focused,
+    addEventListener: (type, handler) => listeners.set(type, handler),
+    documentElement: { addEventListener() {} },
+  };
+  globalThis.requestAnimationFrame = (callback) => {
+    requested += 1;
+    queue.push(callback);
+    return requested;
+  };
+  globalThis.IntersectionObserver = class {
+    constructor(callback) { watcher = callback; }
+    observe() {}
+    unobserve() {}
+  };
+  globalThis.matchMedia = () => ({ matches: env.reduced });
+  const advance = (ms) => {
+    const end = now + ms;
+    while (now < end) {
+      now += 16;
+      const due = queue;
+      queue = [];
+      for (const callback of due) callback(now);
+    }
+  };
+  const fakeEl = () => {
+    const nodes = new Map();
+    return {
+      innerHTML: '',
+      nodes,
+      addEventListener() {},
+      removeEventListener() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 32, height: 32 }),
+      querySelector(selector) {
+        if (!nodes.has(selector)) nodes.set(selector, { attrs: {}, sets: 0, setAttribute(name, value) { this.attrs[name] = value; this.sets += 1; } });
+        return nodes.get(selector);
+      },
+    };
+  };
+  try {
+    const bot = { id: 1, avatarSeed: 'blinker', avatarColor: '#3b93f0' };
+
+    const one = fakeEl();
+    const mounted = mountMascot(one, bot, { mood: 'idle', size: 40 });
+    assert.match(one.innerHTML, /data-eye="0"[^>]*transform="matrix\(/, 'the first frame is drawn at once');
+    const heights = [];
+    for (let at = 0; at < 750; at += 1) {
+      advance(16);
+      const parts = /matrix\(([^)]*)\)/.exec(one.nodes.get('[data-eye="0"]').attrs.transform);
+      if (parts) {
+        const [, b, c, d] = parts[1].split(',').map(Number);
+        heights.push(Math.hypot(b, d));
+      }
+    }
+    assert.ok(Math.min(...heights) < Math.max(...heights) * 0.5, 'within twelve simulated seconds the eyes close and open again');
+    mounted.destroy();
+    advance(64);
+
+    const crowd = Array.from({ length: 50 }, (_, at) => fakeEl());
+    const handles = crowd.map((el, at) => mountMascot(el, { id: at, avatarSeed: `seed-${at}` }, { mood: 'waiting', size: 48 }));
+    advance(16);
+    requested = 0;
+    advance(160);
+    assert.equal(requested, 10, 'fifty mascots share one animation frame request per frame');
+    assert.ok(crowd.every((el) => el.nodes.get('[data-body]').sets > 5), 'every one of them was drawn');
+
+    const before = crowd.map((el) => el.nodes.get('[data-body]').sets);
+    watcher(crowd.map((el) => ({ target: el, isIntersecting: false })));
+    advance(160);
+    requested = 0;
+    advance(160);
+    assert.equal(requested, 0, 'nothing is requested while every mascot is off screen');
+    const parked = crowd.map((el) => el.nodes.get('[data-body]').sets);
+    assert.ok(parked.every((sets, at) => sets - before[at] <= 2), 'off-screen mascots are not drawn');
+    watcher([{ target: crowd[0], isIntersecting: true }]);
+    advance(160);
+    assert.ok(crowd[0].nodes.get('[data-body]').sets > parked[0] + 5, 'a mascot that scrolls into view moves again');
+    assert.equal(crowd[1].nodes.get('[data-body]').sets, parked[1], 'the ones still hidden stay still');
+    watcher(crowd.map((el) => ({ target: el, isIntersecting: true })));
+
+    env.hidden = true;
+    advance(64);
+    requested = 0;
+    advance(160);
+    assert.equal(requested, 0, 'a hidden window stops the loop');
+    env.hidden = false;
+    listeners.get('visibilitychange')();
+    requested = 0;
+    advance(160);
+    assert.ok(requested >= 9, 'and showing it again resumes');
+
+    const rate = (el, ms) => {
+      const start = el.nodes.get('[data-body]').sets;
+      advance(ms);
+      return (el.nodes.get('[data-body]').sets - start) / 2;
+    };
+    const full = rate(crowd[2], 960);
+    env.focused = false;
+    const blurred = rate(crowd[2], 960);
+    env.focused = true;
+    assert.ok(full >= 55, 'a focused window draws at the screen rate');
+    assert.ok(blurred >= 25 && blurred <= 35, 'an unfocused window is capped near 30 fps');
+    handles.forEach((handle) => handle.destroy());
+    advance(64);
+
+    const small = fakeEl();
+    const tiny = mountMascot(small, bot, { size: 16 });
+    assert.ok(rate(small, 960) <= 16, 'a sidebar-sized mascot runs at a lower rate');
+    tiny.destroy();
+    advance(64);
+
+    const gone = fakeEl();
+    const mortal = mountMascot(gone, bot, { size: 48 });
+    advance(160);
+    mortal.destroy();
+    advance(32);
+    const settled = gone.nodes.get('[data-body]').sets;
+    requested = 0;
+    advance(320);
+    assert.equal(gone.nodes.get('[data-body]').sets, settled, 'a destroyed mascot is not drawn again');
+    assert.equal(requested, 0, 'and it leaves no loop behind');
+
+    env.reduced = true;
+    const still = fakeEl();
+    const calm = mountMascot(still, bot, { mood: 'working', size: 32 });
+    assert.equal(still.innerHTML, mascotSvg(bot, 'working', 32), 'reduced motion keeps the still drawing');
+    requested = 0;
+    advance(160);
+    assert.equal(requested, 0, 'and asks for no frames');
+    calm.setMood('asleep');
+    assert.equal(still.innerHTML, mascotSvg(bot, 'asleep', 32));
+    env.reduced = false;
+  } finally {
+    Object.assign(globalThis, keep);
+  }
+});

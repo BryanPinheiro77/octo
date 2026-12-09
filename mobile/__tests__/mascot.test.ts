@@ -1,4 +1,6 @@
-import { COLORS, FACES, SILHOUETTES, candidates, colorOf, mascotSvg, silhouetteOf } from '../src/core/mascot';
+import { AccessibilityInfo, AppState } from 'react-native';
+
+import { COLORS, FACES, SILHOUETTES, candidates, colorOf, mascotSvg, playMascot, silhouetteOf } from '../src/core/mascot';
 
 declare const __dirname: string;
 
@@ -42,5 +44,84 @@ describe('bot mascots on the phone', () => {
     const notice = readFileSync(join(__dirname, '..', 'src', 'ui', 'LICENSE'), 'utf8');
     expect(notice).toContain('Copyright (c) 2026 Jérémy Perret');
     expect(notice).toContain('pqoqubbw');
+  });
+});
+
+describe('the animated mascot on the phone', () => {
+  const bot = { id: 4, avatarSeed: 'abc123def456' };
+  let changeApp: (state: string) => void;
+  const removed = jest.fn();
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    removed.mockClear();
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
+    jest.spyOn(AccessibilityInfo, 'addEventListener').mockReturnValue({ remove: removed } as never);
+    jest.spyOn(AppState, 'addEventListener').mockImplementation(((_: string, handler: (state: string) => void) => {
+      changeApp = handler;
+      return { remove: removed };
+    }) as never);
+    Object.defineProperty(AppState, 'currentState', { value: 'active', configurable: true });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('draws a new frame about thirty times a second and moves the eyes over time', () => {
+    const frames: string[] = [];
+    const playback = playMascot(bot, 'idle', 40, xml => frames.push(xml));
+    jest.advanceTimersByTime(1000);
+    expect(frames.length).toBeGreaterThanOrEqual(28);
+    expect(frames.length).toBeLessThanOrEqual(31);
+    expect(new Set(frames).size).toBeGreaterThan(10);
+    expect(frames[0]).toMatch(/^<svg [^>]*width="40" height="40"/);
+    playback.stop();
+  });
+
+  it('follows the mood it is given', () => {
+    const frames: string[] = [];
+    const playback = playMascot(bot, 'idle', 40, xml => frames.push(xml));
+    jest.advanceTimersByTime(100);
+    expect(frames[frames.length - 1]).toMatch(/data-rings[^>]*display="none"/);
+    playback.setMood('working');
+    jest.advanceTimersByTime(100);
+    expect(frames[frames.length - 1]).toMatch(/data-rings[^>]*display="inline"/);
+    playback.stop();
+  });
+
+  it('stops its timer on unmount and while the app is in the background', () => {
+    const frames: string[] = [];
+    const playback = playMascot(bot, 'idle', 40, xml => frames.push(xml));
+    jest.advanceTimersByTime(100);
+    changeApp('background');
+    const parked = frames.length;
+    jest.advanceTimersByTime(500);
+    expect(frames.length).toBe(parked);
+    changeApp('active');
+    jest.advanceTimersByTime(100);
+    expect(frames.length).toBeGreaterThan(parked);
+    playback.stop();
+    const stopped = frames.length;
+    jest.advanceTimersByTime(500);
+    expect(frames.length).toBe(stopped);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(removed).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the still drawing when the phone asks to reduce motion', async () => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+    const frames: string[] = [];
+    const playback = playMascot(bot, 'working', 40, xml => frames.push(xml));
+    await Promise.resolve();
+    expect(frames[frames.length - 1]).toBe(mascotSvg(bot, 'working', 40));
+    const still = frames.length;
+    jest.advanceTimersByTime(500);
+    expect(frames.length).toBe(still);
+    expect(jest.getTimerCount()).toBe(0);
+    playback.setMood('asleep');
+    expect(frames[frames.length - 1]).toBe(mascotSvg(bot, 'asleep', 40));
+    playback.stop();
   });
 });
