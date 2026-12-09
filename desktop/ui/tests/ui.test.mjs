@@ -7146,6 +7146,7 @@ test('a link code is shown with its instruction, counts down, asks again while o
   assert.equal(asks(), before + 1, 'it looks for the new contact while the code is open');
   channels.onTelegram(telegramView({ contacts: [{ id: 9, name: 'Bia' }] }));
   assert.equal(dialog.open, false);
+  assert.equal(dialog.children.length, 0, 'the code is not kept in the closed dialog');
   context.mock.timers.tick(9_000);
   assert.equal(asks(), before + 1, 'the polling ends with the dialog');
   channels.onTelegramLink({ type: 'telegramLink', code: '999999', expiresAt: Date.now() + 1 });
@@ -7201,6 +7202,12 @@ test('the webhook of a bot is off, on with an address to copy, or on without rem
   const offline = webhookControl(botView({ webhook: { path: '/hook/abc', url: null } }), changed);
   assert.equal(offline.all((node) => node.tag === 'input').length, 0);
   assert.match(offline.text, /Start remote access to use webhooks/);
+  const hook = { path: '/hook/abc', url: null };
+  assert.doesNotMatch(webhookControl(botView({ webhook: hook, autonomy: 'folderOnly' }), changed).text, /come from outside/);
+  for (const autonomy of ['askBefore', 'fullAccess']) {
+    assert.match(webhookControl(botView({ webhook: hook, autonomy }), changed).text, /Webhook payloads come from outside\. This bot can act without asking/, autonomy);
+  }
+  assert.doesNotMatch(webhookControl(botView({ webhook: null, autonomy: 'fullAccess' }), changed).text, /come from outside/);
 });
 
 test('turning a webhook on or rotating it shows the token once, with a copy button, and nothing keeps it after the dialog closes', async (context) => {
@@ -7233,7 +7240,7 @@ test('the bot editor has a Triggers section with the schedule, the webhook and t
   assert.match(view, /form\.checkTimeout = event\.target\.value/);
   assert.match(view, /'data-field': 'check'/);
   assert.match(view, /'data-field': 'check-timeout'/);
-  assert.match(view, /Exit 0 runs the bot, exit 1 skips it with no cost, anything else fails\. Runs only in a repository trusted with `octo trust`\./);
+  assert.match(view, /Exit 0 runs the bot, exit 1 with no error output skips it with no cost, anything else fails\. Runs only in a repository trusted with `octo trust`\./);
   assert.match(view, /h\('div', \{ class: 'bots-channels' \}, h\('span', \{ class: 'caps' \}, t\('Channels'\)\), channelsPanel\(bots\)\)/);
   assert.match(view, /send\(botsMessage\(\)\);\n\s*askTelegram\(\);/, 'the Telegram state is asked for with the bots');
   assert.match(view, /run\.trigger \? h\('span', \{ class: 'bots-run-trigger' \}, triggerText\(run\.trigger\)\) : null/);

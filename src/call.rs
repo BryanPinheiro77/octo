@@ -411,11 +411,14 @@ fn print_readable(reply: &BridgeMsg) -> bool {
 /link {code}",
             duration_short(expires_at.saturating_sub(now_ms()))
         ),
-        BridgeMsg::BotWebhook { token, .. } => println!(
-            "webhook token, shown only now; paste it as the bearer token or as the webhook secret:
+        BridgeMsg::BotWebhook { token, warnings, .. } => {
+            println!(
+                "webhook token, shown only now; paste it as the bearer token or as the webhook secret:
 {}",
-            token.expose()
-        ),
+                token.expose()
+            );
+            warnings.iter().for_each(|warning| eprintln!("warning: {warning}"));
+        }
         BridgeMsg::Usage { entries } => {
             if entries.is_empty() {
                 println!("no provider is signed in");

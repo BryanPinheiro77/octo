@@ -20,6 +20,7 @@ use crate::client::{self, Connection};
 use crate::config::{self, Config};
 use crate::fsutil;
 use crate::handoff::{self, Choice};
+use crate::hooks;
 use crate::launch::{self, Launcher};
 use crate::model::{
     AgentId, AgentKind, AgentRecord, AgentState, DEFAULT_SESSION, ExitInfo, RuntimeInfo, Session, StatusReport,
@@ -27,6 +28,7 @@ use crate::model::{
 };
 use crate::mute::{self, FocusOn, Mutes, Target};
 use crate::notify::Alert;
+use crate::orchestrator::question;
 use crate::orchestrator::relay::{self, Follower};
 use crate::orchestrator::runner::Jobs;
 use crate::orchestrator::{CliEngine, Engine, Orchestrator, OrchestratorView, Sight, Sighting};
@@ -580,7 +582,9 @@ impl Hub {
 
     pub fn open_orchestrating(home: &Home) -> io::Result<Arc<Self>> {
         let (launcher, host) = Self::launcher_at(home)?;
-        Ok(Self::orchestrating(launcher, host, Arc::new(CliEngine::new(home))))
+        let hub = Self::orchestrating(launcher, host, Arc::new(CliEngine::new(home)));
+        crate::pwa::telegram::start(&hub);
+        Ok(hub)
     }
 
     pub fn open_serving(home: &Home) -> io::Result<Arc<Self>> {
@@ -966,6 +970,21 @@ impl Hub {
     pub(crate) fn waiting_agent(&self, bot: &Bot) -> Option<AgentId> {
         let running = bot.history.iter().find(|run| run.result == RunResult::Running).and_then(|run| run.agent);
         running.into_iter().chain(bot.chat_agent).find(|agent| self.state(*agent) == Some(AgentState::Paused))
+    }
+
+    pub(crate) fn pending_request(&self, agent: AgentId) -> String {
+        let since = self
+            .inner()
+            .agents
+            .get(&agent)
+            .and_then(|tracked| tracked.status.as_ref())
+            .map_or(0, |status| status.state_since_ms);
+        let asked = hooks::read_ask(self.store.home(), agent).filter(|ask| ask.at_ms >= since);
+        match asked {
+            Some(ask) if !ask.detail.trim().is_empty() => format!("{}: {}", ask.tool, ask.detail.trim()),
+            Some(ask) => ask.tool,
+            None => question::question(None, &question::context_rows(&self.screen_text(agent))),
+        }
     }
 
     pub fn save_bot(&self, draft: &bots::Draft) -> Result<u64, String> {

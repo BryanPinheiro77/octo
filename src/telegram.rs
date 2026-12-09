@@ -22,7 +22,7 @@ const MAX_BODY_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TOKEN_CHARS: usize = 128;
 const MIN_SECRET_CHARS: usize = 20;
 const MASK: &str = "***";
-const LOOPBACK: [&str; 3] = ["http://127.0.0.1", "http://localhost", "http://[::1]"];
+const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
 const CUT_NOTE: &str = "\n(the rest was cut)";
 
 pub const BAD_TOKEN: &str = "that does not look like a bot token; copy it from @BotFather";
@@ -141,9 +141,21 @@ pub fn api_base() -> String {
 }
 
 fn loopback(url: &str) -> bool {
-    LOOPBACK
-        .iter()
-        .any(|prefix| url.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/'])))
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    if rest.contains('@') {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = match authority.rfind(']') {
+        Some(end) => (&authority[..=end], authority[end + 1..].strip_prefix(':')),
+        None => match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
+    };
+    LOOPBACK_HOSTS.contains(&host)
+        && authority.len() == host.len() + port.map_or(0, |port| port.len() + 1)
+        && port.is_none_or(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub fn valid_token(text: &str) -> bool {
@@ -380,6 +392,13 @@ mod tests {
             "http://127.0.0.1.evil.example",
             "http://evil.example/127.0.0.1",
             "http://localhost.evil.example",
+            "http://127.0.0.1:80@evil.example/",
+            "http://127.0.0.1@evil.example",
+            "http://localhost:80@evil.example:443/x",
+            "http://evil.example/@127.0.0.1",
+            "http://127.0.0.1:80x",
+            "http://127.0.0.1:",
+            "http://[::1]x",
         ] {
             assert!(!loopback(bad), "{bad}");
         }

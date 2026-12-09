@@ -586,6 +586,7 @@ class Clock:
 class Timer:
     made = []
     def __init__(self, delay, fire):
+        self.delay = delay
         self.fire = fire
         Timer.made.append(self)
     def start(self):
@@ -593,13 +594,18 @@ class Timer:
     def cancel(self):
         pass
 
-def run(steps):
+def timer_of(delay):
+    return [made for made in Timer.made if made.delay == delay][-1]
+
+def run(steps, delayed=False):
     sent, clock = [], Clock()
     Timer.made = []
-    gesture = sidecar.Gesture(sent.append, clock=clock, timer=Timer)
+    gesture = sidecar.Gesture(sent.append, clock=clock, timer=Timer, delayed=delayed)
     for step in steps:
         if step == "lapse":
-            Timer.made[-1].fire()
+            timer_of(sidecar.Gesture.DOUBLE).fire()
+        elif step == "arm":
+            timer_of(sidecar.Gesture.ARM).fire()
         elif isinstance(step, float):
             clock.now += step
         else:
@@ -614,6 +620,21 @@ assert run(["press", 0.1, "release", "lapse"]) == ["start", "stop"], "a lone tap
 assert run(["press", 0.2, "cancel", 0.2, "release"]) == ["start", "cancel"], "another key during a one-key shortcut drops the recording"
 assert run(["press", "cancel", "release", 1.0, "press", 1.0, "release"]) == ["start", "cancel", "start", "stop"], "the shortcut works again after a cancel"
 assert run(["press", 0.1, "release", 0.1, "press", "cancel", "release", 1.0]) == ["start", "cancel"], "a cancel also ends a latch"
+assert run(["press", 0.1, "release", "lapse"]) == ["start", "stop"], "an immediate gesture is not delayed"
+assert run(["press", "cancel", "arm", "release"], delayed=True) == [], "another key first: the mic never starts"
+assert run(["press", "cancel", "release", 1.0, "press", "arm", 1.0, "release"], delayed=True) == ["start", "stop"], "and the key works again"
+assert run(["press", 0.05, "release", "lapse"], delayed=True) == [], "a lone tap never starts the mic"
+assert run(["press", "arm", 1.0, "release"], delayed=True) == ["start", "stop"], "a hold starts after the delay and stops on release"
+assert run(["press", "arm", 0.1, "release", "lapse"], delayed=True) == ["start", "stop"], "a short hold ends like a tap"
+assert run(["press", "arm", "cancel", 0.2, "release"], delayed=True) == ["start", "cancel"], "another key after the start drops the recording"
+assert run(["press", 0.05, "release", 0.1, "press", 0.05, "release", 9.0], delayed=True) == ["start"], "a double tap latches and starts then"
+assert run(["press", 0.05, "release", 0.1, "press", "arm", 0.1, "release", 9.0], delayed=True) == ["start"], "a start already sent is not sent again"
+latched = ["press", 0.05, "release", 0.1, "press", 0.05, "release", 9.0]
+assert run(latched + ["press", 0.05, "release"], delayed=True) == ["start", "stop"], "the next tap ends a latch"
+assert run(["press", 0.05, "release", 0.1, "press", "cancel", "release", 1.0], delayed=True) == ["start", "cancel"], "a cancel also ends a latch"
+assert sidecar.is_single_modifier("<shift>") and sidecar.is_single_modifier("ctrl_l") and sidecar.is_single_modifier("<cmd>")
+assert not sidecar.is_single_modifier("<f9>") and not sidecar.is_single_modifier("<ctrl>+<shift>")
+assert not sidecar.is_single_modifier("<ctrl>+d") and not sidecar.is_single_modifier("d") and not sidecar.is_single_modifier("")
 assert sidecar.normalize_shortcut("<f9>") == "<f9>", "one function key is a whole shortcut"
 assert sidecar.normalize_shortcut("<ctrl>") == "<ctrl>", "one modifier is a whole shortcut"
 assert sidecar.languages_of("pt, en") == ["pt", "en"]

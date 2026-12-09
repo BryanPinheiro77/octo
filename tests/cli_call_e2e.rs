@@ -2101,18 +2101,45 @@ fn a_webhook_refuses_a_body_that_is_too_large_or_not_text_and_slows_a_hook_that_
     let (status, _, _) = post(port, &bot.path, &bearer(&bot.token), b"abcd", Some(10));
     assert_eq!(status, 400, "a body that stops before its length");
 
+    for _ in 0..30 {
+        let (status, _, _) = post(port, &bot.path, &bearer(&"0".repeat(64)), b"{}", None);
+        assert_eq!(status, 401, "calls with a wrong token do not use the budget of the real caller");
+    }
     let mut limited = None;
     for _ in 0..12 {
-        let (status, head, _) = post(port, &bot.path, &[], b"{}", None);
+        let (status, head, _) = post(port, &bot.path, &bearer(&bot.token), b"{}", None);
         if status == 429 {
             limited = Some(head);
             break;
         }
-        assert_eq!(status, 401);
+        assert!(status == 202 || status == 409, "{status}");
     }
     let head = limited.expect("the hook is limited per minute");
     assert!(head.to_lowercase().contains("retry-after: "), "{head}");
     assert_eq!(agent_count(&fx), 1);
+}
+
+#[test]
+fn turning_a_webhook_on_warns_when_the_bot_can_act_without_asking() {
+    let fx = fixture();
+    repository(&fx);
+    unsafe { std::env::set_var(orkai::vault::BACKEND_ENV, orkai::vault::FILE_BACKEND) };
+    for (autonomy, warned) in [("folder", false), ("ask", true), ("full", true)] {
+        let name = format!("outside-{autonomy}");
+        let added = succeeds(
+            &fx,
+            &["bot", "add", &name, "-C", &fx.work(), "--memory", "off", "-i", "x", "--autonomy", autonomy],
+        );
+        let id = added[0]["id"].as_u64().unwrap().to_string();
+        let on = succeeds(&fx, &["bot", "webhook", &id, "on"]);
+        assert_eq!(on[0]["warnings"].as_array().is_some_and(|list| !list.is_empty()), warned, "{autonomy}");
+        succeeds(&fx, &["bot", "webhook", &id, "off"]);
+        let plain = run(&fx, &["bot", "webhook", &id, "on"]);
+        assert!(plain.status.success(), "{autonomy}");
+        assert_eq!(text(&plain.stderr).contains("warning: Webhook payloads come from outside"), warned, "{autonomy}");
+        let rotated = succeeds(&fx, &["bot", "webhook", &id, "rotate"]);
+        assert!(rotated[0]["warnings"].is_null(), "only turning it on warns");
+    }
 }
 
 #[test]

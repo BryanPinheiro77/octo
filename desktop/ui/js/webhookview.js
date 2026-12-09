@@ -53,5 +53,7 @@ export function webhookControl(bot, changed) {
     ? copyRow(hook.url, t('Webhook address'))
     : h('p', { class: 'bots-hint bots-webhook-offline', role: 'status' }, t('Start remote access to use webhooks'));
   const again = h('button', { class: 'link-button', type: 'button', onclick: () => rotate(bot, changed) }, t('Rotate token'));
-  return h('div', { class: 'bots-webhook', 'data-field': 'webhook' }, head, address, again);
+  const open = bot.autonomy && bot.autonomy !== 'folderOnly';
+  const warning = open ? h('p', { class: 'bots-hint bots-webhook-warning', role: 'note' }, t('Webhook payloads come from outside. This bot can act without asking — consider Own folder only.')) : null;
+  return h('div', { class: 'bots-webhook', 'data-field': 'webhook' }, head, address, warning, again);
 }

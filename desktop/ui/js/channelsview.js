@@ -54,7 +54,11 @@ function endFlow() {
 }
 
 function bindClose() {
-  $('dialog').addEventListener('close', endFlow, { once: true });
+  const dialog = $('dialog');
+  dialog.addEventListener('close', () => {
+    endFlow();
+    dialog.replaceChildren();
+  }, { once: true });
 }
 
 function submitToken() {

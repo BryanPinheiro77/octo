@@ -605,7 +605,7 @@ function checkControl() {
     h('span', { class: 'bots-label' }, t('Check script')),
     command,
     h('div', { class: 'routine-line' }, h('span', { class: 't-muted' }, t('Stop it after')), timeout, h('span', { class: 't-muted' }, t('seconds'))),
-    h('p', { class: 'bots-hint' }, t('Exit 0 runs the bot, exit 1 skips it with no cost, anything else fails. Runs only in a repository trusted with `octo trust`.')),
+    h('p', { class: 'bots-hint' }, t('Exit 0 runs the bot, exit 1 with no error output skips it with no cost, anything else fails. Runs only in a repository trusted with `octo trust`.')),
   );
 }
 

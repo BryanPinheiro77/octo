@@ -149,7 +149,7 @@ pub struct BotCheck {
     #[arg(
         long = "check",
         value_name = "COMMAND",
-        help = "A command run before each run: exit 0 runs the bot, exit 1 means nothing new and skips the run, anything else fails it"
+        help = "A command run before each run: exit 0 runs the bot, exit 1 with no error output means nothing new and skips the run, anything else fails it"
     )]
     command: Option<String>,
     #[arg(
@@ -264,7 +264,10 @@ pub enum BotCommand {
         clear: bool,
     },
     #[command(
-        about = "Let outside services start a bot with a webhook: on or rotate print the token once, show prints the address"
+        about = "Let outside services start a bot with a webhook: on or rotate print the token once, show prints the address",
+        long_about = "Let outside services start a bot with a webhook: on or rotate print the token once, show prints \
+                      the address.\n\nWith Authorization: Bearer <token> the token travels through the relay inside TLS. \
+                      With the GitHub secret the body is signed with HMAC and the token is never sent."
     )]
     Webhook {
         id: u64,

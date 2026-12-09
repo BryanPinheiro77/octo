@@ -33,6 +33,7 @@ use crate::profiles::{self, Profile, Racer, parse_racers};
 use crate::project;
 use crate::protocol::{ClientMsg, Snapshot};
 use crate::pullrequest::{self, Problem, Request};
+use crate::pwa::hook;
 use crate::pwa::hub::{Event, Hub};
 use crate::pwa::protocol::{
     BridgeMsg, CommitView, Details, Dir, EffortView, FileView, FolderHit, ModelView, OverlapView, PhoneMsg, PlaceView,
@@ -235,7 +236,9 @@ pub fn handle_from(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>, ori
         PhoneMsg::SetBotWebhook { id, action } => match hub.set_bot_webhook(id, action) {
             Ok(token) => {
                 if let Some(token) = token {
-                    let _ = reply.send(Event::Reply(BridgeMsg::BotWebhook { id, token: ApiKey::new(token) }));
+                    let warnings = hub.bots().find(id).map(|bot| hook::warnings(bot, action)).unwrap_or_default();
+                    let token = ApiKey::new(token);
+                    let _ = reply.send(Event::Reply(BridgeMsg::BotWebhook { id, token, warnings }));
                 }
                 send_bot(hub, id, reply)
             }

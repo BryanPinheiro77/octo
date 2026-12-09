@@ -733,6 +733,8 @@ pub enum BridgeMsg {
     BotWebhook {
         id: u64,
         token: ApiKey,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
     },
     Telegram(TelegramView),
     TelegramLink {
@@ -1937,12 +1939,15 @@ mod tests {
 
     #[test]
     fn a_webhook_token_travels_in_one_reply_and_never_shows_in_a_debug_line_or_in_the_bot() {
-        let reply = BridgeMsg::BotWebhook { id: 2, token: ApiKey::new("tok-secret") };
+        let reply = BridgeMsg::BotWebhook { id: 2, token: ApiKey::new("tok-secret"), warnings: Vec::new() };
         assert_eq!(
             serde_json::to_value(&reply).unwrap(),
             serde_json::json!({ "type": "botWebhook", "id": 2, "token": "tok-secret" })
         );
         assert!(!format!("{reply:?}").contains("tok-secret"));
+        let warned =
+            BridgeMsg::BotWebhook { id: 2, token: ApiKey::new("tok-secret"), warnings: vec!["careful".into()] };
+        assert_eq!(serde_json::to_value(&warned).unwrap()["warnings"], serde_json::json!(["careful"]));
         let bot = serde_json::to_string(&bot_view()).unwrap();
         assert!(bot.contains(r#""webhook":{"path":"/hook/abc","url":"https://x.octo.marujo.dev/hook/abc"}"#), "{bot}");
         assert!(bot.contains(r#""trigger":"webhook""#), "{bot}");

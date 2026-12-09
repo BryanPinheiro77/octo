@@ -7,7 +7,9 @@ use std::time::Duration;
 use crate::botchat::{self, Author, Status};
 use crate::call::result_label;
 use crate::channels::{self, Contact, Linked, Telegram};
+use crate::handoff::mask_secrets;
 use crate::model::AgentId;
+use crate::orchestrator::relay;
 use crate::paths::Home;
 use crate::pwa::hub::Hub;
 use crate::routines::{RunResult, RunTrigger};
@@ -16,6 +18,7 @@ use crate::util::{lock, now_ms, random_bytes, to_hex};
 use crate::vault::{self, Vault};
 
 pub const LONG_POLL_SECS: u64 = 25;
+const TAKEOVER_EVERY: Duration = Duration::from_secs(3);
 const IDLE: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_secs(2);
 const QUIET: Duration = Duration::from_millis(500);
@@ -26,6 +29,7 @@ const MAX_PER_MINUTE: usize = 20;
 const NOTICE_EVERY_MS: u64 = 10 * 60_000;
 const MAX_NOTICED: usize = 1_000;
 const MAX_ASKS: usize = 100;
+const MAX_PENDING_CHARS: usize = 300;
 const MAX_WATCHES: usize = 100;
 const TURN_WATCH_MS: u64 = botchat::TURN_LIMIT_MS + 60_000;
 const RUN_WATCH_MS: u64 = 6 * 60 * 60_000;
@@ -56,6 +60,20 @@ const DENIED: &str = "Denied.";
 const TOKEN_MISSING: &str = "the bot token is missing; set it again with octo channel telegram set-token";
 const TOKEN_UNREADABLE: &str = "the secret store could not be read";
 
+fn approval_text(name: &str, pending: &str) -> String {
+    let lines: Vec<&str> = pending.lines().map(str::trim_end).collect();
+    let masked = mask_secrets(&lines).join("\n");
+    let masked = masked.trim();
+    if masked.is_empty() {
+        return format!("{name} is waiting for your approval.");
+    }
+    let mut shown: String = masked.chars().take(MAX_PENDING_CHARS).collect();
+    if masked.chars().count() > MAX_PENDING_CHARS {
+        shown.push('…');
+    }
+    format!("{name} is waiting for your approval.\n\n{shown}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BotLine {
     pub id: u64,
@@ -81,6 +99,7 @@ pub trait Desk: Send + Sync {
     fn run(&self, bot: u64) -> Result<(), String>;
     fn last_run(&self, bot: u64) -> Option<RunLine>;
     fn answer(&self, bot: u64, allow: bool) -> Result<(), String>;
+    fn pending(&self, agent: AgentId) -> String;
 }
 
 pub struct HubDesk(Weak<Hub>);
@@ -132,6 +151,10 @@ impl Desk for HubDesk {
 
     fn answer(&self, bot: u64, allow: bool) -> Result<(), String> {
         self.hub()?.answer_bot(bot, allow)
+    }
+
+    fn pending(&self, agent: AgentId) -> String {
+        self.hub().map(|hub| hub.pending_request(agent)).unwrap_or_default()
     }
 }
 
@@ -308,6 +331,7 @@ impl<D: Desk> Service<D> {
 
     fn handle(&self, api: &Api, batch: telegram::Batch) {
         for update in batch.updates {
+            self.advance(update.update_id);
             if let Some(message) = update.message {
                 self.message(api, message);
             } else if let Some(callback) = update.callback_query {
@@ -315,13 +339,17 @@ impl<D: Desk> Service<D> {
             }
         }
         if let Some(last) = batch.last {
-            let _ = channels::edit(&self.home, |channels| {
-                if channels.telegram.enabled && last >= channels.telegram.offset {
-                    channels.telegram.offset = last + 1;
-                }
-                Ok(())
-            });
+            self.advance(last);
         }
+    }
+
+    fn advance(&self, last: i64) {
+        let _ = channels::edit(&self.home, |channels| {
+            if channels.telegram.enabled && last >= channels.telegram.offset {
+                channels.telegram.offset = last + 1;
+            }
+            Ok(())
+        });
     }
 
     fn say(&self, api: &Api, chat: i64, text: &str) -> bool {
@@ -579,7 +607,7 @@ impl<D: Desk> Service<D> {
             let Ok(bytes) = random_bytes::<ASK_ID_BYTES>() else { continue };
             let id = to_hex(&bytes);
             let buttons = [("Approve", button_data(APPROVE, &id)), ("Deny", button_data(DENY, &id))];
-            let text = format!("{} is waiting for your approval.", bot.name);
+            let text = approval_text(&bot.name, &self.desk.pending(agent));
             let sent = targets.iter().filter(|chat| api.send_message(**chat, &text, &buttons).is_ok()).count();
             if sent > 0 {
                 let mut state = lock(&self.state);
@@ -619,20 +647,34 @@ impl<D: Desk> Service<D> {
     }
 }
 
-pub fn start(hub: &Arc<Hub>) {
-    let desk = HubDesk(Arc::downgrade(hub));
-    let service =
-        Arc::new(Service::new(desk, hub.store().home().clone(), telegram::api_base(), LONG_POLL_SECS, Vault::open));
-    let poller = Arc::clone(&service);
-    let _ = thread::Builder::new().name("octo-telegram-poll".into()).spawn(move || {
-        while poller.desk.alive() {
-            thread::sleep(poller.poll());
+fn run(service: Arc<Service<HubDesk>>) {
+    let ticker = Arc::clone(&service);
+    let _ = thread::Builder::new().name("octo-telegram-tick".into()).spawn(move || {
+        while ticker.desk.alive() {
+            ticker.tick();
+            thread::sleep(TICK);
         }
     });
-    let _ = thread::Builder::new().name("octo-telegram-tick".into()).spawn(move || {
-        while service.desk.alive() {
-            service.tick();
-            thread::sleep(TICK);
+    while service.desk.alive() {
+        thread::sleep(service.poll());
+    }
+}
+
+pub fn start(hub: &Arc<Hub>) {
+    start_with(hub, telegram::api_base(), Vault::open);
+}
+
+fn start_with(hub: &Arc<Hub>, base: String, open: fn(&Home) -> io::Result<Vault>) {
+    let desk = HubDesk(Arc::downgrade(hub));
+    let home = hub.store().home().clone();
+    let _ = thread::Builder::new().name("octo-telegram-poll".into()).spawn(move || {
+        while desk.alive() {
+            let Ok(_held) = relay::hold_telegram(&home) else {
+                thread::sleep(TAKEOVER_EVERY);
+                continue;
+            };
+            let service = Service::new(desk, home, base, LONG_POLL_SECS, open);
+            return run(Arc::new(service));
         }
     });
 }
@@ -643,6 +685,7 @@ mod tests {
     use crate::telegram::fake::Fake;
     use crate::vault::{Preference, Secret};
     use serde_json::json;
+    use std::time::Instant;
 
     const TOKEN: &str = "123456:abcdefghijklmnopqrstuvwxyz_-0123";
     const ANA: i64 = 5;
@@ -658,6 +701,9 @@ mod tests {
         run_error: Option<String>,
         last_run: Option<RunLine>,
         answered: Vec<(u64, bool)>,
+        pending: String,
+        home: Option<Home>,
+        offsets_when_said: Vec<i64>,
     }
 
     #[derive(Default)]
@@ -678,6 +724,8 @@ mod tests {
                 return Err(problem.clone());
             }
             script.said.push((bot, text.to_string()));
+            let offset = script.home.as_ref().map(|home| channels::load(home).telegram.offset);
+            script.offsets_when_said.extend(offset);
             Ok(())
         }
 
@@ -701,6 +749,10 @@ mod tests {
         fn answer(&self, bot: u64, allow: bool) -> Result<(), String> {
             lock(&self.0).answered.push((bot, allow));
             Ok(())
+        }
+
+        fn pending(&self, _agent: AgentId) -> String {
+            lock(&self.0).pending.clone()
         }
     }
 
@@ -949,6 +1001,66 @@ mod tests {
         fx.service.poll();
         assert_eq!(fx.fake.sent("answerCallbackQuery")[1]["text"], NO_LONGER_WAITING);
         assert_eq!(fx.script().answered.len(), 1, "a second tap answers nothing");
+    }
+
+    #[test]
+    fn the_message_of_a_request_says_what_waits_with_secrets_masked_and_the_text_cut() {
+        let mut fx = fixture("pending");
+        fx.write(ANA, "deploy it");
+        fx.service.poll();
+        fx.script().latest = Some(reply("", Status::Thinking, now_ms() + 10));
+        fx.script().pending = "Bash: curl -H API_TOKEN=abcdef123456 https://example.com".into();
+        fx.script().bots[0].waiting = Some(7);
+        fx.service.tick();
+        let text = fx.fake.sent("sendMessage")[0]["text"].as_str().unwrap().to_string();
+        assert!(text.starts_with("Helper is waiting for your approval.\n\nBash: curl"), "{text}");
+        assert!(!text.contains("abcdef123456"), "{text}");
+        assert_eq!(approval_text("Helper", "  \n"), "Helper is waiting for your approval.");
+        let long = approval_text("Helper", &"x".repeat(MAX_PENDING_CHARS * 3));
+        let shown = long.strip_prefix("Helper is waiting for your approval.\n\n").unwrap();
+        assert_eq!(shown.chars().count(), MAX_PENDING_CHARS + 1);
+        assert!(shown.ends_with('…'));
+        let exact = approval_text("Helper", &"y".repeat(MAX_PENDING_CHARS));
+        assert!(!exact.ends_with('…'));
+        let key = approval_text("Helper", "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----");
+        assert!(!key.contains("abc\n"), "{key}");
+    }
+
+    #[test]
+    fn the_offset_moves_before_each_update_is_handled_so_a_crash_never_replays_a_command() {
+        let mut fx = fixture("offset");
+        fx.script().home = Some(fx.home.clone());
+        fx.write(ANA, "first");
+        fx.write(ANA, "second");
+        fx.service.poll();
+        assert_eq!(fx.script().offsets_when_said, [2, 3]);
+        assert_eq!(fx.config().offset, 3);
+    }
+
+    #[test]
+    fn two_hubs_on_one_home_run_one_poller_and_the_other_takes_over_when_it_stops() {
+        let fx = fixture("takeover");
+        let home = fx.home.clone();
+        let first = Hub::open(&home).unwrap();
+        let second = Hub::open(&home).unwrap();
+        let asked = |fake: &Fake| fake.paths().iter().filter(|path| path.ends_with("/getUpdates")).count();
+        start_with(&first, fx.fake.base(), open_file_vault);
+        let until = Instant::now() + Duration::from_secs(10);
+        while asked(&fx.fake) == 0 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(relay::hold_telegram(&home).is_err(), "the first hub polls and holds the lock");
+        start_with(&second, fx.fake.base(), open_file_vault);
+        drop(first);
+        thread::sleep(Duration::from_millis(1_500));
+        let before = asked(&fx.fake);
+        let until = Instant::now() + Duration::from_secs(12);
+        while asked(&fx.fake) == before && Instant::now() < until {
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(asked(&fx.fake) > before, "the second hub took over");
+        assert!(relay::hold_telegram(&home).is_err(), "and holds the lock now");
+        drop(second);
     }
 
     #[test]
