@@ -1,0 +1,383 @@
+import type { Heard } from '../src/core/link';
+import type { BotMessage, BotRun, BotView, BridgeMsg, PhoneMsg } from '../src/core/protocol';
+import {
+  BOTS_POLL_MS,
+  BOTS_REFRESH_MS,
+  BOTS_WAIT_MS,
+  botAction,
+  botLine,
+  botMood,
+  BotsFeed,
+  botsCapable,
+  canSay,
+  capLine,
+  costText,
+  durationText,
+  entryLine,
+  MAX_SAY_CHARS,
+  nameColor,
+  needsApproval,
+  readBot,
+  readBots,
+  readChat,
+  runCounts,
+  runLine,
+  SAY_WAIT_MS,
+  sayMessage,
+  scheduleLine,
+  spentTotal,
+  thinkingIn,
+  triggerText,
+  whenText,
+} from '../src/core/bots';
+import { colorOf } from '../src/core/mascot';
+
+declare const __dirname: string;
+
+const MIN = 60_000;
+const NOW = new Date(2026, 11, 9, 12, 0).getTime();
+
+function run(extra: Partial<BotRun> = {}): BotRun {
+  return { at: NOW - 30 * MIN, result: 'done', note: '', summary: '', unpriced: false, ...extra };
+}
+
+function bot(extra: Partial<BotView> = {}): BotView {
+  return {
+    id: 2,
+    name: 'Nightly',
+    instructions: 'update deps',
+    agent: 'claude',
+    folder: '/w',
+    autonomy: 'askBefore',
+    effectiveAutonomy: 'askBefore',
+    triggers: { manual: true, schedules: [] },
+    spentToday: 0,
+    enabled: true,
+    running: false,
+    history: [],
+    ...extra,
+  };
+}
+
+function message(extra: Partial<BotMessage> = {}): BotMessage {
+  return { id: 1, at: NOW, author: 'bot', text: 'hi', status: 'done', ...extra };
+}
+
+function fake(version: string | null) {
+  const sent: PhoneMsg[] = [];
+  let heard: Heard | null = null;
+  const source = {
+    version,
+    send: (item: PhoneMsg) => {
+      sent.push(item);
+    },
+    listen: (listener: Heard) => {
+      heard = listener;
+      return () => {
+        heard = null;
+      };
+    },
+  };
+  return { sent, source, hear: (item: BridgeMsg) => heard && heard(item, null), listening: () => heard !== null };
+}
+
+function viewOf(view: BotView): BridgeMsg {
+  return { type: 'bot', ...view };
+}
+
+describe('the version gate of the bots', () => {
+  it('opens from 0.2.63 and hides the entry for an older or unknown desktop', () => {
+    expect(botsCapable('0.2.63')).toBe(true);
+    expect(botsCapable('0.3.0')).toBe(true);
+    expect(botsCapable('0.2.62')).toBe(false);
+    expect(botsCapable(null)).toBe(false);
+  });
+});
+
+describe('the messages and replies of the bots', () => {
+  it('builds the actions and the chat message the desktop reads', () => {
+    expect(botAction('approveBot', 2)).toEqual({ type: 'approveBot', id: 2 });
+    expect(botAction('denyBot', 2)).toEqual({ type: 'denyBot', id: 2 });
+    expect(botAction('runBot', 2)).toEqual({ type: 'runBot', id: 2 });
+    expect(botAction('pauseBot', 2)).toEqual({ type: 'pauseBot', id: 2 });
+    expect(botAction('resumeBot', 2)).toEqual({ type: 'resumeBot', id: 2 });
+    expect(sayMessage(2, '  hello  ')).toEqual({ type: 'botSay', id: 2, text: 'hello' });
+  });
+
+  it('reads only well formed replies', () => {
+    expect(readBots({ type: 'bots', bots: [bot()] })).toHaveLength(1);
+    expect(readBots({ type: 'bots' } as unknown as BridgeMsg)).toBeNull();
+    expect(readBot(viewOf(bot()))).toEqual(bot());
+    expect(readBot({ type: 'bot', id: 2 } as unknown as BridgeMsg)).toBeNull();
+    expect(readChat({ type: 'botChat', id: 2, messages: [message()] })).toEqual({ id: 2, messages: [message()] });
+    expect(readChat({ type: 'botChat', id: 2 } as unknown as BridgeMsg)).toBeNull();
+    expect(readBots({ type: 'notice', text: 'x', tone: 'info' })).toBeNull();
+  });
+});
+
+describe('the mood of a bot', () => {
+  it('follows running, waiting, failed, paused, responded and idle in that order', () => {
+    expect(botMood(bot({ running: true, waiting: 5, last: run({ result: 'failed' }) }), NOW)).toBe('working');
+    expect(botMood(bot({ waiting: 5, last: run({ result: 'failed' }) }), NOW)).toBe('waiting');
+    expect(botMood(bot({ last: run({ result: 'testsFailed' }), enabled: false }), NOW)).toBe('failed');
+    expect(botMood(bot({ enabled: false, last: run() }), NOW)).toBe('asleep');
+    expect(botMood(bot({ pausedUntil: NOW + MIN, last: run() }), NOW)).toBe('asleep');
+    expect(botMood(bot({ pausedUntil: NOW - MIN, last: run({ at: NOW - 3 * 60 * MIN }) }), NOW)).toBe('idle');
+    expect(botMood(bot({ last: run({ at: NOW - 5 * MIN }) }), NOW)).toBe('responded');
+    expect(botMood(bot({ last: run() }), NOW)).toBe('idle');
+    expect(botMood(bot({ last: run({ result: 'passed', ended: NOW - MIN }) }), NOW)).toBe('responded');
+    expect(botMood(bot({ last: run({ at: NOW - 3 * 60 * MIN }) }), NOW)).toBe('idle');
+    expect(botMood(bot(), NOW)).toBe('idle');
+  });
+
+  it('colors the name like the mascot', () => {
+    expect(nameColor(bot({ avatarColor: '#123abc' }))).toBe('#123abc');
+    expect(nameColor(bot({ avatarSeed: 'abc123' }))).toBe(colorOf('abc123'));
+    expect(nameColor(bot())).toBe(colorOf('bot-2'));
+  });
+});
+
+describe('the words of the bots', () => {
+  it('formats durations and costs', () => {
+    expect(durationText(14_000)).toBe('14s');
+    expect(durationText(134_000)).toBe('2m 14s');
+    expect(durationText(1_200_000)).toBe('20m 00s');
+    expect(durationText(3_900_000)).toBe('1h 05m');
+    expect(durationText(null)).toBe('0s');
+    expect(costText({ cost: 140_000, unpriced: false })).toBe('$0.14');
+    expect(costText({ cost: null, unpriced: false })).toBe('$0.00');
+    expect(costText({ cost: null, unpriced: true })).toBe('no price');
+    expect(capLine(bot({ spentToday: 140_000, dailyCap: 5_000_000 }))).toBe('$0.14 of $5.00 today');
+    expect(capLine(bot())).toBeNull();
+  });
+
+  it('says when a run happened', () => {
+    expect(whenText(new Date(2026, 11, 9, 9, 5).getTime(), NOW)).toBe('Today 09:05');
+    expect(whenText(new Date(2026, 11, 8, 18, 30).getTime(), NOW)).toBe('Yesterday 18:30');
+    expect(whenText(new Date(2026, 11, 5, 9, 0).getTime(), NOW)).toBe('Sat 09:00');
+    expect(whenText(new Date(2026, 10, 20, 9, 0).getTime(), NOW)).toBe('Nov 20');
+  });
+
+  it('describes the schedules and the next run', () => {
+    const weekdays = { manual: true, schedules: [{ kind: 'weekdays' as const, days: [1, 2, 3, 4, 5], at: 540 }] };
+    expect(triggerText(bot({ triggers: weekdays }))).toBe('weekdays 09:00');
+    expect(triggerText(bot({ triggers: { manual: true, schedules: [{ kind: 'weekdays', days: [1, 4], at: 450 }] } }))).toBe('Mon, Thu 07:30');
+    expect(triggerText(bot({ triggers: { manual: true, schedules: [{ kind: 'daily', at: 120 }, { kind: 'every', hours: 4 }] } }))).toBe('daily 02:00 +1');
+    expect(triggerText(bot({ triggers: { manual: true, schedules: [{ kind: 'every', hours: 4 }] } }))).toBe('every 4h');
+    expect(triggerText(bot())).toBe('manual only');
+    expect(scheduleLine(bot({ triggers: weekdays, nextDue: new Date(2026, 11, 10, 9, 0).getTime() }), NOW)).toBe('weekdays 09:00 · next Thu');
+    expect(scheduleLine(bot({ triggers: weekdays, nextDue: new Date(2026, 11, 9, 15, 0).getTime() }), NOW)).toBe('weekdays 09:00 · next 15:00');
+    expect(scheduleLine(bot({ nextDue: NOW + MIN }), NOW)).toBe('manual only');
+  });
+
+  it('writes the line of a run and of a bot', () => {
+    expect(runLine(run({ summary: 'Triaged 14 issues\nmore' }))).toEqual({ mark: '✓', text: 'Triaged 14 issues', tone: 'green' });
+    expect(runLine(run({ result: 'failed', note: 'timed out' }))).toEqual({ mark: '×', text: 'Failed: timed out', tone: 'red' });
+    expect(runLine(run({ result: 'skippedCap' })).tone).toBe('yellow');
+    expect(runLine(run({ result: 'skippedRunning' })).text).toBe('Skipped: still running');
+    expect(botLine(bot({ waiting: 4, running: true }), NOW).text).toBe('Waiting for your approval');
+    expect(botLine(bot({ running: true }), NOW).text).toBe('Running');
+    expect(botLine(bot({ pausedUntil: NOW + MIN, dailyCap: 1_000_000 }), NOW).text).toBe('Paused: over the $1.00 daily cap');
+    expect(botLine(bot({ enabled: false }), NOW)).toEqual({ mark: '!', text: 'Paused', tone: 'muted' });
+    expect(botLine(bot(), NOW).text).toBe('Has not run yet');
+    expect(botLine(bot({ last: run({ summary: 'ok' }) }), NOW).text).toBe('ok');
+  });
+
+  it('counts the runs, the approvals and the day spend', () => {
+    expect(runCounts([run(), run({ result: 'passed' }), run({ result: 'failed' }), run({ result: 'skippedCap' })])).toEqual({ runs: 4, done: 2, failed: 1 });
+    const bots = [bot({ id: 1, waiting: 9, spentToday: 100_000 }), bot({ id: 2, spentToday: 250_000 })];
+    expect(needsApproval(bots).map(item => item.id)).toEqual([1]);
+    expect(needsApproval(null)).toEqual([]);
+    expect(spentTotal(bots)).toBe(350_000);
+    expect(entryLine(null)).toBe('Agents that work on their own');
+    expect(entryLine([])).toBe('No bots yet');
+    expect(entryLine([bot()])).toBe('1 bot');
+    expect(entryLine(bots)).toBe('1 needs approval');
+    expect(entryLine([bot({ waiting: 1 }), bot({ id: 3, waiting: 2 })])).toBe('2 need approval');
+  });
+});
+
+describe('the chat of a bot', () => {
+  it('blocks the send while the bot is thinking, while sending, when empty or too long', () => {
+    const idle = [message()];
+    const busy = [message({ author: 'user' }), message({ id: 2, status: 'thinking', text: '' })];
+    expect(thinkingIn(busy)).toBe(true);
+    expect(thinkingIn(idle)).toBe(false);
+    expect(thinkingIn(null)).toBe(false);
+    expect(canSay(idle, false, 'hello')).toBe(true);
+    expect(canSay(null, false, 'hello')).toBe(true);
+    expect(canSay(busy, false, 'hello')).toBe(false);
+    expect(canSay(idle, true, 'hello')).toBe(false);
+    expect(canSay(idle, false, '   ')).toBe(false);
+    expect(canSay(idle, false, 'a'.repeat(MAX_SAY_CHARS))).toBe(true);
+    expect(canSay(idle, false, 'a'.repeat(MAX_SAY_CHARS + 1))).toBe(false);
+  });
+});
+
+describe('the feed of the bots', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('never asks an old desktop, which would not answer', () => {
+    const { source, sent } = fake('0.2.62');
+    const feed = new BotsFeed(source);
+    feed.prefetch();
+    feed.open();
+    feed.pick(2, 'chat');
+    feed.act('runBot', 2);
+    expect(sent).toEqual([{ type: 'runBot', id: 2 }]);
+    expect(feed.capable()).toBe(false);
+    expect(feed.store.get().screen).toBeNull();
+  });
+
+  it('prefetches the list for the entry without opening the screen', () => {
+    const { source, sent, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.prefetch();
+    expect(sent).toEqual([{ type: 'bots' }]);
+    hear({ type: 'bots', bots: [bot({ waiting: 3 })] });
+    expect(feed.store.get()).toMatchObject({ screen: null, status: 'ready' });
+    expect(needsApproval(feed.store.get().bots)).toHaveLength(1);
+  });
+
+  it('opens the list, fails when nothing answers and recovers on retry', () => {
+    const { source, sent, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.open();
+    expect(sent).toEqual([{ type: 'bots' }]);
+    expect(feed.store.get()).toMatchObject({ screen: 'list', status: 'loading' });
+    jest.advanceTimersByTime(BOTS_WAIT_MS);
+    expect(feed.store.get().status).toBe('error');
+    feed.retry();
+    expect(feed.store.get().status).toBe('loading');
+    hear({ type: 'bots', bots: [bot()] });
+    expect(feed.store.get().status).toBe('ready');
+    jest.advanceTimersByTime(BOTS_WAIT_MS);
+    expect(feed.store.get().status).toBe('ready');
+  });
+
+  it('turns an error notice into the error state only while loading', () => {
+    const { source, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    hear({ type: 'notice', text: 'x', tone: 'error' });
+    expect(feed.store.get().status).toBe('loading');
+    feed.open();
+    hear({ type: 'notice', text: 'x', tone: 'info' });
+    expect(feed.store.get().status).toBe('loading');
+    hear({ type: 'notice', text: 'x', tone: 'error' });
+    expect(feed.store.get().status).toBe('error');
+  });
+
+  it('asks the bot and its chat when one is picked, and ignores the replies of another', () => {
+    const { source, sent, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    hear({ type: 'bots', bots: [bot(), bot({ id: 3, name: 'Other' })] });
+    feed.pick(2, 'chat');
+    expect(sent).toEqual([{ type: 'bots' }, { type: 'bot', id: 2 }, { type: 'botChat', id: 2, limit: 50 }]);
+    hear(viewOf(bot({ spentToday: 5 })));
+    expect(feed.store.get().detail?.spentToday).toBe(5);
+    hear(viewOf(bot({ id: 3, name: 'Other', spentToday: 9 })));
+    expect(feed.store.get().detail?.id).toBe(2);
+    expect(feed.store.get().bots?.find(item => item.id === 3)?.spentToday).toBe(9);
+    hear({ type: 'botChat', id: 3, messages: [message({ text: 'stale' })] });
+    expect(feed.store.get().chat).toBeNull();
+    hear({ type: 'botChat', id: 2, messages: [message({ text: 'fresh' })] });
+    expect(feed.store.get().chat?.[0].text).toBe('fresh');
+  });
+
+  it('sends approve and deny with the id and refreshes soon after', () => {
+    const { source, sent } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.pick(2, 'approval');
+    sent.length = 0;
+    feed.act('approveBot', 2);
+    feed.act('denyBot', 2);
+    expect(sent).toEqual([{ type: 'approveBot', id: 2 }, { type: 'denyBot', id: 2 }]);
+    jest.advanceTimersByTime(BOTS_REFRESH_MS);
+    expect(sent.slice(2)).toEqual([{ type: 'bots' }, { type: 'bot', id: 2 }]);
+  });
+
+  it('sends a message once, shows it at once and stays blocked until the bot answers', () => {
+    const { source, sent, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.pick(2, 'chat');
+    hear({ type: 'botChat', id: 2, messages: [message()] });
+    sent.length = 0;
+    expect(feed.say('  ')).toBe(false);
+    expect(feed.say(' hello ')).toBe(true);
+    expect(sent).toEqual([{ type: 'botSay', id: 2, text: 'hello' }]);
+    expect(feed.store.get().sending).toBe(true);
+    expect(feed.store.get().chat?.map(item => item.text)).toEqual(['hi', 'hello']);
+    expect(feed.say('again')).toBe(false);
+    expect(sent).toHaveLength(1);
+    hear({ type: 'botChat', id: 2, messages: [message(), message({ id: 2, author: 'user', text: 'hello' }), message({ id: 3, text: 'answer' })] });
+    expect(feed.store.get().sending).toBe(false);
+    expect(feed.say('again')).toBe(true);
+  });
+
+  it('keeps the input blocked while the chat has a thinking message and frees it after the wait', () => {
+    const { source, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.pick(2, 'chat');
+    hear({ type: 'botChat', id: 2, messages: [message({ id: 2, status: 'thinking', text: '' })] });
+    expect(feed.say('hello')).toBe(false);
+    hear({ type: 'botChat', id: 2, messages: [message()] });
+    expect(feed.say('hello')).toBe(true);
+    jest.advanceTimersByTime(SAY_WAIT_MS);
+    expect(feed.store.get().sending).toBe(false);
+  });
+
+  it('frees the input and reloads the chat when the desktop refuses the message', () => {
+    const { source, sent, hear } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.pick(2, 'chat');
+    hear({ type: 'bots', bots: [bot()] });
+    feed.say('hello');
+    sent.length = 0;
+    hear({ type: 'notice', text: 'over the cap', tone: 'warn' });
+    expect(feed.store.get().sending).toBe(false);
+    expect(sent).toContainEqual({ type: 'botChat', id: 2, limit: 50 });
+  });
+
+  it('polls while open, steps back to the list and stops when closed', () => {
+    const { source, sent } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.pick(2, 'history');
+    sent.length = 0;
+    jest.advanceTimersByTime(BOTS_POLL_MS);
+    expect(sent).toEqual([{ type: 'bots' }, { type: 'bot', id: 2 }]);
+    feed.show('chat');
+    expect(feed.store.get()).toMatchObject({ screen: 'chat', selected: 2 });
+    feed.back();
+    expect(feed.store.get()).toMatchObject({ screen: 'list', selected: null });
+    feed.back();
+    expect(feed.store.get().screen).toBeNull();
+    sent.length = 0;
+    jest.advanceTimersByTime(BOTS_POLL_MS * 3);
+    expect(sent).toEqual([]);
+  });
+
+  it('clears the chat of the selected bot and stops listening when disposed', () => {
+    const { source, sent, listening } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.clearChat();
+    expect(sent).toEqual([]);
+    feed.pick(2, 'chat');
+    sent.length = 0;
+    feed.clearChat();
+    expect(sent).toEqual([{ type: 'botChatClear', id: 2 }]);
+    feed.dispose();
+    expect(listening()).toBe(false);
+  });
+});
+
+describe('the bots on the phone', () => {
+  it('has its entry on the overview gated by the version and its screens reached from the device', () => {
+    const { readFileSync } = jest.requireActual<{ readFileSync(path: string, encoding: 'utf8'): string }>('fs');
+    const { join } = jest.requireActual<{ join(...segments: string[]): string }>('path');
+    const device = readFileSync(join(__dirname, '..', 'src', 'screens', 'device', 'DeviceScreen.tsx'), 'utf8');
+    expect(device).toContain('botsCapable(link.version)');
+    expect(device).toContain('<BotsEntry feed={bots}');
+    expect(device).toContain('<Bots feed={bots}');
+  });
+});

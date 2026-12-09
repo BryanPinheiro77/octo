@@ -264,6 +264,60 @@ export type OrchestratorView = {
   problem: string | null;
 };
 
+export type BotAutonomy = 'folderOnly' | 'askBefore' | 'fullAccess';
+export type BotRunResult = 'running' | 'done' | 'passed' | 'testsFailed' | 'failed' | 'skippedRunning' | 'skippedCap';
+export type BotSchedule = { kind: 'daily'; at: number } | { kind: 'weekdays'; days: number[]; at: number } | { kind: 'every'; hours: number };
+export type BotTriggers = { manual: boolean; schedules: BotSchedule[] };
+
+export type BotRun = {
+  at: number;
+  agent?: number | null;
+  result: BotRunResult;
+  note: string;
+  ended?: number | null;
+  duration?: number | null;
+  summary: string;
+  cost?: number | null;
+  unpriced: boolean;
+};
+
+export type BotView = {
+  id: number;
+  name: string;
+  instructions: string;
+  agent: AgentKind;
+  model?: string | null;
+  folder: string;
+  autonomy: BotAutonomy;
+  effectiveAutonomy: BotAutonomy;
+  triggers: BotTriggers;
+  dailyCap?: number | null;
+  spentToday: number;
+  avatarSeed?: string;
+  avatarColor?: string | null;
+  avatarStyle?: 'flat' | 'plush';
+  pausedUntil?: number | null;
+  enabled: boolean;
+  nextDue?: number | null;
+  lastRun?: number | null;
+  running: boolean;
+  waiting?: number | null;
+  last?: BotRun | null;
+  history: BotRun[];
+};
+
+export type BotAuthor = 'user' | 'bot';
+export type BotMessageStatus = 'done' | 'thinking' | 'failed';
+
+export type BotMessage = {
+  id: number;
+  at: number;
+  author: BotAuthor;
+  text: string;
+  status: BotMessageStatus;
+  cost?: number | null;
+};
+
 export type Welcome = { type: 'welcome'; host: string; version: string };
 export type StateMsg = { type: 'state' } & Overview;
 export type UsageMsg = { type: 'usage'; entries: UsageEntry[] };
@@ -278,6 +332,9 @@ export type ChatMsg = { type: 'chat'; agent: number; session: string | null; nex
 export type OrchestratorMsg = { type: 'orchestrator' } & OrchestratorView;
 export type OrchestratorInstructionsMsg = { type: 'orchestratorInstructions'; project: string | null; text: string; path: string };
 export type OrchestratorActivityMsg = { type: 'orchestratorActivity'; items: ActivityEntry[]; next: number | null };
+export type BotsMsg = { type: 'bots'; bots: BotView[] };
+export type BotMsg = { type: 'bot' } & BotView;
+export type BotChatMsg = { type: 'botChat'; id: number; messages: BotMessage[] };
 export type AttachedMsg = { type: 'attached'; seq: number; path: string | null; problem: string | null };
 
 export type BridgeMsg =
@@ -295,6 +352,9 @@ export type BridgeMsg =
   | OrchestratorMsg
   | OrchestratorInstructionsMsg
   | OrchestratorActivityMsg
+  | BotsMsg
+  | BotMsg
+  | BotChatMsg
   | AttachedMsg;
 
 export type PushTo = { token: string; device: string };
@@ -353,4 +413,9 @@ export type PhoneMsg =
   | { type: 'orchestratorClearChat' }
   | OrchestratorAskInstructionsMsg
   | OrchestratorSaveInstructionsMsg
-  | OrchestratorAskActivityMsg;
+  | OrchestratorAskActivityMsg
+  | { type: 'bots' }
+  | { type: 'bot'; id: number }
+  | { type: 'runBot' | 'pauseBot' | 'resumeBot' | 'approveBot' | 'denyBot' | 'botChatClear'; id: number }
+  | { type: 'botChat'; id: number; limit?: number }
+  | { type: 'botSay'; id: number; text: string };

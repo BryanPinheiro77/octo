@@ -1,0 +1,401 @@
+import type { TextTone } from './agents';
+import { atLeast } from './chat';
+import type { DeviceLink } from './link';
+import type { MascotMood } from './mascot';
+import { colorOf } from './mascot';
+import type { BotMessage, BotRun, BotSchedule, BotView, BridgeMsg, PhoneMsg, Tone } from './protocol';
+import { money } from './spend';
+import { Store } from './store';
+
+export type BotsScreen = 'list' | 'history' | 'approval' | 'chat';
+export type BotsStatus = 'loading' | 'ready' | 'error';
+export type BotAction = 'runBot' | 'pauseBot' | 'resumeBot' | 'approveBot' | 'denyBot';
+
+export type BotsState = {
+  screen: BotsScreen | null;
+  status: BotsStatus;
+  bots: BotView[] | null;
+  selected: number | null;
+  detail: BotView | null;
+  chat: BotMessage[] | null;
+  sending: boolean;
+};
+
+export type RunLine = {
+  mark: string;
+  text: string;
+  tone: TextTone;
+};
+
+type Source = Pick<DeviceLink, 'send' | 'listen' | 'version'>;
+
+const BOTS_SINCE = [0, 2, 63];
+const SECOND_MS = 1000;
+const MINUTE_MS = 60 * SECOND_MS;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+const MINUTES_PER_HOUR = 60;
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WORK_WEEK = [1, 2, 3, 4, 5];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DAYS_IN_WEEK = 7;
+const LOCAL_ID = -1;
+
+export const BOTS_WAIT_MS = 20000;
+export const BOTS_POLL_MS = 5000;
+export const BOTS_REFRESH_MS = 1000;
+export const SAY_WAIT_MS = 120000;
+export const RECENT_MS = 10 * MINUTE_MS;
+export const CHAT_LIMIT = 50;
+export const MAX_SAY_CHARS = 8000;
+
+const INITIAL: BotsState = { screen: null, status: 'loading', bots: null, selected: null, detail: null, chat: null, sending: false };
+
+export function botsCapable(version: string | null): boolean {
+  return atLeast(version, BOTS_SINCE);
+}
+
+export function botAction(type: BotAction, id: number): PhoneMsg {
+  return { type, id };
+}
+
+export function sayMessage(id: number, text: string): PhoneMsg {
+  return { type: 'botSay', id, text: text.trim() };
+}
+
+export function readBots(message: BridgeMsg): BotView[] | null {
+  return message.type === 'bots' && Array.isArray(message.bots) ? message.bots : null;
+}
+
+export function readBot(message: BridgeMsg): BotView | null {
+  if (message.type !== 'bot' || typeof message.id !== 'number' || !Array.isArray(message.history)) return null;
+  const { type: _type, ...bot } = message;
+  return bot;
+}
+
+export function readChat(message: BridgeMsg): { id: number; messages: BotMessage[] } | null {
+  return message.type === 'botChat' && Array.isArray(message.messages) ? { id: message.id, messages: message.messages } : null;
+}
+
+export function failedRun(run: BotRun | null | undefined): boolean {
+  return Boolean(run) && (run?.result === 'failed' || run?.result === 'testsFailed');
+}
+
+export function pausedBot(bot: BotView, now: number): boolean {
+  return !bot.enabled || (typeof bot.pausedUntil === 'number' && bot.pausedUntil > now);
+}
+
+export function botMood(bot: BotView, now: number): MascotMood {
+  if (bot.running) return 'working';
+  if (bot.waiting !== null && bot.waiting !== undefined) return 'waiting';
+  if (failedRun(bot.last)) return 'failed';
+  if (pausedBot(bot, now)) return 'asleep';
+  const last = bot.last;
+  if (last && (last.result === 'done' || last.result === 'passed') && now - (last.ended || last.at) <= RECENT_MS) return 'responded';
+  return 'idle';
+}
+
+export function nameColor(bot: Pick<BotView, 'id' | 'avatarSeed' | 'avatarColor'>): string {
+  return bot.avatarColor || colorOf(bot.avatarSeed || `bot-${bot.id}`);
+}
+
+export function needsApproval(bots: BotView[] | null): BotView[] {
+  return (bots || []).filter(bot => bot.waiting !== null && bot.waiting !== undefined);
+}
+
+export function spentTotal(bots: BotView[]): number {
+  return bots.reduce((total, bot) => total + (bot.spentToday || 0), 0);
+}
+
+export function entryLine(bots: BotView[] | null): string {
+  if (!bots) return 'Agents that work on their own';
+  const needs = needsApproval(bots).length;
+  if (needs) return `${needs} ${needs === 1 ? 'needs' : 'need'} approval`;
+  return bots.length ? `${bots.length} ${bots.length === 1 ? 'bot' : 'bots'}` : 'No bots yet';
+}
+
+export function durationText(ms: number | null | undefined): string {
+  const total = Math.max(0, Math.round((ms || 0) / SECOND_MS));
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < MINUTES_PER_HOUR) return `${minutes}m ${String(total % 60).padStart(2, '0')}s`;
+  return `${Math.floor(minutes / MINUTES_PER_HOUR)}h ${String(minutes % MINUTES_PER_HOUR).padStart(2, '0')}m`;
+}
+
+export function costText(run: Pick<BotRun, 'cost' | 'unpriced'>): string {
+  if (run.unpriced && !run.cost) return 'no price';
+  return money(run.cost || 0);
+}
+
+function clock(minutes: number): string {
+  return `${String(Math.floor(minutes / MINUTES_PER_HOUR)).padStart(2, '0')}:${String(minutes % MINUTES_PER_HOUR).padStart(2, '0')}`;
+}
+
+function clockOf(date: Date): string {
+  return clock(date.getHours() * MINUTES_PER_HOUR + date.getMinutes());
+}
+
+function startOfDay(ms: number): number {
+  const date = new Date(ms);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+function daysAway(at: number, now: number): number {
+  return Math.round((startOfDay(at) - startOfDay(now)) / DAY_MS);
+}
+
+export function whenText(at: number, now: number): string {
+  const date = new Date(at);
+  const away = daysAway(at, now);
+  if (away === 0) return `Today ${clockOf(date)}`;
+  if (away === -1) return `Yesterday ${clockOf(date)}`;
+  if (away < 0 && away > -DAYS_IN_WEEK) return `${WEEKDAYS[date.getDay()]} ${clockOf(date)}`;
+  return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+}
+
+function scheduleText(schedule: BotSchedule): string {
+  if (schedule.kind === 'daily') return `daily ${clock(schedule.at)}`;
+  if (schedule.kind === 'every') return `every ${schedule.hours}h`;
+  const days = [...schedule.days].sort((a, b) => a - b);
+  const work = days.length === WORK_WEEK.length && days.every((day, at) => day === WORK_WEEK[at]);
+  return `${work ? 'weekdays' : days.map(day => WEEKDAYS[day]).join(', ')} ${clock(schedule.at)}`;
+}
+
+export function triggerText(bot: BotView): string {
+  const [first, ...more] = bot.triggers.schedules;
+  if (!first) return 'manual only';
+  return more.length ? `${scheduleText(first)} +${more.length}` : scheduleText(first);
+}
+
+export function nextText(bot: BotView, now: number): string | null {
+  if (typeof bot.nextDue !== 'number' || !bot.triggers.schedules.length) return null;
+  return daysAway(bot.nextDue, now) === 0 ? `next ${clockOf(new Date(bot.nextDue))}` : `next ${WEEKDAYS[new Date(bot.nextDue).getDay()]}`;
+}
+
+export function scheduleLine(bot: BotView, now: number): string {
+  const next = nextText(bot, now);
+  return next ? `${triggerText(bot)} · ${next}` : triggerText(bot);
+}
+
+export function runLine(run: BotRun): RunLine {
+  const first = run.summary.split('\n')[0].trim();
+  switch (run.result) {
+    case 'running':
+      return { mark: '…', text: 'Running', tone: 'link' };
+    case 'done':
+    case 'passed':
+      return { mark: '✓', text: first || run.note || 'Done', tone: 'green' };
+    case 'failed':
+    case 'testsFailed':
+      return { mark: '×', text: run.note ? `Failed: ${run.note}` : 'Failed', tone: 'red' };
+    case 'skippedCap':
+      return { mark: '!', text: 'Skipped: over the daily cap', tone: 'yellow' };
+    case 'skippedRunning':
+      return { mark: '!', text: 'Skipped: still running', tone: 'yellow' };
+  }
+}
+
+export function botLine(bot: BotView, now: number): RunLine {
+  if (bot.waiting !== null && bot.waiting !== undefined) return { mark: '‖', text: 'Waiting for your approval', tone: 'yellow' };
+  if (bot.running) return { mark: '…', text: 'Running', tone: 'link' };
+  if (typeof bot.pausedUntil === 'number' && bot.pausedUntil > now) return { mark: '!', text: bot.dailyCap ? `Paused: over the ${money(bot.dailyCap)} daily cap` : 'Paused', tone: 'yellow' };
+  if (!bot.enabled) return { mark: '!', text: 'Paused', tone: 'muted' };
+  return bot.last ? runLine(bot.last) : { mark: '', text: 'Has not run yet', tone: 'faint' };
+}
+
+export function runCounts(history: BotRun[]): { runs: number; done: number; failed: number } {
+  return {
+    runs: history.length,
+    done: history.filter(run => run.result === 'done' || run.result === 'passed').length,
+    failed: history.filter(failedRun).length,
+  };
+}
+
+export function capLine(bot: BotView): string | null {
+  return bot.dailyCap ? `${money(bot.spentToday)} of ${money(bot.dailyCap)} today` : null;
+}
+
+export function autonomyText(bot: BotView): string {
+  return { folderOnly: 'Folder only', askBefore: 'Ask before acting', fullAccess: 'Full access' }[bot.effectiveAutonomy];
+}
+
+export function thinkingIn(messages: BotMessage[] | null): boolean {
+  return Boolean(messages) && (messages || []).some(message => message.status === 'thinking');
+}
+
+export function canSay(messages: BotMessage[] | null, sending: boolean, text: string): boolean {
+  const trimmed = text.trim();
+  return Boolean(trimmed) && trimmed.length <= MAX_SAY_CHARS && !sending && !thinkingIn(messages);
+}
+
+export class BotsFeed {
+  readonly store = new Store<BotsState>(INITIAL);
+  private waiter: ReturnType<typeof setTimeout> | null = null;
+  private sayer: ReturnType<typeof setTimeout> | null = null;
+  private refresher: ReturnType<typeof setTimeout> | null = null;
+  private poller: ReturnType<typeof setInterval> | null = null;
+  private readonly unlisten: () => void;
+
+  constructor(private readonly link: Source) {
+    this.unlisten = link.listen(message => this.hear(message));
+  }
+
+  capable(): boolean {
+    return botsCapable(this.link.version);
+  }
+
+  prefetch(): void {
+    if (this.capable()) this.link.send({ type: 'bots' });
+  }
+
+  open(screen: BotsScreen = 'list', id: number | null = null): void {
+    if (!this.capable()) return;
+    const state = this.store.get();
+    const same = id !== null && id === state.selected;
+    this.store.patch({ screen, selected: id, detail: same ? state.detail : null, chat: same ? state.chat : null, sending: same ? state.sending : false, status: state.bots ? 'ready' : 'loading' });
+    this.request();
+    this.startPolling();
+    if (!state.bots) this.startWaiting();
+  }
+
+  pick(id: number, screen: BotsScreen): void {
+    this.open(screen, id);
+  }
+
+  show(screen: BotsScreen): void {
+    const { selected } = this.store.get();
+    this.open(screen, selected);
+  }
+
+  back(): void {
+    const { screen } = this.store.get();
+    if (screen === 'history' || screen === 'approval' || screen === 'chat') this.open('list');
+    else this.close();
+  }
+
+  close(): void {
+    this.store.patch({ screen: null, selected: null, detail: null, chat: null, sending: false });
+    this.clearWaiter();
+    this.clearSayer();
+    this.clearRefresher();
+    this.stopPolling();
+  }
+
+  retry(): void {
+    this.store.patch({ status: 'loading' });
+    this.request();
+    this.startWaiting();
+  }
+
+  act(type: BotAction, id: number): void {
+    this.link.send(botAction(type, id));
+    this.clearRefresher();
+    this.refresher = setTimeout(() => this.request(), BOTS_REFRESH_MS);
+  }
+
+  say(text: string): boolean {
+    const state = this.store.get();
+    if (state.selected === null || !canSay(state.chat, state.sending, text)) return false;
+    this.link.send(sayMessage(state.selected, text));
+    const mine: BotMessage = { id: LOCAL_ID, at: Date.now(), author: 'user', text: text.trim(), status: 'done' };
+    this.store.patch({ chat: [...(state.chat || []), mine], sending: true });
+    this.clearSayer();
+    this.sayer = setTimeout(() => this.store.patch({ sending: false }), SAY_WAIT_MS);
+    return true;
+  }
+
+  clearChat(): void {
+    const { selected } = this.store.get();
+    if (selected !== null) this.link.send({ type: 'botChatClear', id: selected });
+  }
+
+  dispose(): void {
+    this.unlisten();
+    this.clearWaiter();
+    this.clearSayer();
+    this.clearRefresher();
+    this.stopPolling();
+  }
+
+  private request(): void {
+    const { screen, selected } = this.store.get();
+    if (screen === null || !this.capable()) return;
+    this.link.send({ type: 'bots' });
+    if (selected === null) return;
+    this.link.send({ type: 'bot', id: selected });
+    if (screen === 'chat') this.link.send({ type: 'botChat', id: selected, limit: CHAT_LIMIT });
+  }
+
+  private hear(message: BridgeMsg): void {
+    if (message.type === 'notice' && (message.tone === 'error' || message.tone === 'warn')) {
+      this.onProblem(message.tone);
+      return;
+    }
+    const bots = readBots(message);
+    if (bots) {
+      this.clearWaiter();
+      this.store.patch({ bots, status: 'ready' });
+      return;
+    }
+    const bot = readBot(message);
+    if (bot) {
+      const state = this.store.get();
+      const listed = state.bots ? state.bots.map(item => (item.id === bot.id ? bot : item)) : state.bots;
+      this.store.patch({ bots: listed, detail: bot.id === state.selected ? bot : state.detail });
+      return;
+    }
+    const chat = readChat(message);
+    if (chat && chat.id === this.store.get().selected) {
+      this.clearSayer();
+      this.store.patch({ chat: chat.messages, sending: false });
+    }
+  }
+
+  private onProblem(tone: Tone): void {
+    const state = this.store.get();
+    if (tone === 'error' && state.screen !== null && state.status === 'loading') {
+      this.fail();
+      return;
+    }
+    if (state.sending) {
+      this.clearSayer();
+      this.store.patch({ sending: false });
+      this.request();
+    }
+  }
+
+  private fail(): void {
+    this.clearWaiter();
+    const state = this.store.get();
+    if (state.screen !== null && state.status === 'loading') this.store.patch({ status: 'error' });
+  }
+
+  private startWaiting(): void {
+    this.clearWaiter();
+    this.waiter = setTimeout(() => this.fail(), BOTS_WAIT_MS);
+  }
+
+  private startPolling(): void {
+    if (!this.poller) this.poller = setInterval(() => this.request(), BOTS_POLL_MS);
+  }
+
+  private stopPolling(): void {
+    if (this.poller) clearInterval(this.poller);
+    this.poller = null;
+  }
+
+  private clearWaiter(): void {
+    if (this.waiter) clearTimeout(this.waiter);
+    this.waiter = null;
+  }
+
+  private clearSayer(): void {
+    if (this.sayer) clearTimeout(this.sayer);
+    this.sayer = null;
+  }
+
+  private clearRefresher(): void {
+    if (this.refresher) clearTimeout(this.refresher);
+    this.refresher = null;
+  }
+}
