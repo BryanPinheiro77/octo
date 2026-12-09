@@ -5471,10 +5471,10 @@ test('every icon of the interface comes from the animated set of lucide and noth
   for (const line of icons.split('\n').filter((entry) => /^export const ICON_/.test(entry) && !/ICON_OCTO =/.test(entry))) assert.match(line, /= lucide(Static)?\(/, line.slice(0, 40));
   const offenders = [];
   for (const file of readdirSync(join(REPO, 'desktop/ui/js'))) {
-    if (file === 'icons.js' || file === 'pair.js' || file === 'usageview.js') continue;
+    if (file === 'icons.js' || file === 'pair.js' || file === 'usageview.js' || file === 'mascot.js') continue;
     if (/<svg/.test(readFileSync(join(REPO, 'desktop/ui/js', file), 'utf8'))) offenders.push(file);
   }
-  assert.deepEqual(offenders, [], 'only the QR code and the usage rings are drawn outside the set');
+  assert.deepEqual(offenders, [], 'only the QR code, the usage rings and the bot mascots are drawn outside the set');
   assert.ok(existsSync(join(REPO, 'desktop/ui/vendor/lucide-animated/LICENSE')), 'the icon set keeps its MIT notice');
   assert.match(readFileSync(join(REPO, 'desktop/ui/vendor/lucide-animated/LICENSE'), 'utf8'), /Copyright \(c\) 2024-2026 pqoqubbw/);
   for (const page of ['index.html', 'island.html']) assert.match(readFileSync(join(REPO, 'desktop/ui', page), 'utf8'), /<link rel="stylesheet" href="icons\.css">/, page);
@@ -5840,4 +5840,63 @@ test('the Spend screen is a page of the app: a tab, a sidebar line above the pla
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   assert.match(css, /\.spend-bar \{[^}]*background: var\(--color-accent\)/, 'the bars take the accent of the app');
   assert.doesNotMatch(css.split('\n.spend {')[1].split('@media (prefers-reduced-motion: reduce) {\n  *')[0], /#de805c|#ff|pink/i, 'pink stays with Kai');
+});
+
+test('a bot mascot is drawn from its seed alone, so the same seed is always the same mascot', async () => {
+  const { mascotSvg, silhouetteOf, colorOf, SILHOUETTES, COLORS } = await import('../js/mascot.js');
+  const bot = { id: 4, avatarSeed: 'abc123def456' };
+  assert.equal(mascotSvg(bot, 'idle', 32), mascotSvg({ ...bot }, 'idle', 32));
+  assert.equal(silhouetteOf('abc123def456'), silhouetteOf('abc123def456'));
+  assert.ok(SILHOUETTES.includes(silhouetteOf('x')) && COLORS.includes(colorOf('x')));
+  assert.equal(mascotSvg({ id: 4 }, 'idle', 32), mascotSvg({ id: 4, avatarSeed: 'bot-4' }, 'idle', 32), 'a bot saved before avatars falls back to a seed from its id');
+  assert.match(mascotSvg(bot, 'idle', 48), /^<svg [^>]*width="48" height="48" aria-hidden="true">/);
+  const seeds = Array.from({ length: 240 }, (_, at) => `seed-${at}`);
+  const used = new Set(seeds.map((seed) => silhouetteOf(seed)));
+  assert.equal(used.size, SILHOUETTES.length, 'different seeds spread over every silhouette');
+  const colors = new Set(seeds.map((seed) => colorOf(seed)));
+  assert.equal(colors.size, COLORS.length);
+});
+
+test('a bot color from the editor wins over the automatic one, and each mood changes the face', async () => {
+  const { mascotSvg, FACES } = await import('../js/mascot.js');
+  const bot = { id: 1, avatarSeed: 'face-test', avatarColor: '#123abc' };
+  assert.match(mascotSvg(bot, 'idle'), /fill="#123abc"/);
+  assert.doesNotMatch(mascotSvg({ ...bot, avatarColor: undefined }, 'idle'), /#123abc/);
+  const moods = Object.keys(FACES);
+  assert.deepEqual(moods, ['idle', 'working', 'waiting', 'responded', 'failed', 'asleep']);
+  assert.equal(new Set(moods.map((mood) => mascotSvg(bot, mood))).size, moods.length);
+  assert.match(mascotSvg(bot, 'working'), /stroke-linecap="round"/, 'a working bot is ringed');
+  assert.doesNotMatch(mascotSvg(bot, 'idle'), /stroke-linecap/);
+  assert.match(mascotSvg(bot, 'asleep'), /opacity="0\.55"/, 'a paused bot is dimmed');
+  assert.equal(mascotSvg(bot, 'unknown'), mascotSvg(bot, 'idle'));
+  assert.doesNotMatch(mascotSvg(bot, 'working'), /<(animate|style)|@keyframes/, 'nothing moves, so reduced motion has nothing to stop');
+});
+
+test('the picker offers twelve mascots that cover every silhouette before one repeats', async () => {
+  const { candidates, silhouetteOf, SILHOUETTES } = await import('../js/mascot.js');
+  const twelve = candidates('abc123def456');
+  assert.equal(twelve.length, 12);
+  assert.equal(twelve[0].seed, 'abc123def456', 'the first is the one the bot has');
+  assert.deepEqual([...twelve.map((entry) => entry.shape)].sort(), [...SILHOUETTES].sort());
+  for (const entry of twelve) assert.equal(silhouetteOf(entry.seed), entry.shape);
+  assert.ok(twelve.every((entry) => /^[A-Za-z0-9_-]{1,64}$/.test(entry.seed)), 'every seed is one the core accepts');
+  assert.deepEqual(candidates('abc123def456'), twelve, 'the same bot always sees the same twelve');
+  assert.notDeepEqual(candidates('another-seed').map((entry) => entry.seed), twelve.map((entry) => entry.seed));
+  const more = candidates('abc123def456', 24);
+  assert.equal(new Set(more.slice(0, 12).map((entry) => entry.shape)).size, 12);
+  assert.equal(new Set(more.slice(12).map((entry) => entry.shape)).size, 12);
+  assert.equal(new Set(more.map((entry) => entry.seed)).size, 24);
+  assert.ok(candidates('a'.repeat(64)).every((entry) => entry.seed.length <= 64));
+});
+
+test('the mascots come from bloub and keep its MIT notice, in the desktop app and in the copy for the site', () => {
+  for (const root of ['desktop/ui', 'site-next/app/ui']) {
+    const notice = readFileSync(join(REPO, root, 'vendor/bloub/LICENSE'), 'utf8');
+    assert.match(notice, /^MIT License/);
+    assert.match(notice, /Copyright \(c\) 2026 Jérémy Perret/);
+    for (const file of ['js/mascot.js', 'vendor/bloub/engine.js', 'vendor/bloub/solid.js']) {
+      assert.equal(readFileSync(join(REPO, root, file), 'utf8'), readFileSync(join(REPO, 'desktop/ui', file), 'utf8'), `${root}/${file}`);
+    }
+  }
+  assert.doesNotMatch(readFileSync(join(REPO, 'desktop/ui/vendor/bloub/engine.js'), 'utf8'), /@solidjs|from"solid-js"/, 'no framework behind it');
 });
