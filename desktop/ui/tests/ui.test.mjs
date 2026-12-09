@@ -6228,3 +6228,138 @@ test('the Bots screen is in Portuguese, including the messages of the core', asy
     if (translated) assert.notEqual(translated, message);
   }
 });
+
+function groupView(overrides) {
+  return { id: 1, name: 'Content team', instructions: '', members: [1, 2, 3], lead: 3, archived: false, spentToday: 0, working: [], queued: 0, createdAt: 1, updatedAt: 1, ...overrides };
+}
+
+test('the group limits match the core and the form is validated with a field to focus', async () => {
+  const groups = await import('../js/groups.js');
+  const core = rust('src/groups.rs');
+  const limit = (name) => Number(core.match(new RegExp(`pub const ${name}: usize = ([0-9_ *]+);`))[1].replace(/_/g, '').split('*').reduce((a, b) => a * Number(b), 1));
+  assert.equal(groups.MAX_GROUPS, limit('MAX_GROUPS'));
+  assert.equal(groups.MAX_GROUP_MEMBERS, limit('MAX_MEMBERS'));
+  assert.equal(groups.MAX_GROUP_NAME, limit('MAX_NAME_CHARS'));
+  assert.equal(groups.MAX_GROUP_INSTRUCTIONS_BYTES, limit('MAX_INSTRUCTIONS_BYTES'));
+  const bots = [1, 2, 3, 4].map((id) => botView({ id, name: `b${id}` }));
+  const ok = { ...groups.emptyGroupForm(), name: 'Crew', members: [1, 2], lead: 2 };
+  assert.equal(groups.validateGroupForm(ok, [], bots), null);
+  assert.equal(groups.validateGroupForm({ ...ok, name: ' ' }, [], bots).field, 'name');
+  assert.equal(groups.validateGroupForm({ ...ok, name: 'x'.repeat(61) }, [], bots).field, 'name');
+  assert.equal(groups.validateGroupForm({ ...ok, name: 'CREW' }, [groupView({ name: 'crew', id: 9 })], bots).field, 'name');
+  assert.equal(groups.validateGroupForm({ ...ok, name: 'CREW' }, [groupView({ name: 'crew', id: 9 })], bots, 9), null, 'a group may keep its own name');
+  assert.equal(groups.validateGroupForm(ok, Array.from({ length: 50 }, (_, id) => groupView({ id: id + 10, name: `g${id}` })), bots).field, 'name');
+  assert.equal(groups.validateGroupForm({ ...ok, instructions: 'é'.repeat(8_193) }, [], bots).field, 'instructions', 'the limit counts bytes');
+  assert.equal(groups.validateGroupForm({ ...ok, members: [], lead: null }, [], bots).field, 'members');
+  assert.equal(groups.validateGroupForm({ ...ok, members: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], lead: null }, [], bots).field, 'members');
+  assert.equal(groups.validateGroupForm({ ...ok, members: [1, 99], lead: null }, [], bots).field, 'members');
+  assert.equal(groups.validateGroupForm({ ...ok, lead: 4 }, [], bots).field, 'lead');
+  const form = { ...ok };
+  groups.toggleMember(form, 2);
+  assert.deepEqual([form.members, form.lead], [[1], null], 'removing the lead clears it');
+  const full = { ...groups.emptyGroupForm(), members: Array.from({ length: 12 }, (_, id) => id + 1) };
+  groups.toggleMember(full, 50);
+  assert.equal(full.members.length, 12, 'the member cap holds');
+  assert.deepEqual(groups.filterBots(bots, ' B2 ').map((bot) => bot.id), [2]);
+  assert.equal(groups.filterBots(bots, '').length, 4);
+});
+
+test('every group action sends the message the core reads', async () => {
+  const groups = await import('../js/groups.js');
+  const form = { name: ' Crew ', instructions: ' work ', members: [1, 2], lead: 2 };
+  assert.deepEqual(groups.groupsMessage(), { type: 'groups' });
+  assert.deepEqual(groups.groupMessage(3), { type: 'group', id: 3, limit: 50 });
+  assert.deepEqual(groups.saveGroupMessage(form), { type: 'saveGroup', group: { name: 'Crew', instructions: 'work', members: [1, 2], lead: 2 } });
+  assert.deepEqual(groups.saveGroupMessage({ ...form, lead: null }), { type: 'saveGroup', group: { name: 'Crew', instructions: 'work', members: [1, 2] } });
+  assert.deepEqual(groups.updateGroupMessage(3, form), { type: 'updateGroup', id: 3, group: { name: 'Crew', instructions: 'work', members: [1, 2], clearLead: false, lead: 2 } });
+  assert.deepEqual(groups.updateGroupMessage(3, { ...form, lead: null }), { type: 'updateGroup', id: 3, group: { name: 'Crew', instructions: 'work', members: [1, 2], clearLead: true } });
+  assert.deepEqual(groups.deleteGroupMessage(3), { type: 'deleteGroup', id: 3 });
+  assert.deepEqual(groups.archiveGroupMessage(3), { type: 'archiveGroup', id: 3 });
+  assert.deepEqual(groups.restoreGroupMessage(3), { type: 'restoreGroup', id: 3 });
+  assert.deepEqual(groups.groupSayMessage(3, '  @everyone hi  '), { type: 'groupSay', id: 3, text: '@everyone hi' });
+  assert.deepEqual(groups.groupChatClearMessage(3), { type: 'groupChatClear', id: 3 });
+  const protocol = rust('src/pwa/protocol.rs');
+  for (const kind of ['Groups', 'Group', 'SaveGroup', 'UpdateGroup', 'DeleteGroup', 'ArchiveGroup', 'RestoreGroup', 'GroupSay', 'GroupChatClear']) assert.match(protocol, new RegExp(`${kind}[ {,]`), kind);
+  assert.deepEqual(groups.groupFormOf(groupView({ lead: null })), { name: 'Content team', instructions: '', members: [1, 2, 3], lead: null });
+});
+
+test('the mention picker filters members and everyone as you type, and inserts the pick', async () => {
+  const groups = await import('../js/groups.js');
+  const members = [botView({ id: 1, name: 'Researcher' }), botView({ id: 2, name: 'Writer' }), botView({ id: 3, name: 'Dependency watch' })];
+  assert.deepEqual(groups.mentionOptions('hello', members), []);
+  assert.deepEqual(groups.mentionOptions('hello @', members).map((option) => option.name), ['everyone', 'Researcher', 'Writer', 'Dependency watch']);
+  assert.deepEqual(groups.mentionOptions('@w', members).map((option) => option.key), ['bot-2']);
+  assert.deepEqual(groups.mentionOptions('@EVE', members).map((option) => option.key), ['everyone']);
+  assert.deepEqual(groups.mentionOptions('@tod', members).map((option) => option.key), ['everyone'], 'todos reaches all too');
+  assert.deepEqual(groups.mentionOptions('@dependency w', members).map((option) => option.key), ['bot-3'], 'names with spaces');
+  assert.deepEqual(groups.mentionOptions('@zzz', members), []);
+  assert.deepEqual(groups.mentionOptions('mail@w', members), [], 'an @ inside a word is not a mention');
+  assert.equal(groups.insertMention('hi @wr', 'Writer'), 'hi @Writer ');
+  assert.equal(groups.insertMention('@', 'everyone'), '@everyone ');
+  assert.deepEqual(groups.mentionSegments('@everyone draft, @Writer please mail@x', members).map((part) => [part.text, part.mention]), [['@everyone', true], [' draft, ', false], ['@Writer', true], [' please mail@x', false]]);
+  assert.equal(groups.mentionSegments('@Dependency watch go', members)[0].bot.id, 3);
+  assert.deepEqual(groups.mentionSegments('@Writers', members).map((part) => part.mention), [false], 'the name must end at a word boundary');
+});
+
+test('the group avatar shows up to three faces in a row, then a grid with the rest counted', async () => {
+  const groups = await import('../js/groups.js');
+  assert.deepEqual(groups.groupFace([1, 2]), { layout: 'row', ids: [1, 2], more: 0 });
+  assert.deepEqual(groups.groupFace([1, 2, 3]), { layout: 'row', ids: [1, 2, 3], more: 0 });
+  assert.deepEqual(groups.groupFace([1, 2, 3, 4, 5, 6]), { layout: 'grid', ids: [1, 2, 3], more: 3 });
+  const bots = [botView({ id: 1 }), botView({ id: 3 })];
+  assert.deepEqual(groups.membersOf(groupView(), bots).map((bot) => bot.id), [1, 3], 'removed bots are skipped');
+});
+
+test('a group message shows the mood of its bot, and the chat locks while sending or archived', async () => {
+  const groups = await import('../js/groups.js');
+  const base = { id: 1, at: NOW, author: 'bot', text: 'x', status: 'done' };
+  assert.equal(groups.messageMood({ ...base, status: 'thinking' }, NOW), 'working');
+  assert.equal(groups.messageMood({ ...base, status: 'failed' }, NOW), 'failed');
+  assert.equal(groups.messageMood({ ...base, status: 'queued' }, NOW), 'idle');
+  assert.equal(groups.messageMood(base, NOW + 1_000), 'responded');
+  assert.equal(groups.messageMood(base, NOW + 60_000), 'idle');
+  assert.equal(groups.groupChatBlocked(groupView(), false), false);
+  assert.equal(groups.groupChatBlocked(groupView(), true), true);
+  assert.equal(groups.groupChatBlocked(groupView({ archived: true }), false), true);
+  assert.ok(groups.groupChatHint(groupView({ archived: true })));
+  assert.equal(groups.groupChatHint(groupView()), '');
+  assert.ok(groups.validateGroupSay('  '));
+  assert.ok(groups.validateGroupSay('x'.repeat(8_001)));
+  assert.equal(groups.validateGroupSay('@everyone hi'), '');
+  assert.equal(groups.groupLine(groupView(), [botView({ id: 3, name: 'Editor' })]), '3 members · lead: Editor · @everyone reaches all');
+  assert.equal(groups.groupLine(groupView({ members: [1], lead: null }), []), '1 member · @everyone reaches all');
+});
+
+test('a chat broadcast only counts for the open group, and the sidebar hides archived groups', async () => {
+  const groups = await import('../js/groups.js');
+  assert.equal(groups.groupChatApplies(3, { id: 3, messages: [] }), true);
+  assert.equal(groups.groupChatApplies(3, { id: 4, messages: [] }), false);
+  assert.equal(groups.groupChatApplies(null, { id: 3, messages: [] }), false);
+  const list = [groupView({ id: 1 }), groupView({ id: 2, archived: true }), groupView({ id: 3, working: [2] }), groupView({ id: 4, queued: 1 })];
+  assert.deepEqual(groups.visibleGroups(list).map((group) => group.id), [1, 3, 4]);
+  assert.deepEqual(groups.archivedGroups(list).map((group) => group.id), [2]);
+  assert.deepEqual(list.map(groups.groupWorking), [false, false, true, true]);
+  assert.deepEqual(groups.groupsOf({ groups: [null, groupView()] }).length, 1);
+  assert.deepEqual(groups.groupsOf({}), []);
+});
+
+test('the Groups sub-list, editor and chat are wired into the Bots page and speak Portuguese', async () => {
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  const groupsView = readFileSync(join(REPO, 'desktop/ui/js/groupsview.js'), 'utf8');
+  assert.match(main, /case 'groups':\n\s*onGroups\(message\);/);
+  assert.match(main, /case 'group':\n\s*onGroup\(message\);/);
+  assert.match(main, /case 'groupChat':\n\s*if \(onGroupChat\(message\)\) renderBots\(\);/);
+  assert.match(view, /nav\.replaceChildren\(\.\.\.rows, \.\.\.create, \.\.\.groupsNav\(\)\);/);
+  assert.match(view, /askGroups\(\);/, 'the groups are fetched with the bots');
+  assert.match(groupsView, /chat\.input\.disabled = blocked;/, 'the composer is disabled while sending');
+  assert.match(groupsView, /role: 'combobox'/);
+  assert.match(groupsView, /role: 'listbox'/);
+  assert.match(groupsView, /'aria-activedescendant'/);
+  const { PT, HUB, translateHub } = await import('../js/i18n.js');
+  for (const text of ['Groups', 'New group', 'Create group', 'Archive', 'Restore', 'Search bots', '{name} is busy with another run and will answer next', 'Give the group a name', 'The lead must be one of the members']) assert.ok(Object.hasOwn(PT, text), text);
+  for (const message of ['give the group a name', 'there is already a group with that name', 'this group is archived; restore it to talk to it', 'that group no longer exists', 'hand-off limit reached: the bots stop passing work to each other for this request', 'the group has too many answers in progress; wait for some to finish']) {
+    assert.ok(HUB.some(([pattern]) => pattern.test(message)), message);
+    assert.notEqual(translateHub('pt-BR', message), message, message);
+  }
+});

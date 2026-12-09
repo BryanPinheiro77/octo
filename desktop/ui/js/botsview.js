@@ -7,6 +7,7 @@ import { chosenModel, duration, effortChoices, kindColor, label, plural } from '
 import { hubText, language, t } from './i18n.js';
 import { ICON_ARROW_UP, ICON_ARROW_UP_RIGHT, ICON_BOT, ICON_FOLDER, ICON_NOTICE, ICON_PLAY, ICON_PLUS, ICON_TRASH } from './icons.js';
 import { COLORS, candidates, colorOf, mascotSvg, mountMascot, seedOf } from './mascot.js';
+import { askGroups, enterGroup, groupsNav, groupsSignature, initGroups, leaveGroups, newGroup, paintGroup, tickGroups } from './groupsview.js';
 import { profileKinds, takesEffort } from './profiles.js';
 import { MAX_EVERY_HOURS, MISSED_POLICIES, SCHEDULE_KINDS, WEEK_ORDER, fieldToFocus, nextRunText, scheduleText, weekdayName, whenText } from './routines.js';
 import { segmented, toggle } from './settings.js';
@@ -51,7 +52,7 @@ const folderTail = (folder) => folder.split(/[\\/]/).filter(Boolean).slice(-2).j
 
 export const botsList = () => store.list;
 export const botsBadge = () => needsCount(store.list);
-export const botsSignature = () => JSON.stringify([store.list.map((bot) => [bot.id, botMood(bot, now()), bot.name, bot.avatarSeed, bot.avatarColor, needsYou(bot)]), screen, state.active === BOTS_TAB, language(), remote()]);
+export const botsSignature = () => JSON.stringify([store.list.map((bot) => [bot.id, botMood(bot, now()), bot.name, bot.avatarSeed, bot.avatarColor, needsYou(bot)]), screen, state.active === BOTS_TAB, language(), remote(), groupsSignature()]);
 
 function sameBots(list, id) {
   return list.some((bot) => bot.id === id);
@@ -81,6 +82,7 @@ function ask(id = null) {
   if (remote() || !state.overview) return;
   lastAsk = Date.now();
   send(botsMessage());
+  askGroups();
   const wantedId = id === null && state.active === BOTS_TAB && screen.id !== undefined && ['history', 'chat'].includes(screen.name) ? screen.id : id;
   if (wantedId !== null) send(botMessage(wantedId));
 }
@@ -114,7 +116,7 @@ export function onBots(message) {
     store.list.filter((bot) => previous.has(bot.id)).map((bot) => [bot.id, { ...bot, instructions: previous.get(bot.id).instructions, history: previous.get(bot.id).history }]),
   );
   for (const id of [...store.chats.keys()]) if (!sameBots(store.list, id)) store.chats.delete(id);
-  if (screen.id !== undefined && !sameBots(store.list, screen.id) && !(screen.name === 'edit' && screen.id === null)) go({ name: 'list' });
+  if (screen.name !== 'group' && screen.id !== undefined && !sameBots(store.list, screen.id) && !(screen.name === 'edit' && screen.id === null)) go({ name: 'list' });
 }
 
 export function onBot(view) {
@@ -145,6 +147,7 @@ export function onBotsModels(kind) {
 }
 
 function go(next) {
+  leaveGroups();
   screen = next;
   painted = '';
   chat = null;
@@ -153,6 +156,12 @@ function go(next) {
   saving = null;
   dropMascots('page');
   if (state.active !== BOTS_TAB) return;
+  if (next.name === 'group') {
+    enterGroup(next.id);
+    renderBots();
+    renderBotsNav();
+    return;
+  }
   if (next.id !== undefined && next.id !== null) {
     send(botMessage(next.id));
     if (next.name === 'chat') {
@@ -174,6 +183,11 @@ function go(next) {
 export function openBot(id, name = 'chat') {
   actions.openPage(BOTS_TAB);
   go(id === null ? { name: 'list' } : { name, id });
+}
+
+export function openGroup(id) {
+  actions.openPage(BOTS_TAB);
+  go({ name: 'group', id });
 }
 
 export function showBots() {
@@ -304,7 +318,7 @@ function listHead(count, today) {
     'header',
     { class: 'bots-head' },
     h('div', { class: 'bots-headline' }, h('h1', { class: 'bots-title' }, t('Bots')), h('div', { class: 'bots-subtitle' }, sub)),
-    count ? h('button', { class: 'button primary', type: 'button', disabled: count >= MAX_BOTS, onclick: () => go({ name: 'edit', id: null }) }, ...headIcon(ICON_PLUS, t('New bot'))) : null,
+    count ? h('div', { class: 'bots-actions' }, h('button', { class: 'button', type: 'button', onclick: newGroup }, ...headIcon(ICON_PLUS, t('New group'))), h('button', { class: 'button primary', type: 'button', disabled: count >= MAX_BOTS, onclick: () => go({ name: 'edit', id: null }) }, ...headIcon(ICON_PLUS, t('New bot')))) : null,
   );
 }
 
@@ -808,6 +822,10 @@ export function renderBots() {
     paintChat();
     return;
   }
+  if (screen.name === 'group') {
+    paintGroup();
+    return;
+  }
   const bot = screen.id === undefined || screen.id === null ? null : botById(screen.id);
   if (screen.name === 'edit') {
     if (!editor) {
@@ -848,13 +866,13 @@ export function renderBotsNav() {
   if (section.hidden) return;
   const bots = store.list;
   const needs = needsCount(bots);
-  const signature = JSON.stringify([bots.map((bot) => [bot.id, bot.name, bot.avatarSeed, bot.avatarColor, botMood(bot, now())]), needs, state.active === BOTS_TAB ? screen : null, store.listed, language()]);
+  const signature = JSON.stringify([bots.map((bot) => [bot.id, bot.name, bot.avatarSeed, bot.avatarColor, botMood(bot, now())]), needs, state.active === BOTS_TAB ? screen : null, store.listed, language(), groupsSignature()]);
   if (nav.dataset.signature === signature) return;
   nav.dataset.signature = signature;
   dropMascots('nav');
   head.replaceChildren(h('span', { class: 'caps' }, t('Bots')), h('span', { class: `bots-nav-note${needs ? ' t-yellow' : ''}` }, needs ? t('{count} needs you', { count: needs }) : bots.length || !store.listed ? '' : t('none yet')));
   const rows = bots.map((bot) => {
-    const current = state.active === BOTS_TAB && screen.id === bot.id && screen.name !== 'edit';
+    const current = state.active === BOTS_TAB && screen.id === bot.id && screen.name !== 'edit' && screen.name !== 'group';
     return h(
       'button',
       { class: `session-row bot-row${current ? ' active' : ''}`, type: 'button', 'aria-current': String(current), dataset: { bot: String(bot.id) }, title: bot.name, onclick: () => openBot(bot.id) },
@@ -866,11 +884,12 @@ export function renderBotsNav() {
   const create = !bots.length && store.listed
     ? [h('button', { class: 'session-row new-session', type: 'button', onclick: () => { actions.openPage(BOTS_TAB); go({ name: 'edit', id: null }); } }, h('span', { class: 'chevron' }, svg(ICON_PLUS)), h('span', { class: 'session-name' }, t('New bot')))]
     : [];
-  nav.replaceChildren(...rows, ...create);
+  nav.replaceChildren(...rows, ...create, ...groupsNav());
 }
 
 function tick() {
   if (!state.overview || remote()) return;
+  tickGroups();
   renderBotsNav();
   if (state.active !== BOTS_TAB) return;
   if (screen.name === 'chat') {
@@ -886,6 +905,7 @@ function tick() {
 
 export function initBots(botActions) {
   actions = { ...actions, ...botActions };
+  initGroups({ bots: botsList, now, onPage: () => state.active === BOTS_TAB, go, openGroup, refresh: () => refreshBots(), repaint: renderBotsNav, stillMascot, liveMascot, dropMascots, botColor });
   $('open-bots').addEventListener('click', () => {
     actions.openPage(BOTS_TAB);
     go({ name: 'list' });

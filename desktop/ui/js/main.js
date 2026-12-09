@@ -37,6 +37,7 @@ import { SPEND_REFRESH_MS, SPEND_TAB, initSpend, onSpend, refreshSpendLine, rend
 import { initSearchView, onSearchResults } from './searchview.js';
 import { onModelsHeard, onProfile } from './profilesview.js';
 import { BOTS_TAB } from './bots.js';
+import { onGroup, onGroupChat, onGroups } from './groupsview.js';
 import { botsBadge, initBots, onBot, onBotChat, onBots, onBotsModels, openBot, refreshBots, renderBots, renderBotsNav, showBots, watchBotAgents } from './botsview.js';
 import { onTrash, trashShown } from './trashview.js';
 import { trashMessage, trashedNotice } from './trash.js';
@@ -497,6 +498,19 @@ function onMessage(message) {
     case 'botChat':
       onBotChat(message);
       renderBots();
+      break;
+    case 'groups':
+      onGroups(message);
+      renderBotsNav();
+      renderBots();
+      break;
+    case 'group':
+      onGroup(message);
+      renderBotsNav();
+      renderBots();
+      break;
+    case 'groupChat':
+      if (onGroupChat(message)) renderBots();
       break;
     case 'profile':
       onProfile(message);
