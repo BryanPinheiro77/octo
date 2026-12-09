@@ -46,7 +46,7 @@ import { RemoteView } from './remoteterm.js';
 import { initTabs, renderTabs, tabShown } from './tabs.js';
 import { Terminal } from './terminal.js';
 import { toast } from './toast.js';
-import { channel, connect, currentWindow, invoke, onFileDrop, send } from './transport.js';
+import { channel, connect, currentWindow, invoke, onFileDrop, receiveCall, send } from './transport.js';
 import { applyUiZoom, initUiZoom, uiZoomRoute } from './uizoom.js';
 import { systemMeters, watchSystemUsage } from './usageview.js';
 
@@ -375,6 +375,7 @@ const commands = {
 };
 
 function onMessage(message) {
+  if (receiveCall(message)) return;
   switch (message.type) {
     case 'welcome':
       resumeRemote();

@@ -9,6 +9,15 @@ export const LANGUAGES = [
 ];
 
 export const PT = {
+  'Add a note on {path}:{line}': 'Adicionar nota em {path}:{line}',
+  Discard: 'Descartar',
+  'General observation': 'Observação geral',
+  'Line note': 'Nota sobre a linha',
+  'Ctrl/Cmd+Enter to save · Esc to cancel': 'Ctrl/Cmd+Enter para salvar · Esc para cancelar',
+  'Send {count} notes to the agent': 'Mandar {count} notas para o agente',
+  'Discard unsent review notes?': 'Descartar as notas de revisão não enviadas?',
+  'The agent did not accept the review notes.': 'O agente não aceitou as notas de revisão.',
+
   'How to use': 'Como usar',
   Settings: 'Configurações',
   'Close {name}': 'Fechar {name}',

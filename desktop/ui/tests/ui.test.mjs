@@ -5841,3 +5841,38 @@ test('the Spend screen is a page of the app: a tab, a sidebar line above the pla
   assert.match(css, /\.spend-bar \{[^}]*background: var\(--color-accent\)/, 'the bars take the accent of the app');
   assert.doesNotMatch(css.split('\n.spend {')[1].split('@media (prefers-reduced-motion: reduce) {\n  *')[0], /#de805c|#ff|pink/i, 'pink stays with Kai');
 });
+
+test('diff positions follow colored hunks, no-index new files and patch boundaries', async () => {
+  const { diffPositions } = await import('../js/diffnotes.js');
+  const lines = [
+    ' src/a.rs | 3 ++-', ' new.txt  | 2 ++', ' 2 files changed, 4 insertions(+), 1 deletion(-)',
+    '\x1b[1mdiff --git a/src/a.rs b/src/a.rs\x1b[m', 'index 1111111..2222222 100644',
+    '\x1b[1m--- a/src/a.rs\x1b[m', '\x1b[1m+++ b/src/a.rs\x1b[m',
+    '\x1b[36m@@ -9,2 +9,3 @@\x1b[m', ' context', '\x1b[31m-old\x1b[m',
+    '\x1b[32m+new\x1b[m', '\x1b[32m+extra\x1b[m',
+    '\x1b[1mdiff --git a/new.txt b/new.txt\x1b[m', 'new file mode 100644',
+    'index 0000000..3333333', '--- /dev/null', '\x1b[1m+++ b/new.txt\x1b[m',
+    '\x1b[36m@@ -0,0 +1,2 @@\x1b[m', '\x1b[32m+first\x1b[m', '+second',
+    ' 3 more new files', '(diff truncated)',
+  ];
+  const positions = diffPositions(lines);
+  const position = (path, line, old = false) => ({ path, line, old });
+  assert.deepEqual(positions, [
+    ...Array(8).fill(null), position('src/a.rs', 9), position('src/a.rs', 10, true),
+    position('src/a.rs', 10), position('src/a.rs', 11), ...Array(6).fill(null),
+    position('new.txt', 1), position('new.txt', 2), null, null,
+  ]);
+  assert.deepEqual(diffPositions(['diff --git a/a b/a', '--- a/a', '+++ /dev/null', '@@ -3 +0,0 @@', '-gone']), [null, null, null, null, position('a', 3, true)]);
+  assert.deepEqual(diffPositions(['diff --git a/a b/a', '+++ "b/ol\\303\\241.txt"', '@@ -0,0 +1 @@', '+new']), [null, null, null, position('olá.txt', 1)]);
+});
+
+
+test('diff positions distinguish header-like code and decode deleted paths', async () => {
+  const { diffPositions } = await import('../js/diffnotes.js');
+  assert.deepEqual(diffPositions(['diff --git a/a b/a', '--- a/a', '+++ b/a', '@@ -1,2 +1,2 @@', '--- a/code', '+++ b/code', ' context']), [
+    null, null, null, null, { path: 'a', line: 1, old: true }, { path: 'a', line: 1, old: false }, { path: 'a', line: 2, old: false },
+  ]);
+  assert.deepEqual(diffPositions(['diff --git a/a b/a', '--- "a/ol\\303\\241.txt"', '+++ /dev/null', '@@ -1 +0,0 @@', '-gone']), [
+    null, null, null, null, { path: 'olá.txt', line: 1, old: true },
+  ]);
+});
