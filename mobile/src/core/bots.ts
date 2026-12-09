@@ -1,3 +1,5 @@
+import { AppState } from 'react-native';
+
 import type { TextTone } from './agents';
 import { atLeast } from './chat';
 import type { DeviceLink } from './link';
@@ -233,6 +235,10 @@ export function canSay(messages: BotMessage[] | null, sending: boolean, text: st
   return Boolean(trimmed) && trimmed.length <= MAX_SAY_CHARS && !sending && !thinkingIn(messages);
 }
 
+function isForeground(state: string | null | undefined): boolean {
+  return state !== 'background' && state !== 'inactive';
+}
+
 export class BotsFeed {
   readonly store = new Store<BotsState>(INITIAL);
   private waiter: ReturnType<typeof setTimeout> | null = null;
@@ -240,9 +246,12 @@ export class BotsFeed {
   private refresher: ReturnType<typeof setTimeout> | null = null;
   private poller: ReturnType<typeof setInterval> | null = null;
   private readonly unlisten: () => void;
+  private readonly appState: { remove(): void };
+  private foreground = isForeground(AppState.currentState);
 
   constructor(private readonly link: Source) {
     this.unlisten = link.listen(message => this.hear(message));
+    this.appState = AppState.addEventListener('change', state => this.follow(state));
   }
 
   capable(): boolean {
@@ -342,6 +351,7 @@ export class BotsFeed {
 
   dispose(): void {
     this.unlisten();
+    this.appState.remove();
     this.clearWaiter();
     this.clearSayer();
     this.clearRefresher();
@@ -430,8 +440,19 @@ export class BotsFeed {
     this.waiter = setTimeout(() => this.fail(), BOTS_WAIT_MS);
   }
 
+  private follow(state: string): void {
+    this.foreground = isForeground(state);
+    if (!this.foreground) {
+      this.stopPolling();
+      return;
+    }
+    if (this.store.get().screen === null) return;
+    this.request();
+    this.startPolling();
+  }
+
   private startPolling(): void {
-    if (!this.poller) this.poller = setInterval(() => this.request(), BOTS_POLL_MS);
+    if (!this.poller && this.foreground) this.poller = setInterval(() => this.request(), BOTS_POLL_MS);
   }
 
   private stopPolling(): void {

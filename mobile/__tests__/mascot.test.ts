@@ -28,6 +28,13 @@ describe('bot mascots on the phone', () => {
     expect(new Set(moods.map(mood => mascotSvg(tinted, mood))).size).toBe(moods.length);
   });
 
+  it('ignores a color that is not a six digit hex code and uses the automatic one', () => {
+    const automatic = mascotSvg(bot, 'working');
+    for (const hostile of ['red', '#12', '#123abcd', '"/><script>x</script>', "#123abc'onload='x"]) {
+      expect(mascotSvg({ ...bot, avatarColor: hostile }, 'working')).toBe(automatic);
+    }
+  });
+
   it('falls back to a seed from the id for a bot saved before avatars', () => {
     expect(mascotSvg({ id: 4 }, 'idle')).toBe(mascotSvg({ id: 4, avatarSeed: 'bot-4' }, 'idle'));
   });

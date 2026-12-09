@@ -1,3 +1,5 @@
+import { AppState } from 'react-native';
+
 import type { Heard } from '../src/core/link';
 import type { BotMessage, BotRun, BotView, BridgeMsg, PhoneMsg } from '../src/core/protocol';
 import {
@@ -355,6 +357,36 @@ describe('the feed of the bots', () => {
     sent.length = 0;
     jest.advanceTimersByTime(BOTS_POLL_MS * 3);
     expect(sent).toEqual([]);
+  });
+
+  it('stops polling while the app is in the background and asks again when it returns', () => {
+    let changeApp: (state: string) => void = () => {};
+    const removed = jest.fn();
+    jest.spyOn(AppState, 'addEventListener').mockImplementation(((_: string, handler: (state: string) => void) => {
+      changeApp = handler;
+      return { remove: removed };
+    }) as never);
+    const { source, sent } = fake('0.2.63');
+    const feed = new BotsFeed(source);
+    feed.pick(2, 'history');
+    changeApp('background');
+    sent.length = 0;
+    jest.advanceTimersByTime(BOTS_POLL_MS * 3);
+    expect(sent).toEqual([]);
+    changeApp('active');
+    expect(sent).toEqual([{ type: 'bots' }, { type: 'bot', id: 2 }]);
+    sent.length = 0;
+    jest.advanceTimersByTime(BOTS_POLL_MS);
+    expect(sent).toEqual([{ type: 'bots' }, { type: 'bot', id: 2 }]);
+    feed.close();
+    changeApp('background');
+    changeApp('active');
+    sent.length = 0;
+    jest.advanceTimersByTime(BOTS_POLL_MS * 3);
+    expect(sent).toEqual([]);
+    feed.dispose();
+    expect(removed).toHaveBeenCalled();
+    jest.restoreAllMocks();
   });
 
   it('clears the chat of the selected bot and stops listening when disposed', () => {

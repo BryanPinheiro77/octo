@@ -152,6 +152,7 @@ impl Tracked {
     fn view(&self) -> AgentView {
         let live = self.status.as_ref().filter(|_| !self.is_dead());
         let starting = self.starting();
+        let task = bots::visible_task(&self.record.task);
         let activity = match &self.link {
             _ if starting => STARTING.to_string(),
             Link::Lost(_) => INTERRUPTED.to_string(),
@@ -159,7 +160,7 @@ impl Tracked {
             _ => live
                 .map(|status| status.activity.clone())
                 .filter(|text| !text.is_empty())
-                .unwrap_or_else(|| self.record.task.split_whitespace().collect::<Vec<_>>().join(" ")),
+                .unwrap_or_else(|| task.split_whitespace().collect::<Vec<_>>().join(" ")),
         };
         let project = project_label(self.record.project_dir());
         AgentView {
@@ -170,7 +171,7 @@ impl Tracked {
             state: self.shown_state(),
             starting,
             activity,
-            task: self.record.task.clone(),
+            task,
             cwd: self.record.cwd.to_string_lossy().into_owned(),
             color: hex(theme::project_color(&project)),
             project,
@@ -823,7 +824,7 @@ impl Hub {
         if !folder.is_dir() {
             return Err(format!("{} is not a folder", folder.display()));
         }
-        Ok(())
+        crate::worktree::toplevel(&folder).map(|_| ()).map_err(|err| err.to_string())
     }
 
     pub fn save_routine(&self, draft: &Draft) -> Result<(), String> {
@@ -874,7 +875,7 @@ impl Hub {
         let bot = bots.find(id)?;
         let now = now_ms();
         let spent = bots::spent_today(self.store.home(), &[id], now, &local_offset_ms);
-        Some(self.view_of_bot(bot, spent.get(&id).copied().unwrap_or(0), now, true))
+        Some(self.view_of_bot(bot, spent.get(&id).copied().unwrap_or_default(), now, true))
     }
 
     pub fn bot_views(&self) -> Vec<BotView> {
@@ -884,11 +885,11 @@ impl Hub {
         let spent = bots::spent_today(self.store.home(), &ids, now, &local_offset_ms);
         bots.bots()
             .iter()
-            .map(|bot| self.view_of_bot(bot, spent.get(&bot.id).copied().unwrap_or(0), now, false))
+            .map(|bot| self.view_of_bot(bot, spent.get(&bot.id).copied().unwrap_or_default(), now, false))
             .collect()
     }
 
-    fn view_of_bot(&self, bot: &Bot, spent: u64, now: u64, whole: bool) -> BotView {
+    fn view_of_bot(&self, bot: &Bot, spent: bots::DaySpend, now: u64, whole: bool) -> BotView {
         BotView {
             id: bot.id,
             name: bot.name.clone(),
@@ -903,7 +904,8 @@ impl Hub {
             triggers: bot.triggers.clone(),
             connectors: bot.connectors.clone(),
             daily_cap: bot.daily_cap,
-            spent_today: spent,
+            spent_today: spent.cost,
+            unpriced_today: spent.unpriced,
             avatar_seed: bot.avatar_seed.clone(),
             avatar_color: bot.avatar_color.clone(),
             avatar_style: bot.avatar_style,
@@ -6139,6 +6141,14 @@ mod tests {
     }
 
     fn nightly(dir: &std::path::Path, agent: AgentKind) -> Draft {
+        if dir.is_dir() && !dir.join(".git").exists() {
+            let status = std::process::Command::new("git").arg("-C").arg(dir).args(["init", "-q"]).status().unwrap();
+            assert!(status.success());
+        }
+        plain_nightly(dir, agent)
+    }
+
+    fn plain_nightly(dir: &std::path::Path, agent: AgentKind) -> Draft {
         Draft {
             name: "Nightly".into(),
             folder: dir.to_string_lossy().into_owned(),
@@ -6312,7 +6322,11 @@ mod tests {
         let at = now_ms();
         let home = store.home();
         let (_, id) = bots::edit(home, |bots| {
-            let id = bots.add(&bot_draft(&std::env::temp_dir(), AgentKind::Claude), at, &|_| 0)?;
+            let id = bots.add(
+                &bots::Draft::from_routine(&plain_nightly(&std::env::temp_dir(), AgentKind::Claude)),
+                at,
+                &|_| 0,
+            )?;
             bots.claim_now(id, at, &HashMap::new())?;
             bots.attach(id, at, agent);
             Ok(id)
@@ -6941,6 +6955,19 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_or_routine_in_a_folder_outside_a_git_repository_is_refused_when_saved() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-bot-norepo-{}-{}", std::process::id(), now_ms()));
+        let (_store, _record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let plain = plain_nightly(&dir, AgentKind::Claude);
+        let refused = hub.save_bot(&bots::Draft::from_routine(&plain)).unwrap_err();
+        assert!(refused.ends_with("is not inside a git repository"), "{refused}");
+        assert!(hub.save_routine(&plain).unwrap_err().ends_with("is not inside a git repository"));
+        assert!(hub.bots().bots().is_empty());
+        hub.save_bot(&bots::Draft::from_routine(&nightly(&dir, AgentKind::Claude))).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_bot_saved_updated_paused_and_resumed_through_the_hub_keeps_one_record_and_refuses_what_cannot_run() {
         let dir = std::env::temp_dir().join(format!("orkai-hub-bot-save-{}-{}", std::process::id(), now_ms()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -7031,9 +7058,10 @@ mod tests {
         let bridge = open_hub(&store, vec![AgentKind::Codex]);
         desktop.inner().agents.clear();
         let id = {
-            let (_, id) =
-                bots::edit(store.home(), |bots| bots.add(&bot_draft(&dir, AgentKind::Codex), now_ms(), &|_| 0))
-                    .unwrap();
+            let (_, id) = bots::edit(store.home(), |bots| {
+                bots.add(&bots::Draft::from_routine(&plain_nightly(&dir, AgentKind::Codex)), now_ms(), &|_| 0)
+            })
+            .unwrap();
             id
         };
         make_due(store.home(), id);

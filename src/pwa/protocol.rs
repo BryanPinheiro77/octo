@@ -932,6 +932,8 @@ pub struct BotView {
     #[serde(default)]
     pub spent_today: u64,
     #[serde(default)]
+    pub unpriced_today: bool,
+    #[serde(default)]
     pub avatar_seed: String,
     #[serde(default)]
     pub avatar_color: Option<String>,
@@ -1755,6 +1757,7 @@ mod tests {
             connectors: Vec::new(),
             daily_cap: Some(2_500_000),
             spent_today: 120_000,
+            unpriced_today: false,
             avatar_seed: "fox".into(),
             avatar_color: Some("#3b93f0".into()),
             avatar_style: AvatarStyle::Plush,
@@ -1931,6 +1934,7 @@ mod tests {
             agent: AgentKind::Claude,
             enabled: true,
             schedule: Schedule::Daily { at: 60 },
+            manual_only: false,
             next_due: Some(9),
             last: Some(LastRun { at: 5, agent: Some(2), result: RunResult::Running }),
             running: true,

@@ -90,7 +90,13 @@ pub struct Claim {
     pub id: u64,
     pub bot: u64,
     pub from: String,
+    pub from_bot: bool,
     pub text: String,
+}
+
+pub fn quoted_reply(text: &str) -> String {
+    let clipped: String = text.chars().take(MAX_CONTEXT_LINE_CHARS).collect();
+    clipped.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n")
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -223,9 +229,9 @@ impl Chat {
                 self.fail(id, SOURCE_GONE, now);
                 continue;
             };
-            let from = match (&source.author, &source.bot) {
-                (Author::Bot, Some(sender)) => sender.name.clone(),
-                _ => "the user".to_string(),
+            let (from, from_bot) = match (&source.author, &source.bot) {
+                (Author::Bot, Some(sender)) => (sender.name.clone(), true),
+                _ => ("the user".to_string(), false),
             };
             let text = source.text.clone();
             match decide(bot) {
@@ -236,7 +242,7 @@ impl Chat {
                         message.status = Status::Thinking;
                         message.at = now;
                     }
-                    return Some(Claim { id, bot, from, text });
+                    return Some(Claim { id, bot, from, from_bot, text });
                 }
             }
         }
@@ -389,6 +395,7 @@ mod tests {
         let second = chat.claim(NOW, ready).unwrap();
         assert_eq!((first.bot, second.bot), (1, 2));
         assert_eq!((first.text.as_str(), first.from.as_str()), ("all of you", "the user"));
+        assert!(!first.from_bot);
         assert!(chat.claim(NOW, ready).is_none(), "a third bot waits");
         assert_eq!((chat.working().len(), chat.queued()), (2, 2));
         assert!(chat.finish(first.id, "one", Status::Done, Some(5), NOW + 1, &[]));
@@ -429,6 +436,13 @@ mod tests {
     }
 
     #[test]
+    fn the_reply_of_another_bot_is_clipped_and_quoted_line_by_line() {
+        assert_eq!(quoted_reply("one\ntwo"), "> one\n> two");
+        let long = "x".repeat(MAX_REPLY_CHARS);
+        assert_eq!(quoted_reply(&long).chars().count(), "> ".len() + MAX_CONTEXT_LINE_CHARS);
+    }
+
+    #[test]
     fn a_reply_that_hands_work_over_queues_the_other_bot_and_the_chain_stops_at_the_limit() {
         let mut chat = Chat::default();
         let root = asked(&mut chat, "start", &[1]);
@@ -440,6 +454,7 @@ mod tests {
             match chat.claim(NOW, ready) {
                 Some(next) => {
                     assert_eq!((next.bot, next.from.as_str()), (target, format!("bot{}", turn.bot).as_str()));
+                    assert!(next.from_bot);
                     hops += 1;
                     turn = next;
                 }

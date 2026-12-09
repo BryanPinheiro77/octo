@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::botchat::{Author, Message, Status};
-use crate::bots::Autonomy;
+use crate::bots::{self, Autonomy};
 use crate::chat::ChatItem;
 use crate::cli::print_json;
 use crate::commands::manage::describe;
@@ -271,6 +271,9 @@ fn describe_bot(bot: &BotView, now: u64) -> String {
         None if bot.spent_today > 0 => line.push_str(&format!("; today {}", format_usd(bot.spent_today))),
         None => {}
     }
+    if bot.unpriced_today {
+        line.push_str(&format!("; {}", bots::UNPRICED));
+    }
     match (bot.waiting, bot.running) {
         (Some(agent), _) => line.push_str(&format!("; waiting for approval in agent #{agent}")),
         (None, true) => line.push_str("; running"),
@@ -394,9 +397,31 @@ fn print_readable(reply: &BridgeMsg) -> bool {
     true
 }
 
+fn failures_shown(reply: &BridgeMsg) -> Vec<&str> {
+    match reply {
+        BridgeMsg::GroupChat { messages, .. } => messages
+            .iter()
+            .filter(|message| message.status == groupchat::Status::Failed)
+            .map(|message| message.text.as_str())
+            .collect(),
+        BridgeMsg::BotChat { messages, .. } => messages
+            .iter()
+            .filter(|message| message.status == Status::Failed)
+            .map(|message| message.text.as_str())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn already_shown(shown: &[&str], text: &str) -> bool {
+    shown.iter().any(|failed| text == *failed || text.ends_with(&format!(": {failed}")))
+}
+
 fn print_replies(replies: &[BridgeMsg], readable: bool) -> io::Result<()> {
+    let shown: Vec<&str> = if readable { replies.iter().flat_map(failures_shown).collect() } else { Vec::new() };
     for reply in replies {
         match reply {
+            BridgeMsg::Notice { text, tone: Tone::Error | Tone::Warn } if already_shown(&shown, text) => {}
             BridgeMsg::Notice { text, tone: Tone::Error | Tone::Warn } => eprintln!("{text}"),
             BridgeMsg::Notice { text, .. } => println!("{text}"),
             other if readable && print_readable(other) => {}
@@ -486,6 +511,32 @@ mod tests {
             }
         }
         seen
+    }
+
+    #[test]
+    fn a_failure_already_printed_with_the_chat_is_not_printed_again_as_a_notice() {
+        let chat = |status| BridgeMsg::GroupChat {
+            id: 1,
+            messages: vec![groupchat::Message {
+                id: 1,
+                at: 1,
+                author: groupchat::Author::Bot,
+                bot: None,
+                text: "the bot is over its cap".into(),
+                status,
+                cost: None,
+                root: None,
+                reply_to: None,
+                handoff: false,
+            }],
+        };
+        assert_eq!(failures_shown(&chat(groupchat::Status::Failed)), ["the bot is over its cap"]);
+        assert!(failures_shown(&chat(groupchat::Status::Done)).is_empty());
+        let shown = ["the bot is over its cap"];
+        assert!(already_shown(&shown, "the bot is over its cap"));
+        assert!(already_shown(&shown, "Ana: the bot is over its cap"));
+        assert!(!already_shown(&shown, "the group is still answering"));
+        assert!(!already_shown(&[], "the bot is over its cap"));
     }
 
     #[test]

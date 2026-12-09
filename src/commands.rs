@@ -1273,6 +1273,7 @@ mod tests {
             connectors: vec!["slack".into()],
             daily_cap: Some(1_000_000),
             spent_today: 0,
+            unpriced_today: false,
             avatar_seed: String::new(),
             avatar_color: None,
             avatar_style: crate::bots::AvatarStyle::Flat,

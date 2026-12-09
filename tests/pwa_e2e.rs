@@ -1545,7 +1545,7 @@ fn fake_sh(fx: &Fixture, step: Fake) -> String {
     let id = orkai::launch::AGENT_ID_ENV;
     match step {
         Fake::Prompt => r"printf '\033[2J\033[H\033[?2004h> ready\r\n'".to_string(),
-        Fake::ReadLine => "read orkai_line".to_string(),
+        Fake::ReadLine => "read -r orkai_line\ncase \"$orkai_line\" in *'[200~'*) while :; do case \"$orkai_line\" in *'[201~'*) break;; esac; read -r orkai_line || break; done;; esac".to_string(),
         Fake::Say(text) => format!(r"printf '\033[2J\033[999;1H{text}'"),
         Fake::Hook(event) => format!(
             "printf '%s' '{{\"hook_event_name\":\"{event}\"}}' | {}='{home}' '{exe}' {command} claude \"${id}\"",

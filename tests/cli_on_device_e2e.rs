@@ -90,6 +90,15 @@ fn octos(tag: &str) -> Octos {
     std::fs::create_dir_all(dir.join("claude")).unwrap();
     std::fs::create_dir_all(dir.join("codex")).unwrap();
     std::fs::create_dir_all(dir.join("work")).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.join("work"))
+            .args(["init", "-q", "-b", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
     Store::open(Home::at(dir.join("here"))).unwrap();
     let there = Store::open(Home::at(dir.join("there"))).unwrap();
     there.create_session("only-there").unwrap();

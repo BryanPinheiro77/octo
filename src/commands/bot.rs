@@ -107,7 +107,7 @@ pub struct BotAdd {
     instructions_file: Option<PathBuf>,
     #[arg(long, default_value = "on", value_parser = on_off, action = clap::ArgAction::Set, help = "Keep notes between runs: on or off")]
     memory: bool,
-    #[arg(long, default_value = "folder", value_parser = autonomy, help = "folder (stay in its folder), ask (ask before acting) or full")]
+    #[arg(long, default_value = "folder", value_parser = autonomy, help = "folder (edits only in its folder, may ask before running commands), ask (ask before acting) or full")]
     autonomy: Autonomy,
     #[command(flatten)]
     schedules: BotSchedules,
@@ -115,7 +115,7 @@ pub struct BotAdd {
     manual: bool,
     #[arg(long, value_name = "USD", value_parser = usd_micros, help = "Daily spending cap in dollars, for example 2.50")]
     cap: Option<u64>,
-    #[arg(long, value_delimiter = ',', help = "Connectors the bot may use")]
+    #[arg(long, value_delimiter = ',', help = "Reserved for connectors (coming soon); the names are kept")]
     connector: Vec<String>,
     #[arg(long, default_value = "skip", value_parser = missed, help = "When a run was missed: run it on open or skip it")]
     missed: Missed,
@@ -152,9 +152,14 @@ pub struct BotEdit {
     cap: Option<u64>,
     #[arg(long, help = "Remove the daily spending cap")]
     no_cap: bool,
-    #[arg(long, value_delimiter = ',', conflicts_with = "no_connectors")]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        conflicts_with = "no_connectors",
+        help = "Reserved for connectors (coming soon)"
+    )]
     connector: Vec<String>,
-    #[arg(long, help = "Remove every connector")]
+    #[arg(long, help = "Remove every reserved connector name")]
     no_connectors: bool,
     #[arg(long, value_parser = missed)]
     missed: Option<Missed>,

@@ -507,7 +507,7 @@ impl Listing {
                     routine.name,
                     routine.agent.label(),
                     if routine.enabled { "on" } else { "off" },
-                    describe(&routine.schedule)
+                    if routine.manual_only { "manual".to_string() } else { describe(&routine.schedule) }
                 )
             }),
             Listing::Profiles => overview

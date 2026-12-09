@@ -42,6 +42,7 @@ fn fixture() -> Fixture {
     let dir = std::env::temp_dir().join(format!("octo-cli-call-{}-{}-{number}", std::process::id(), now_ms()));
     let store = Store::open(Home::at(dir.join("home"))).unwrap();
     std::fs::create_dir_all(dir.join("work")).unwrap();
+    git(&dir.join("work"), &["init", "-q", "-b", "main"]);
     std::fs::create_dir_all(dir.join("claude")).unwrap();
     std::fs::create_dir_all(dir.join("codex")).unwrap();
     let installed = env!("CARGO_BIN_EXE_orkai");
@@ -469,7 +470,9 @@ fn errors_start_with_the_name_the_program_was_run_as() {
 #[test]
 fn project_trust_reports_a_folder_that_is_not_a_repository() {
     let fx = fixture();
-    let reply = fails(&fx, &["project", "trust", "-C", &fx.work()]);
+    let plain = fx.dir.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let reply = fails(&fx, &["project", "trust", "-C", &plain.to_string_lossy()]);
     assert_eq!(tone(&reply), "error");
     assert_eq!(succeeds(&fx, &["agent", "seen", "999"]), Vec::<Value>::new());
 }
@@ -1758,7 +1761,8 @@ fn a_bot_hands_work_to_another_only_by_naming_it_and_a_chain_of_hand_offs_stops_
     let handed = texts(&succeed_say(&fx, &crew.group, "@Ann start"));
     assert_eq!(handed.len(), 3, "{handed:?}");
     assert_eq!(handed[2], ("Bob".to_string(), "The logs are clean.".to_string()));
-    assert!(typed_text(&crew.held[1]).contains("Message from Ann:"), "{}", typed_text(&crew.held[1]));
+    assert!(typed_text(&crew.held[1]).contains("Message from Ann, another bot"), "{}", typed_text(&crew.held[1]));
+    assert!(typed_text(&crew.held[1]).contains("> @Bob please check the logs"));
     let chat = succeeds(&fx, &["group", "history", &crew.group]);
     let messages = chat[1]["messages"].as_array().unwrap();
     assert_eq!(

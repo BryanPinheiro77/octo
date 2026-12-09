@@ -154,6 +154,8 @@ pub struct Summary {
     pub agent: AgentKind,
     pub enabled: bool,
     pub schedule: Schedule,
+    #[serde(default)]
+    pub manual_only: bool,
     pub next_due: Option<u64>,
     pub last: Option<LastRun>,
     pub running: bool,
@@ -230,6 +232,7 @@ impl Routine {
             agent: self.agent,
             enabled: self.enabled,
             schedule: self.schedule.clone(),
+            manual_only: false,
             next_due: self.next_due,
             last: self.history.first().map(|run| LastRun { at: run.at, agent: run.agent, result: run.result }),
             running: self.running(),

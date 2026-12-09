@@ -1011,7 +1011,7 @@ export const PT = {
   'Own folder': 'Própria pasta',
   'Each risky action shows up in the app and on your phone for a one-tap approval.': 'Cada ação arriscada aparece no app e no celular para você aprovar com um toque.',
   'Runs commands and edits files without asking. Use with care.': 'Roda comandos e edita arquivos sem perguntar. Use com cuidado.',
-  'Reads and writes inside the project folder and nowhere else.': 'Lê e escreve dentro da pasta do projeto e em nenhum outro lugar.',
+  'Reads and writes inside the project folder and nowhere else. It may ask before running commands.': 'Lê e escreve dentro da pasta do projeto e em nenhum outro lugar. Pode perguntar antes de rodar comandos.',
   'This agent cannot be kept inside its folder, so it asks before acting instead.': 'Este agente não pode ficar restrito à pasta dele, então ele pergunta antes de agir.',
   'Enter the cap in dollars, for example 5 or 2.50': 'Digite o limite em dólares, por exemplo 5 ou 2.50',
   'The daily cap must be more than zero': 'O limite diário precisa ser maior que zero',

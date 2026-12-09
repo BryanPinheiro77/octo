@@ -5856,6 +5856,11 @@ test('a bot color from the editor wins over the automatic one, and each mood cha
   const bot = { id: 1, avatarSeed: 'face-test', avatarColor: '#123abc' };
   assert.match(mascotSvg(bot, 'idle'), /fill="#123abc"/);
   assert.doesNotMatch(mascotSvg({ ...bot, avatarColor: undefined }, 'idle'), /#123abc/);
+  for (const hostile of ['red', '#12', '#123abcd', '"/><script>x</script>', "#123abc'onload='x", 7]) {
+    const drawn = mascotSvg({ ...bot, avatarColor: hostile }, 'working');
+    assert.equal(drawn, mascotSvg({ ...bot, avatarColor: undefined }, 'working'), `${hostile} falls back to the automatic color`);
+    assert.doesNotMatch(drawn, /script|onload/);
+  }
   const moods = Object.keys(FACES);
   assert.deepEqual(moods, ['idle', 'working', 'waiting', 'responded', 'failed', 'asleep']);
   assert.equal(new Set(moods.map((mood) => mascotSvg(bot, mood))).size, moods.length);

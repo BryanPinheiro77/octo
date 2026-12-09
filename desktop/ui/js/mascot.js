@@ -37,6 +37,12 @@ export function colorOf(seed) {
   return COLORS[fnv1a(`color:${seed}`) % COLORS.length];
 }
 
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+function colorFor(bot, seed) {
+  return typeof bot.avatarColor === 'string' && HEX_COLOR.test(bot.avatarColor) ? bot.avatarColor : colorOf(seed);
+}
+
 function frameOf(shape, face) {
   const key = `${shape}:${face}`;
   if (frames.has(key)) return frames.get(key);
@@ -64,7 +70,7 @@ function body(shape, face, color, mood) {
 
 export function mascotSvg(bot, mood = 'idle', size = 32) {
   const seed = seedOf(bot);
-  const color = bot.avatarColor || colorOf(seed);
+  const color = colorFor(bot, seed);
   const face = FACES[mood] ?? FACES.idle;
   const key = `${seed}|${color}|${mood}`;
   if (!drawn.has(key)) {
@@ -102,7 +108,7 @@ function lookOf(mood, aim) {
 
 export function mascotPlayer(bot, mood = 'idle') {
   const seed = seedOf(bot);
-  const color = bot.avatarColor || colorOf(seed);
+  const color = colorFor(bot, seed);
   const engine = new BotEngine(100, 'idle', SHAPES.get(silhouetteOf(seed)).radii, EXPRESSIONS.get(FACES[mood] ?? FACES.idle));
   const phase = (fnv1a(`phase:${seed}`) % PHASE_SPAN) / 10;
   const id = `mascot-live-${(serial += 1)}`;
