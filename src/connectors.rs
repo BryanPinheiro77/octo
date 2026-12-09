@@ -1,6 +1,16 @@
 use std::collections::HashSet;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
+
+pub mod connections;
+pub mod deliver;
+#[cfg(test)]
+pub(crate) mod fake;
+pub mod http;
+pub mod mcp_client;
+pub mod oauth;
+pub mod service;
 
 const CATALOG_JSON: &str = include_str!("connectors/catalog.json");
 const MAX_URL_LEN: usize = 2048;
@@ -67,6 +77,16 @@ pub enum Auth {
     None,
 }
 
+impl Auth {
+    pub fn label(self) -> &'static str {
+        match self {
+            Auth::Oauth => "oauth",
+            Auth::ApiKey => "api-key",
+            Auth::None => "none",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogEntry {
@@ -77,6 +97,26 @@ pub struct CatalogEntry {
     pub transport: Transport,
     pub auth: Auth,
     pub docs: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct ApiKey(String);
+
+impl ApiKey {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("***")
+    }
 }
 
 fn clean_id(id: &str) -> Result<(), String> {

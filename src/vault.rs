@@ -29,6 +29,10 @@ const TAG_LEN: usize = 16;
 const AAD: &[u8] = b"octo-vault/1";
 const PROBE_ACCOUNT: &str = "vault:probe";
 const MASK: &str = "***";
+const PART_PREFIX: &str = "octo-vault-parts/1:";
+const OS_CHUNK_BYTES: usize = 1_000;
+const MAX_PARTS: usize = 64;
+const TOO_MANY_PARTS: &str = "the secret is too long to keep";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
@@ -97,6 +101,7 @@ enum Store {
 pub struct Vault {
     store: Store,
     dir: PathBuf,
+    chunk: usize,
 }
 
 impl Vault {
@@ -122,7 +127,11 @@ impl Vault {
             }
             Err(err) => return Err(err),
         };
-        Ok(Self { store, dir })
+        let chunk = match store {
+            Store::Os(_) => OS_CHUNK_BYTES,
+            Store::File(_) => usize::MAX,
+        };
+        Ok(Self { store, dir, chunk })
     }
 
     pub fn backend(&self) -> Backend {
@@ -135,9 +144,25 @@ impl Vault {
     pub fn set(&self, name: &str, secret: &Secret) -> io::Result<()> {
         check_name(name)?;
         let _guard = self.lock()?;
-        match &self.store {
-            Store::Os(os) => os.set(name, secret)?,
-            Store::File(file) => file.set(name, secret)?,
+        let previous = self.part_count(name)?;
+        let kept = match split(secret.expose(), self.chunk) {
+            None => {
+                self.raw_set(name, secret)?;
+                0
+            }
+            Some(parts) => {
+                if parts.len() > MAX_PARTS {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, TOO_MANY_PARTS));
+                }
+                for (number, part) in parts.iter().enumerate() {
+                    self.raw_set(&part_name(name, number + 1), &Secret::new(part.as_str()))?;
+                }
+                self.raw_set(name, &Secret::new(format!("{PART_PREFIX}{}", parts.len())))?;
+                parts.len()
+            }
+        };
+        for number in kept + 1..=previous {
+            self.raw_delete(&part_name(name, number))?;
         }
         let mut index = self.read_index()?;
         if index.names.insert(name.to_string()) {
@@ -148,18 +173,22 @@ impl Vault {
 
     pub fn get(&self, name: &str) -> io::Result<Option<Secret>> {
         check_name(name)?;
-        match &self.store {
-            Store::Os(os) => os.get(name),
-            Store::File(file) => file.get(name),
+        match self.raw_get(name)? {
+            Some(head) if parts_of(head.expose()).is_some() => {
+                let _guard = self.lock()?;
+                self.read_parts(name)
+            }
+            other => Ok(other),
         }
     }
 
     pub fn delete(&self, name: &str) -> io::Result<()> {
         check_name(name)?;
         let _guard = self.lock()?;
-        match &self.store {
-            Store::Os(os) => os.delete(name)?,
-            Store::File(file) => file.delete(name)?,
+        let previous = self.part_count(name)?;
+        self.raw_delete(name)?;
+        for number in 1..=previous {
+            self.raw_delete(&part_name(name, number))?;
         }
         let mut index = self.read_index()?;
         if index.names.remove(name) {
@@ -170,6 +199,42 @@ impl Vault {
 
     pub fn list_names(&self) -> io::Result<Vec<String>> {
         Ok(self.read_index()?.names.into_iter().collect())
+    }
+
+    fn raw_set(&self, name: &str, secret: &Secret) -> io::Result<()> {
+        match &self.store {
+            Store::Os(os) => os.set(name, secret),
+            Store::File(file) => file.set(name, secret),
+        }
+    }
+
+    fn raw_get(&self, name: &str) -> io::Result<Option<Secret>> {
+        match &self.store {
+            Store::Os(os) => os.get(name),
+            Store::File(file) => file.get(name),
+        }
+    }
+
+    fn raw_delete(&self, name: &str) -> io::Result<()> {
+        match &self.store {
+            Store::Os(os) => os.delete(name),
+            Store::File(file) => file.delete(name),
+        }
+    }
+
+    fn part_count(&self, name: &str) -> io::Result<usize> {
+        Ok(self.raw_get(name)?.and_then(|head| parts_of(head.expose())).unwrap_or(0))
+    }
+
+    fn read_parts(&self, name: &str) -> io::Result<Option<Secret>> {
+        let Some(head) = self.raw_get(name)? else { return Ok(None) };
+        let Some(count) = parts_of(head.expose()) else { return Ok(Some(head)) };
+        let mut whole = String::new();
+        for number in 1..=count {
+            let part = self.raw_get(&part_name(name, number))?.ok_or_else(corrupt_parts)?;
+            whole.push_str(part.expose());
+        }
+        Ok(Some(Secret::new(whole)))
     }
 
     fn lock(&self) -> io::Result<relay::Presence> {
@@ -183,6 +248,35 @@ impl Vault {
     fn read_index(&self) -> io::Result<Index> {
         Ok(fsutil::read_json_opt(&self.index_path())?.unwrap_or_default())
     }
+}
+
+fn part_name(name: &str, number: usize) -> String {
+    format!("{name}#{number}")
+}
+
+fn parts_of(value: &str) -> Option<usize> {
+    let count = value.strip_prefix(PART_PREFIX)?.parse::<usize>().ok()?;
+    (1..=MAX_PARTS).contains(&count).then_some(count)
+}
+
+fn split(value: &str, chunk: usize) -> Option<Vec<String>> {
+    if value.len() <= chunk && !value.starts_with(PART_PREFIX) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    for ch in value.chars() {
+        if current.len() + ch.len_utf8() > chunk && !current.is_empty() {
+            parts.push(std::mem::take(&mut current));
+        }
+        current.push(ch);
+    }
+    parts.push(current);
+    Some(parts)
+}
+
+fn corrupt_parts() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "a part of the secret is missing")
 }
 
 fn check_name(name: &str) -> io::Result<()> {
@@ -488,6 +582,80 @@ mod tests {
         }
     }
 
+    fn small_chunks(home: &Home, chunk: usize) -> Vault {
+        let mut vault = file_vault(home);
+        vault.chunk = chunk;
+        vault
+    }
+
+    #[test]
+    fn a_long_secret_is_split_across_parts_and_joined_back() {
+        let home = temp_home("parts");
+        let vault = small_chunks(&home, 10);
+        let long = "token-é-".repeat(40);
+        vault.set("connector:a:access_token", &Secret::new(long.clone())).unwrap();
+        assert_eq!(vault.get("connector:a:access_token").unwrap().unwrap().expose(), long);
+        assert!(vault.raw_get("connector:a:access_token#1").unwrap().is_some());
+        assert_eq!(vault.list_names().unwrap(), vec!["connector:a:access_token"]);
+        let again = small_chunks(&home, 10);
+        assert_eq!(again.get("connector:a:access_token").unwrap().unwrap().expose(), long);
+    }
+
+    #[test]
+    fn replacing_a_long_secret_with_a_short_one_drops_the_old_parts() {
+        let home = temp_home("shrink");
+        let vault = small_chunks(&home, 10);
+        vault.set("a", &Secret::new("x".repeat(95))).unwrap();
+        assert!(vault.raw_get("a#10").unwrap().is_some());
+        vault.set("a", &Secret::new("y".repeat(25))).unwrap();
+        assert_eq!(vault.get("a").unwrap().unwrap().expose(), "y".repeat(25));
+        assert!(vault.raw_get("a#3").unwrap().is_some());
+        assert!(vault.raw_get("a#4").unwrap().is_none());
+        vault.set("a", &Secret::new("short")).unwrap();
+        assert_eq!(vault.get("a").unwrap().unwrap().expose(), "short");
+        assert!(vault.raw_get("a#1").unwrap().is_none());
+    }
+
+    #[test]
+    fn deleting_a_long_secret_removes_every_part() {
+        let home = temp_home("delete-parts");
+        let vault = small_chunks(&home, 10);
+        vault.set("a", &Secret::new("z".repeat(55))).unwrap();
+        vault.delete("a").unwrap();
+        assert_eq!(vault.get("a").unwrap(), None);
+        for number in 1..=6 {
+            assert!(vault.raw_get(&part_name("a", number)).unwrap().is_none());
+        }
+        assert!(vault.list_names().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_secret_that_looks_like_a_parts_marker_still_round_trips() {
+        let home = temp_home("marker");
+        let vault = file_vault(&home);
+        let tricky = format!("{PART_PREFIX}3");
+        vault.set("a", &Secret::new(tricky.clone())).unwrap();
+        assert_eq!(vault.get("a").unwrap().unwrap().expose(), tricky);
+    }
+
+    #[test]
+    fn a_missing_part_fails_cleanly() {
+        let home = temp_home("lost-part");
+        let vault = small_chunks(&home, 10);
+        vault.set("a", &Secret::new("q".repeat(35))).unwrap();
+        vault.raw_delete("a#2").unwrap();
+        assert_eq!(vault.get("a").unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_secret_beyond_the_part_limit_is_refused() {
+        let home = temp_home("too-long");
+        let vault = small_chunks(&home, 1);
+        let err = vault.set("a", &Secret::new("x".repeat(MAX_PARTS + 1))).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(vault.get("a").unwrap(), None);
+    }
+
     #[test]
     fn the_connector_name_is_namespaced() {
         assert_eq!(connector_name("github", "token"), "connector:github:token");
@@ -538,6 +706,12 @@ mod tests {
             vault.set(&name, &Secret::new("two"))?;
             assert_eq!(vault.get(&name)?.unwrap().expose(), "two");
             assert_eq!(vault.list_names()?, vec![name.clone()]);
+            let long = "tok-".repeat(1_500);
+            vault.set(&name, &Secret::new(long.clone()))?;
+            assert_eq!(vault.get(&name)?.unwrap().expose(), long);
+            assert_eq!(vault.list_names()?, vec![name.clone()]);
+            vault.set(&name, &Secret::new("three"))?;
+            assert_eq!(vault.get(&name)?.unwrap().expose(), "three");
             Ok(())
         })();
         vault.delete(&name).unwrap();

@@ -115,7 +115,11 @@ pub struct BotAdd {
     manual: bool,
     #[arg(long, value_name = "USD", value_parser = usd_micros, help = "Daily spending cap in dollars, for example 2.50")]
     cap: Option<u64>,
-    #[arg(long, value_delimiter = ',', help = "Reserved for connectors (coming soon); the names are kept")]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        help = "Connectors the bot can use, by id (see connector list); repeat or separate with commas"
+    )]
     connector: Vec<String>,
     #[arg(long, default_value = "skip", value_parser = missed, help = "When a run was missed: run it on open or skip it")]
     missed: Missed,
@@ -156,10 +160,10 @@ pub struct BotEdit {
         long,
         value_delimiter = ',',
         conflicts_with = "no_connectors",
-        help = "Reserved for connectors (coming soon)"
+        help = "Connectors the bot can use, by id (see connector list)"
     )]
     connector: Vec<String>,
-    #[arg(long, help = "Remove every reserved connector name")]
+    #[arg(long, help = "Take every connector away from the bot")]
     no_connectors: bool,
     #[arg(long, value_parser = missed)]
     missed: Option<Missed>,

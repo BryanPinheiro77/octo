@@ -7,6 +7,8 @@ use crate::botchat;
 use crate::bots::{self, Autonomy, AvatarStyle, Triggers};
 use crate::chat::ChatItem;
 use crate::config::DEFAULT_PLAN_WARN_PERCENT;
+use crate::connectors::connections::ConnectionView;
+use crate::connectors::{ApiKey, Auth, CatalogEntry};
 use crate::folders::{MakeProblem, PlaceKind};
 use crate::groupchat;
 use crate::groups;
@@ -457,6 +459,31 @@ pub enum PhoneMsg {
     OrchestratorActivity {
         before: Option<u64>,
     },
+    Connectors,
+    ConnectConnector {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        auth: Option<Auth>,
+        #[serde(default)]
+        api_key: Option<ApiKey>,
+        #[serde(default)]
+        header: Option<String>,
+    },
+    DisconnectConnector {
+        id: String,
+    },
+    SetConnectorEnabled {
+        id: String,
+        enabled: bool,
+    },
+    TestConnector {
+        id: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -665,6 +692,18 @@ pub enum BridgeMsg {
     OrchestratorActivity {
         items: Vec<ActivityEntry>,
         next: Option<u64>,
+    },
+    Connectors {
+        catalog: Vec<CatalogEntry>,
+        connections: Vec<ConnectionView>,
+    },
+    ConnectorLogin {
+        id: String,
+        url: String,
+    },
+    ConnectorTest {
+        id: String,
+        tools: usize,
     },
 }
 
@@ -1266,6 +1305,35 @@ mod tests {
             (r#"{"type":"toggleRoutine","id":2,"enabled":false}"#, PhoneMsg::ToggleRoutine { id: 2, enabled: false }),
             (r#"{"type":"runRoutine","id":2}"#, PhoneMsg::RunRoutine { id: 2 }),
             (r#"{"type":"bots"}"#, PhoneMsg::Bots),
+            (r#"{"type":"connectors"}"#, PhoneMsg::Connectors),
+            (
+                r#"{"type":"connectConnector","id":"github"}"#,
+                PhoneMsg::ConnectConnector {
+                    id: Some("github".into()),
+                    url: None,
+                    name: None,
+                    auth: None,
+                    api_key: None,
+                    header: None,
+                },
+            ),
+            (
+                r#"{"type":"connectConnector","url":"https://x.example.com/mcp","name":"Mine","auth":"api_key","apiKey":"k","header":"X-Key"}"#,
+                PhoneMsg::ConnectConnector {
+                    id: None,
+                    url: Some("https://x.example.com/mcp".into()),
+                    name: Some("Mine".into()),
+                    auth: Some(Auth::ApiKey),
+                    api_key: Some(ApiKey::new("k")),
+                    header: Some("X-Key".into()),
+                },
+            ),
+            (r#"{"type":"disconnectConnector","id":"github"}"#, PhoneMsg::DisconnectConnector { id: "github".into() }),
+            (
+                r#"{"type":"setConnectorEnabled","id":"github","enabled":false}"#,
+                PhoneMsg::SetConnectorEnabled { id: "github".into(), enabled: false },
+            ),
+            (r#"{"type":"testConnector","id":"github"}"#, PhoneMsg::TestConnector { id: "github".into() }),
             (r#"{"type":"bot","id":2}"#, PhoneMsg::Bot { id: 2 }),
             (
                 r#"{"type":"saveBot","bot":{"name":"Nightly","instructions":"update deps","agent":"claude","folder":"/w"}}"#,
@@ -1711,6 +1779,56 @@ mod tests {
             schedule,
             missed,
         }
+    }
+
+    #[test]
+    fn an_api_key_in_a_request_is_masked_when_the_request_is_printed() {
+        let message = PhoneMsg::ConnectConnector {
+            id: Some("github".into()),
+            url: None,
+            name: None,
+            auth: Some(Auth::ApiKey),
+            api_key: Some(ApiKey::new("sk-very-secret")),
+            header: None,
+        };
+        assert!(!format!("{message:?}").contains("sk-very-secret"));
+    }
+
+    #[test]
+    fn the_connector_list_carries_the_catalog_and_the_connections_without_any_secret() {
+        let catalog = crate::connectors::load().unwrap();
+        let connection = ConnectionView {
+            id: "github".into(),
+            name: "GitHub".into(),
+            url: "https://api.githubcopilot.com/mcp/".into(),
+            transport: crate::connectors::Transport::StreamableHttp,
+            auth: Auth::Oauth,
+            status: crate::connectors::connections::Status::NeedsLogin,
+            header: None,
+            scopes: vec!["repo".into()],
+            expires_at: Some(9),
+            created_at: 1,
+            updated_at: 2,
+        };
+        let listed = BridgeMsg::Connectors { catalog: catalog.clone(), connections: vec![connection] };
+        let value = serde_json::to_value(&listed).unwrap();
+        assert_eq!(value["type"], "connectors");
+        assert_eq!(value["connections"][0]["status"], "needs_login");
+        assert_eq!(value["connections"][0]["expiresAt"], 9);
+        assert_eq!(value["catalog"].as_array().unwrap().len(), catalog.len());
+        let text = value.to_string();
+        assert!(!text.contains("token") && !text.contains("secret") && !text.contains("apiKey"));
+        assert_eq!(serde_json::from_value::<BridgeMsg>(value).unwrap(), listed);
+        let login = serde_json::to_value(BridgeMsg::ConnectorLogin {
+            id: "github".into(),
+            url: "https://a.example.com/x".into(),
+        });
+        assert_eq!(
+            login.unwrap(),
+            serde_json::json!({ "type": "connectorLogin", "id": "github", "url": "https://a.example.com/x" })
+        );
+        let tested = serde_json::to_value(BridgeMsg::ConnectorTest { id: "github".into(), tools: 12 });
+        assert_eq!(tested.unwrap(), serde_json::json!({ "type": "connectorTest", "id": "github", "tools": 12 }));
     }
 
     fn bot_draft() -> bots::Draft {

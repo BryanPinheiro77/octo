@@ -11,6 +11,7 @@ use crate::bots::{self, Autonomy};
 use crate::chat::ChatItem;
 use crate::cli::print_json;
 use crate::commands::manage::describe;
+use crate::connectors::connections::ConnectionView;
 use crate::groupchat;
 use crate::prices::format_usd;
 use crate::pwa::actions;
@@ -303,6 +304,17 @@ fn print_bot(bot: &BotView, now: u64) {
     bot.history.iter().for_each(|run| println!("  {}", describe_run(run, now)));
 }
 
+fn describe_connection(connection: &ConnectionView) -> String {
+    format!(
+        "{:<14} {:<12} {:<8} {} {}",
+        connection.id,
+        connection.status.label(),
+        connection.auth.label(),
+        connection.name,
+        connection.url
+    )
+}
+
 fn print_readable(reply: &BridgeMsg) -> bool {
     match reply {
         BridgeMsg::Bots { bots } => {
@@ -338,6 +350,17 @@ fn print_readable(reply: &BridgeMsg) -> bool {
             }
             messages.iter().for_each(describe_message);
         }
+        BridgeMsg::Connectors { connections, .. } => {
+            if connections.is_empty() {
+                println!("no connectors are connected");
+            }
+            connections.iter().for_each(|connection| println!("{}", describe_connection(connection)));
+        }
+        BridgeMsg::ConnectorLogin { url, .. } => println!(
+            "sign in at this address:
+{url}"
+        ),
+        BridgeMsg::ConnectorTest { id, tools } => println!("{id}: {tools} tools"),
         BridgeMsg::Usage { entries } => {
             if entries.is_empty() {
                 println!("no provider is signed in");

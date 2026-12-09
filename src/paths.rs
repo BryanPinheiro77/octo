@@ -158,6 +158,14 @@ impl Home {
         self.agent_dir(id).join("qwen-settings.json")
     }
 
+    pub fn mcp_file(&self, id: AgentId) -> PathBuf {
+        self.agent_dir(id).join("mcp.json")
+    }
+
+    pub fn mcp_env_file(&self, id: AgentId) -> PathBuf {
+        self.agent_dir(id).join("mcp-env.json")
+    }
+
     pub fn plugin_file(&self, id: AgentId) -> PathBuf {
         self.agent_dir(id).join("octo-plugin.js")
     }

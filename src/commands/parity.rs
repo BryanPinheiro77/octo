@@ -117,6 +117,11 @@ const PARITY: &[(&str, Parity)] = &[
     ("OrchestratorInstructions", Parity::Command(&["orchestrator", "instructions", "show"])),
     ("OrchestratorSaveInstructions", Parity::Command(&["orchestrator", "instructions", "save", "text"])),
     ("OrchestratorActivity", Parity::Command(&["orchestrator", "activity"])),
+    ("Connectors", Parity::Command(&["connector", "list"])),
+    ("ConnectConnector", Parity::Command(&["connector", "add", "github"])),
+    ("DisconnectConnector", Parity::Command(&["connector", "rm", "github"])),
+    ("SetConnectorEnabled", Parity::Command(&["connector", "enable", "github"])),
+    ("TestConnector", Parity::Command(&["connector", "test", "github"])),
 ];
 
 fn variants() -> Vec<String> {

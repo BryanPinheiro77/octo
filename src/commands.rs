@@ -16,6 +16,7 @@ use crate::search::Want;
 use crate::spend::MAX_PERIOD_DAYS;
 
 mod bot;
+mod connector;
 mod device;
 mod group;
 mod local;
@@ -25,6 +26,7 @@ mod orchestrate;
 mod parity;
 
 use bot::BotCommand;
+use connector::ConnectorCommand;
 use device::DeviceCommand;
 use group::GroupCommand;
 use local::{AgentsCommand, DefenderCommand, Local, SettingsCommand};
@@ -477,6 +479,11 @@ pub enum Remote {
         #[command(subcommand)]
         command: BotCommand,
     },
+    #[command(about = "Connect apps and MCP servers for bots (delivered to claude, codex, opencode and kilo agents)")]
+    Connector {
+        #[command(subcommand)]
+        command: ConnectorCommand,
+    },
     #[command(about = "Manage groups of bots that answer together")]
     Group {
         #[command(subcommand)]
@@ -615,6 +622,7 @@ impl Remote {
                 PhoneMsg::Trust { cwd: place.folder(&cwd)?, command }
             }
             Remote::Bot { command } => return command.request(place),
+            Remote::Connector { command } => return command.request(),
             Remote::Group { command } => return command.request(),
             Remote::Routine { command } => return command.request(place),
             Remote::Profile { command } => return command.request(),

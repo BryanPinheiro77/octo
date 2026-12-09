@@ -8,9 +8,12 @@ use std::time::{Duration, Instant};
 
 use crate::botchat::{self, Status};
 use crate::bots::{self, Autonomy, Bot};
+use crate::browser;
 use crate::chat::{self, ChatPage};
 use crate::cli::DEFAULT_SIZE;
 use crate::client;
+use crate::connectors::service;
+use crate::connectors::{self, ApiKey, Auth};
 use crate::groupchat;
 use crate::groups;
 use crate::handoff::{self, Handoff};
@@ -214,6 +217,41 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
             Ok(()) => send_bot_chat(hub, id, None, reply),
             Err(problem) => notice(reply, Tone::Warn, problem),
         },
+        PhoneMsg::Connectors => send_connectors(hub, reply),
+        PhoneMsg::ConnectConnector { id, url, name, auth, api_key, header } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            let target = ConnectTarget { id, url, name, auth, api_key, header };
+            spawn("orkai-connector-add", move || connect_connector(&hub, target, reply));
+        }
+        PhoneMsg::DisconnectConnector { id } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-connector-rm", move || {
+                let home = hub.store().home();
+                match service::open_vault(home).and_then(|vault| service::disconnect(home, &vault, &id)) {
+                    Ok(()) => send_connectors(&hub, &reply),
+                    Err(problem) => notice(&reply, Tone::Warn, problem),
+                }
+            });
+        }
+        PhoneMsg::SetConnectorEnabled { id, enabled } => {
+            let home = hub.store().home();
+            match service::open_vault(home).and_then(|vault| service::set_enabled(home, &vault, &id, enabled)) {
+                Ok(_) => send_connectors(hub, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::TestConnector { id } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-connector-test", move || {
+                let home = hub.store().home();
+                match service::open_vault(home).and_then(|vault| service::test(home, &vault, &id)) {
+                    Ok(tools) => {
+                        let _ = reply.send(Event::Reply(BridgeMsg::ConnectorTest { id, tools }));
+                    }
+                    Err(problem) => notice(&reply, Tone::Warn, problem),
+                }
+            });
+        }
         PhoneMsg::Groups => {
             let _ = reply.send(Event::Reply(BridgeMsg::Groups { groups: hub.group_views() }));
         }
@@ -328,6 +366,49 @@ pub fn call(hub: &Arc<Hub>, id: u64, message: PhoneMsg, reply: &Sender<Event>, r
         }
         let _ = reply.send(Event::Reply(BridgeMsg::Done { id, tagged: true }));
     });
+}
+
+fn send_connectors(hub: &Hub, reply: &Sender<Event>) {
+    let catalog = connectors::load().unwrap_or_default();
+    let connections = service::views(hub.store().home());
+    let _ = reply.send(Event::Reply(BridgeMsg::Connectors { catalog, connections }));
+}
+
+struct ConnectTarget {
+    id: Option<String>,
+    url: Option<String>,
+    name: Option<String>,
+    auth: Option<Auth>,
+    api_key: Option<ApiKey>,
+    header: Option<String>,
+}
+
+fn connect_connector(hub: &Hub, target: ConnectTarget, reply: Sender<Event>) {
+    let home = hub.store().home();
+    let resolved = service::resolve(home, target.id.as_deref(), target.url.as_deref(), target.name.as_deref());
+    let outcome = resolved.and_then(|resolved| {
+        let auth = target.auth.unwrap_or(if target.api_key.is_some() { Auth::ApiKey } else { resolved.auth });
+        if auth == Auth::Oauth {
+            return service::begin_login(resolved).map(Some);
+        }
+        let vault = service::open_vault(home)?;
+        service::connect_without_login(home, &vault, &resolved, auth, target.api_key.as_ref(), target.header.as_deref())
+            .map(|_| None)
+    });
+    match outcome {
+        Ok(None) => send_connectors(hub, &reply),
+        Ok(Some(pending)) => {
+            let url = pending.url().to_string();
+            let _ =
+                reply.send(Event::Reply(BridgeMsg::ConnectorLogin { id: pending.id().to_string(), url: url.clone() }));
+            drop(reply);
+            browser::open(url);
+            if let Ok(vault) = service::open_vault(home) {
+                let _ = service::finish_login(home, &vault, pending, None, service::LOGIN_TIMEOUT);
+            }
+        }
+        Err(problem) => notice(&reply, Tone::Warn, problem),
+    }
 }
 
 fn send_bot(hub: &Hub, id: u64, reply: &Sender<Event>) {
@@ -830,7 +911,11 @@ fn launch_bot(hub: &Hub, bot: &Bot, session: String, name: String, task: String)
         profile: None,
     };
     let mut launch = prepare_named(hub, request, Some(name))?;
-    launch.choice.access = Some(BotAccess { level, memory: bot.memory.then(|| bot.memory_dir(hub.store().home())) });
+    launch.choice.access = Some(BotAccess {
+        level,
+        memory: bot.memory.then(|| bot.memory_dir(hub.store().home())),
+        connectors: bot.connectors.clone(),
+    });
     launch.run(hub).map_err(|err| format!("could not start the agent: {err}"))
 }
 

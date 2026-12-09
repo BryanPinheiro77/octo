@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use crate::connectors::deliver;
 use crate::fsutil;
 use crate::hooks::HookInbox;
 use crate::launch;
@@ -273,6 +274,7 @@ pub fn diag(home: &Home, id: AgentId, message: &str) {
 
 fn record_failure(home: &Home, id: AgentId, error: String) -> io::Result<()> {
     diag(home, id, &error);
+    deliver::cleanup(home, id);
     fsutil::write_json_atomic(&home.exit_file(id), &ExitInfo { code: None, error: Some(error), at_ms: now_ms() })
 }
 
@@ -290,7 +292,8 @@ fn build_command(spec: &LaunchSpec) -> CommandBuilder {
 }
 
 pub fn run(home: &Home, id: AgentId) -> io::Result<()> {
-    let spec: LaunchSpec = fsutil::read_json(&home.launch_file(id))?;
+    let mut spec: LaunchSpec = fsutil::read_json(&home.launch_file(id))?;
+    spec.env.extend(deliver::secret_env(home, id));
     fsutil::remove_file_if_exists(&home.exit_file(id))?;
     let started_at = now_ms();
     let size = TermSize::new(spec.rows, spec.cols);
@@ -409,6 +412,7 @@ fn finish(shared: &Arc<Shared>, info: ExitInfo) {
     if let Some(log) = lock(&shared.log).as_mut() {
         let _ = log.flush();
     }
+    deliver::cleanup(&shared.home, shared.agent_id);
     if let Err(err) = fsutil::write_json_atomic(&shared.home.exit_file(shared.agent_id), &info) {
         shared.diag(&format!("could not record exit: {err}"));
     }
