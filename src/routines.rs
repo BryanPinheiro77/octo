@@ -86,6 +86,7 @@ pub enum RunResult {
     Failed,
     SkippedRunning,
     SkippedCap,
+    SkippedCheck,
 }
 
 impl RunResult {
@@ -94,10 +95,20 @@ impl RunResult {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RunTrigger {
+    Manual,
+    Schedule,
+    Webhook,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
     pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<RunTrigger>,
     #[serde(default)]
     pub agent: Option<AgentId>,
     pub result: RunResult,
@@ -119,6 +130,7 @@ impl Run {
     pub(crate) fn started(at: u64) -> Self {
         Run {
             at,
+            trigger: None,
             agent: None,
             result: RunResult::Running,
             note: String::new(),

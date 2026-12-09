@@ -9,7 +9,29 @@ export const LIMITS = {
   targetLength: 2048,
 };
 
+export const HOOK_LIMITS = {
+  bodyBytes: 256 * 1024,
+  perMinute: 30,
+  windowMs: 60 * 1000,
+  timeoutMs: 15000,
+  answerBytes: 4096,
+  tracked: 10000,
+};
+
 export const HEALTH_BODY = 'octo-relay';
+const HOOK = /^\/hook\/([0-9a-f]{32})$/;
+const HOOK_HEADERS = [
+  'content-type',
+  'user-agent',
+  'x-github-event',
+  'x-github-delivery',
+  'x-hub-signature-256',
+  'stripe-signature',
+  'x-request-id',
+  'authorization',
+];
+const ANSWER_HEADERS = ['content-type', 'retry-after'];
+const PASSED = new Set([202, 400, 401, 404, 409, 411, 413, 429]);
 const ID = /^[0-9a-f]{32}$/;
 const TOKEN = /^[0-9a-f]{64}$/;
 const TUNNEL = /^https:\/\/[a-z0-9]+(-[a-z0-9]+)*\.trycloudflare\.com$/;
@@ -176,4 +198,87 @@ export function respond(registry, config, request) {
   }
   if (reads && path === ASK) return ask(registry, config, request);
   return text(404, 'not found');
+}
+
+export function hookOf(request, config) {
+  if (request.method !== 'POST') return null;
+  const computer = computerOf(hostOf(request.host), config.zone);
+  const hook = HOOK.exec(pathOf(request.target));
+  return computer && hook ? { computer, hook: hook[1] } : null;
+}
+
+export class HookLimiter {
+  constructor(limits = HOOK_LIMITS) {
+    this.limits = limits;
+    this.hits = new Map();
+  }
+
+  allow(computer, now) {
+    if (this.hits.size >= this.limits.tracked) {
+      for (const [id, times] of this.hits) if (now - times[times.length - 1] >= this.limits.windowMs) this.hits.delete(id);
+    }
+    const times = (this.hits.get(computer) || []).filter(at => now - at < this.limits.windowMs);
+    if (times.length >= this.limits.perMinute) {
+      this.hits.set(computer, times);
+      return Math.max(1, Math.ceil((this.limits.windowMs - (now - times[0])) / 1000));
+    }
+    times.push(now);
+    this.hits.set(computer, times);
+    return 0;
+  }
+}
+
+export function hookHeaders(received) {
+  const sent = { 'x-octo-relay': '1' };
+  for (const name of HOOK_HEADERS) {
+    const value = received[name];
+    if (typeof value === 'string' && value && !/[\r\n]/.test(value)) sent[name] = value;
+  }
+  return sent;
+}
+
+export async function send(url, { method, headers, body, timeoutMs = HOOK_LIMITS.timeoutMs, limit = HOOK_LIMITS.answerBytes }) {
+  const response = await fetch(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+  const chunks = [];
+  let size = 0;
+  if (response.body) {
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > limit) break;
+      chunks.push(chunk);
+    }
+  }
+  const headersOut = {};
+  for (const name of ANSWER_HEADERS) {
+    const value = response.headers.get(name);
+    if (value) headersOut[name] = value;
+  }
+  return { status: response.status, headers: headersOut, body: Buffer.concat(chunks) };
+}
+
+function offline() {
+  return text(503, 'the computer is not reachable right now');
+}
+
+export async function forward(registry, limiter, request, hook, transport = send) {
+  const computer = registry.find(hook.computer);
+  if (!computer) return text(404, 'no computer lives at this address');
+  const wait = limiter.allow(hook.computer, request.now);
+  if (wait) return { status: 429, headers: { ...TEXT, 'Retry-After': String(wait) }, body: 'too many calls, try again shortly' };
+  let answer;
+  try {
+    answer = await transport(`${computer.url}/hook/${hook.hook}`, {
+      method: 'POST',
+      headers: hookHeaders(request.headers || {}),
+      body: request.raw,
+      timeoutMs: limiter.limits.timeoutMs,
+      limit: limiter.limits.answerBytes,
+    });
+  } catch (error) {
+    if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) return text(504, 'the computer took too long to answer');
+    return offline();
+  }
+  if (answer.status >= 500) return offline();
+  if (!PASSED.has(answer.status)) return text(502, 'the computer gave an answer the relay does not pass on');
+  return { status: answer.status, headers: { ...TEXT, ...answer.headers }, body: answer.body };
 }

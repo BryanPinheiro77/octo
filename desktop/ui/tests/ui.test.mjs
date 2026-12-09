@@ -6116,6 +6116,11 @@ test('the daily cap is typed in dollars and sent in exact micro-dollars', async 
   assert.equal(capText(null), '');
   const form = { ...emptyForm('claude', '/w'), name: 'a', instructions: 'go', cap: '2.50' };
   assert.equal(draftOf(form).dailyCap, 2_500_000);
+  assert.equal(draftOf(form).check, null);
+  const check = { command: './watch.sh', timeoutSecs: 60 };
+  const { formOf } = await import('../js/bots.js');
+  const bot = { ...form, triggers: { manual: true, schedules: [] }, dailyCap: null, check };
+  assert.deepEqual(draftOf(formOf(bot)).check, check, 'editing a bot in the app keeps the check set from the command line');
 });
 
 test('the bot form is validated with the same limits as the core, and names the field to focus', async () => {
@@ -6161,7 +6166,7 @@ test('every bot action is one message of the protocol and a draft carries every 
   assert.deepEqual(bots.avatarMessage(3, { seed: 's', color: null, style: 'flat' }), { type: 'setBotAvatar', id: 3, seed: 's', color: null, style: 'flat' });
   const form = bots.formOf(botView());
   const draft = bots.saveBotMessage(form).bot;
-  assert.deepEqual(Object.keys(draft).sort(), ['agent', 'autonomy', 'connectors', 'dailyCap', 'effort', 'folder', 'instructions', 'memory', 'missed', 'model', 'name', 'triggers']);
+  assert.deepEqual(Object.keys(draft).sort(), ['agent', 'autonomy', 'check', 'connectors', 'dailyCap', 'effort', 'folder', 'instructions', 'memory', 'missed', 'model', 'name', 'triggers']);
   assert.deepEqual(bots.updateBotMessage(1, form), { type: 'updateBot', id: 1, bot: draft });
   assert.deepEqual(draft.triggers, { manual: true, schedules: [{ kind: 'daily', at: 540 }] });
   assert.deepEqual(bots.draftOf({ ...form, scheduled: false }).triggers, { manual: true, schedules: [] });
@@ -6200,13 +6205,14 @@ test('the bot list line, schedule summary and run totals read the view of the co
     { at: NOW - 1000, result: 'done', cost: 2_000_000 },
     { at: NOW - 2000, result: 'failed', cost: 0, unpriced: true },
     { at: NOW - 3000, result: 'skippedCap' },
+    { at: NOW - 3500, result: 'skippedCheck' },
     { at: NOW - 40 * 86_400_000, result: 'done', cost: 9_000_000 },
   ];
   const totals = bots.runTotals(botView({ history }), NOW);
-  assert.equal(totals.runs, 4);
+  assert.equal(totals.runs, 5);
   assert.equal(totals.done, 2);
   assert.equal(totals.failed, 1);
-  assert.equal(totals.skipped, 1);
+  assert.equal(totals.skipped, 2);
   assert.equal(totals.cost, 2_000_000, 'only the last 30 days count');
   assert.equal(totals.unpriced, true);
   assert.equal(bots.needsCount([botView(), botView({ id: 2, waiting: 1 })]), 1);

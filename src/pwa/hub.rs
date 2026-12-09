@@ -13,6 +13,7 @@ use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 
 use crate::botchat::{self, Status as ChatStatus};
+use crate::botcheck;
 use crate::bots::{self, AvatarStyle, Bot, Bots, Outcome};
 use crate::chat;
 use crate::client::{self, Connection};
@@ -34,9 +35,10 @@ use crate::prices::Prices;
 use crate::profiles::{self, Profile, Profiles};
 use crate::protocol::{ClientMsg, HolderMsg};
 use crate::pullrequest::{self, PrState, Problem, Runner, Status, System};
+use crate::pwa::hook;
 use crate::pwa::protocol::{
     AgentView, BotView, BridgeMsg, ChangeCount, HandoffView, Overview, PhoneMsg, PrView, ProfileLink, RoutineAlertView,
-    RoutineLink, RunView, SessionView, SubagentView, Tone, UsageEntry, UsageWindow,
+    RoutineLink, RunView, SessionView, SubagentView, Tone, UsageEntry, UsageWindow, WebhookAction,
 };
 use crate::pwa::push;
 use crate::queue::{self, Queue};
@@ -860,15 +862,40 @@ impl Hub {
     }
 
     pub fn run_routine_now(self: &Arc<Self>, id: u64) -> Result<(), String> {
-        self.run_bot_now(id, None)
+        self.run_bot_now(id, false, None)
     }
 
-    pub fn run_bot_now(self: &Arc<Self>, id: u64, reply: Option<Sender<Event>>) -> Result<(), String> {
+    pub fn run_bot_now(
+        self: &Arc<Self>,
+        id: u64,
+        skip_check: bool,
+        reply: Option<Sender<Event>>,
+    ) -> Result<(), String> {
         let now = now_ms();
         let spent = bots::spent_by_capped(self.store.home(), &self.bots(), now, &local_offset_ms, |bot| bot.id == id);
-        let claimed = self.change_bots(|bots| bots.claim_now(id, now, &spent))?;
+        let mut claimed = self.change_bots(|bots| bots.claim_now(id, now, &spent))?;
+        if skip_check {
+            claimed.check = None;
+        }
         self.start_routine(claimed, now, reply);
         Ok(())
+    }
+
+    pub fn run_bot_hook(self: &Arc<Self>, hook_id: &str, payload: &str) -> Result<u64, String> {
+        let now = now_ms();
+        let id = self.bots().find_hook(hook_id).map(|bot| bot.id).ok_or_else(|| bots::UNKNOWN.to_string())?;
+        let spent = bots::spent_by_capped(self.store.home(), &self.bots(), now, &local_offset_ms, |bot| bot.id == id);
+        let mut claimed = self.change_bots(|bots| bots.claim_hook(hook_id, now, &spent))?;
+        claimed.instructions = hook::with_payload(&claimed.instructions, payload);
+        self.start_routine(claimed, now, None);
+        Ok(now)
+    }
+
+    pub fn set_bot_webhook(&self, id: u64, action: WebhookAction) -> Result<Option<String>, String> {
+        let enable = action != WebhookAction::Off;
+        let token = bots::set_webhook(self.store.home(), id, enable, action == WebhookAction::Rotate)?;
+        self.nudge();
+        Ok(token)
     }
 
     pub fn bot_view(&self, id: u64) -> Option<BotView> {
@@ -905,12 +932,14 @@ impl Hub {
             triggers: bot.triggers.clone(),
             connectors: bot.connectors.clone(),
             daily_cap: bot.daily_cap,
+            check: bot.check.clone(),
             spent_today: spent.cost,
             unpriced_today: spent.unpriced,
             avatar_seed: bot.avatar_seed.clone(),
             avatar_color: bot.avatar_color.clone(),
             avatar_style: bot.avatar_style,
             paused_until: bot.paused_until.filter(|until| *until > now),
+            webhook: bot.webhook.as_ref().map(|webhook| hook::view(self.store.home(), webhook)),
             enabled: bot.enabled,
             missed: bot.missed,
             next_due: bot.next_due,
@@ -1210,15 +1239,27 @@ impl Hub {
         let hub = Arc::clone(self);
         crate::pwa::actions::spawn("orkai-routine", move || {
             let home = hub.store.home();
-            let told = match crate::pwa::actions::start_bot(&hub, &bot, at) {
-                Ok(record) => {
-                    let warning = record.access.as_ref().map(|access| access.notes.join("; ")).unwrap_or_default();
-                    let _ = bots::attach(home, bot.id, at, record.id, &warning);
-                    (Tone::Success, format!("{} started as agent #{}", bot.name, record.id))
+            let mut bot = bot;
+            let told = match botcheck::run(home, &bot) {
+                Err(outcome) => {
+                    let _ = bots::conclude(home, bot.id, at, &outcome);
+                    let tone = if outcome.result.is_failure() { Tone::Error } else { Tone::Info };
+                    (tone, format!("{}: {}", bot.name, outcome.note))
                 }
-                Err(problem) => {
-                    let _ = bots::fail(home, bot.id, at, &problem);
-                    (Tone::Error, problem)
+                Ok(found) => {
+                    bot.instructions = botcheck::with_found(&bot.instructions, &found);
+                    match crate::pwa::actions::start_bot(&hub, &bot, at) {
+                        Ok(record) => {
+                            let access = record.access.as_ref();
+                            let warning = access.map(|access| access.notes.join("; ")).unwrap_or_default();
+                            let _ = bots::attach(home, bot.id, at, record.id, &warning);
+                            (Tone::Success, format!("{} started as agent #{}", bot.name, record.id))
+                        }
+                        Err(problem) => {
+                            let _ = bots::fail(home, bot.id, at, &problem);
+                            (Tone::Error, problem)
+                        }
+                    }
                 }
             };
             hub.raise_routine_alerts();

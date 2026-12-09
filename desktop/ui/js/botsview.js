@@ -424,6 +424,7 @@ function runRows(bot) {
 function runStatus(run) {
   if (run.result === 'skippedCap') return t('Skipped · over cap');
   if (run.result === 'skippedRunning') return t('Skipped · still running');
+  if (run.result === 'skippedCheck') return t('Skipped · nothing new');
   return { done: t('Done'), passed: t('Done'), testsFailed: t('Tests failed'), failed: t('Failed'), running: t('Running') }[run.result] || '';
 }
 

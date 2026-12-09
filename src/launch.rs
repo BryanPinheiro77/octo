@@ -326,6 +326,7 @@ pub fn command_output(command: &mut Command, timeout: Duration) -> Option<String
 pub struct Reply {
     pub output: String,
     pub errors: String,
+    pub code: Option<i32>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -394,9 +395,9 @@ fn capped_output(
         let _ = sender.send(read.ok().map(|_| text));
     });
     let deadline = Instant::now() + timeout;
-    loop {
+    let status = loop {
         let failure = match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {
                 thread::sleep(OUTPUT_POLL);
                 continue;
@@ -411,10 +412,10 @@ fn capped_output(
         }
         let _ = child.wait();
         return Err(failure);
-    }
+    };
     let output = received.recv_timeout(OUTPUT_DRAIN).ok().flatten().ok_or(NoReply::Unreadable)?;
     let errors = errors.and_then(|received| received.recv_timeout(OUTPUT_DRAIN).ok()).unwrap_or_default();
-    Ok(Reply { output, errors })
+    Ok(Reply { output, errors, code: status.code() })
 }
 
 fn sorted_dir_names(path: &Path) -> Vec<String> {

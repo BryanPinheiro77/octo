@@ -177,6 +177,7 @@ describe('the words of the bots', () => {
     expect(runLine(run({ result: 'failed', note: 'timed out' }))).toEqual({ mark: '×', text: 'Failed: timed out', tone: 'red' });
     expect(runLine(run({ result: 'skippedCap' })).tone).toBe('yellow');
     expect(runLine(run({ result: 'skippedRunning' })).text).toBe('Skipped: still running');
+    expect(runLine(run({ result: 'skippedCheck' })).text).toBe('Skipped: nothing new');
     expect(botLine(bot({ waiting: 4, running: true }), NOW).text).toBe('Waiting for your approval');
     expect(botLine(bot({ running: true }), NOW).text).toBe('Running');
     expect(botLine(bot({ pausedUntil: NOW + MIN, dailyCap: 1_000_000 }), NOW).text).toBe('Paused: over the $1.00 daily cap');

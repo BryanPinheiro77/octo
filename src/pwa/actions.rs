@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::botchat::{self, Status};
+use crate::botcheck;
 use crate::bots::{self, Autonomy, Bot};
 use crate::browser;
 use crate::chat::{self, ChatPage};
@@ -34,7 +35,7 @@ use crate::pullrequest::{self, Problem, Request};
 use crate::pwa::hub::{Event, Hub};
 use crate::pwa::protocol::{
     BridgeMsg, CommitView, Details, Dir, EffortView, FileView, FolderHit, ModelView, OverlapView, PhoneMsg, PlaceView,
-    Preview, Run, SkillView, StartRequest, SubagentView, TestView, Tone,
+    Preview, Run, SkillView, StartRequest, SubagentView, TestView, Tone, WebhookAction,
 };
 use crate::pwa::screen;
 use crate::queue;
@@ -74,6 +75,7 @@ const LOGIN_COOLDOWN: Duration = Duration::from_secs(10);
 const LOGIN_PENDING: &str = "a sign-in to this connector is already waiting; finish it or wait for it to end";
 const LOGIN_COOLING: &str = "this connector was signed in to a moment ago; wait a few seconds";
 const NESTED_CALL: &str = "a call cannot hold another call";
+const REMOTE_WEBHOOK: &str = "turn a webhook on or rotate its token on the computer; a phone can only turn it off";
 const MAX_ALERTED_CHARS: usize = 1_000;
 const DISCARD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const DISCARD_POLL: std::time::Duration = std::time::Duration::from_millis(100);
@@ -92,7 +94,25 @@ fn reported(done: Result<(), String>, reply: &Sender<Event>) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Local,
+    Remote,
+}
+
+fn bot_check(hub: &Hub, id: Option<u64>, bot: &mut bots::Draft, origin: Origin) -> Result<(), String> {
+    if origin == Origin::Local {
+        return Ok(());
+    }
+    let current = id.and_then(|id| hub.bots().find(id).and_then(|known| known.check.clone()));
+    botcheck::refuse_remote(current.as_ref(), &mut bot.check)
+}
+
 pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
+    handle_from(hub, message, reply, Origin::Local);
+}
+
+pub fn handle_from(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>, origin: Origin) {
     match message {
         PhoneMsg::Call { .. } => notice(reply, Tone::Warn, NESTED_CALL),
         PhoneMsg::Stop { agent } => stop(hub, agent, reply),
@@ -184,17 +204,20 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
             let _ = reply.send(Event::Reply(BridgeMsg::Bots { bots: hub.bot_views() }));
         }
         PhoneMsg::Bot { id } => send_bot(hub, id, reply),
-        PhoneMsg::SaveBot { bot } => match hub.save_bot(&bot) {
+        PhoneMsg::SaveBot { mut bot } => match bot_check(hub, None, &mut bot, origin).and_then(|()| hub.save_bot(&bot))
+        {
             Ok(id) => send_bot(hub, id, reply),
             Err(problem) => notice(reply, Tone::Warn, problem),
         },
-        PhoneMsg::UpdateBot { id, bot } => match hub.update_bot(id, &bot) {
-            Ok(()) => send_bot(hub, id, reply),
-            Err(problem) => notice(reply, Tone::Warn, problem),
-        },
+        PhoneMsg::UpdateBot { id, mut bot } => {
+            match bot_check(hub, Some(id), &mut bot, origin).and_then(|()| hub.update_bot(id, &bot)) {
+                Ok(()) => send_bot(hub, id, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
         PhoneMsg::DeleteBot { id } => reported(hub.delete_routine(id), reply),
-        PhoneMsg::RunBot { id } => {
-            if let Err(problem) = hub.run_bot_now(id, Some(reply.clone())) {
+        PhoneMsg::RunBot { id, skip_check } => {
+            if let Err(problem) = hub.run_bot_now(id, skip_check, Some(reply.clone())) {
                 notice(reply, Tone::Warn, problem);
             }
         }
@@ -202,6 +225,18 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
         PhoneMsg::ResumeBot { id } => reported(hub.resume_bot(id), reply),
         PhoneMsg::ApproveBot { id } => reported(hub.answer_bot(id, true), reply),
         PhoneMsg::DenyBot { id } => reported(hub.answer_bot(id, false), reply),
+        PhoneMsg::SetBotWebhook { action, .. } if origin == Origin::Remote && action != WebhookAction::Off => {
+            notice(reply, Tone::Warn, REMOTE_WEBHOOK)
+        }
+        PhoneMsg::SetBotWebhook { id, action } => match hub.set_bot_webhook(id, action) {
+            Ok(token) => {
+                if let Some(token) = token {
+                    let _ = reply.send(Event::Reply(BridgeMsg::BotWebhook { id, token: ApiKey::new(token) }));
+                }
+                send_bot(hub, id, reply)
+            }
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
         PhoneMsg::SetBotAvatar { id, seed, color, style } => {
             match hub.set_bot_avatar(id, seed.as_deref(), color.as_deref(), style) {
                 Ok(()) => send_bot(hub, id, reply),
@@ -348,7 +383,14 @@ fn answer(reply: &Sender<Event>, id: u64, event: Event) -> bool {
     reply.send(event).is_ok()
 }
 
-pub fn call(hub: &Arc<Hub>, id: u64, message: PhoneMsg, reply: &Sender<Event>, running: &Arc<AtomicUsize>) {
+pub fn call(
+    hub: &Arc<Hub>,
+    id: u64,
+    message: PhoneMsg,
+    reply: &Sender<Event>,
+    running: &Arc<AtomicUsize>,
+    origin: Origin,
+) {
     if running.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
         running.fetch_sub(1, Ordering::SeqCst);
         let busy = Event::Reply(BridgeMsg::Notice { text: TOO_MANY_CALLS.into(), tone: Tone::Warn });
@@ -359,7 +401,7 @@ pub fn call(hub: &Arc<Hub>, id: u64, message: PhoneMsg, reply: &Sender<Event>, r
     let (hub, reply, running) = (Arc::clone(hub), reply.clone(), Running(Arc::clone(running)));
     spawn("orkai-pwa-call", move || {
         let (answers, answered) = mpsc::channel();
-        handle(&hub, message, &answers);
+        handle_from(&hub, message, &answers, origin);
         drop(answers);
         for event in answered {
             if !answer(&reply, id, event) {

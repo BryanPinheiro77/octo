@@ -54,6 +54,7 @@ const PARITY: &[(&str, Parity)] = &[
     ("ApproveBot", Parity::Command(&["bot", "approve", "1"])),
     ("DenyBot", Parity::Command(&["bot", "deny", "1"])),
     ("SetBotAvatar", Parity::Command(&["bot", "avatar", "1"])),
+    ("SetBotWebhook", Parity::Command(&["bot", "webhook", "1", "on"])),
     ("BotChat", Parity::Command(&["bot", "chat", "1", "--history"])),
     ("BotSay", Parity::Command(&["bot", "chat", "1", "text"])),
     ("BotChatClear", Parity::Command(&["bot", "chat", "1", "--clear"])),

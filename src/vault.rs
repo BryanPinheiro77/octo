@@ -88,6 +88,10 @@ pub fn connector_name(id: &str, kind: &str) -> String {
     format!("connector:{id}:{kind}")
 }
 
+pub fn webhook_name(bot: u64) -> String {
+    format!("webhook:{bot}")
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Index {
     names: BTreeSet<String>,

@@ -20,6 +20,14 @@ Node puro, sem dependências: `relay.mjs` tem as regras e `server.mjs` a rede e 
   WebSocket do celular. Um `id` desconhecido responde `404`.
 - `GET /ask?domain=<host>`, só na rede interna, é a pergunta do Caddy antes de emitir o certificado de um endereço:
   a resposta é sim apenas para um `id` registrado.
+- `POST https://<id>.octo.marujo.dev/hook/<hookId>` (`hookId` com 32 caracteres hexadecimais) é a única chamada
+  que passa por aqui: o serviço repassa o corpo para `<túnel>/hook/<hookId>` e devolve a resposta do computador,
+  porque GitHub e outros serviços não seguem redirecionamento. O destino é sempre o túnel registrado, nunca um
+  endereço vindo do pedido. Só `content-type`, `user-agent`, `x-github-event`, `x-github-delivery`,
+  `x-hub-signature-256`, `stripe-signature`, `x-request-id` e `authorization` seguem adiante, mais
+  `x-octo-relay: 1`; a query string é descartada. Corpo até 256 KB (`413`), 30 chamadas por minuto por
+  computador (`429` com `Retry-After`), 15 segundos de espera pelo computador (`504`) e `503` quando o túnel está
+  fora do ar. O serviço não guarda nem registra corpo, cabeçalho ou token; a autenticação é feita no computador.
 - Limites: 20 computadores novos por rede a cada 24 horas, 200 mil computadores no total, uma mudança de destino
   por segundo por computador e corpo de até 1 KB.
 - O serviço não escreve IP em lugar nenhum. O arquivo de dados guarda, por computador, o `id`, o SHA-256 do `token`,

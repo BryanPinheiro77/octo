@@ -266,7 +266,7 @@ export type OrchestratorView = {
 };
 
 export type BotAutonomy = 'folderOnly' | 'askBefore' | 'fullAccess';
-export type BotRunResult = 'running' | 'done' | 'passed' | 'testsFailed' | 'failed' | 'skippedRunning' | 'skippedCap';
+export type BotRunResult = 'running' | 'done' | 'passed' | 'testsFailed' | 'failed' | 'skippedRunning' | 'skippedCap' | 'skippedCheck';
 export type BotSchedule = { kind: 'daily'; at: number } | { kind: 'weekdays'; days: number[]; at: number } | { kind: 'every'; hours: number };
 export type BotTriggers = { manual: boolean; schedules: BotSchedule[] };
 

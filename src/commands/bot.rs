@@ -5,9 +5,10 @@ use clap::{Args, Subcommand};
 
 use super::manage::{instructions, missed, time_of_day, weekday};
 use super::{Place, Request, agent_kind};
+use crate::botcheck::Check;
 use crate::bots::{self, Autonomy, AvatarStyle, Triggers};
 use crate::model::AgentKind;
-use crate::pwa::protocol::{BotView, PhoneMsg};
+use crate::pwa::protocol::{BotView, PhoneMsg, WebhookAction};
 use crate::routines::{Missed, Schedule};
 
 const MICROS_PER_USD: u64 = 1_000_000;
@@ -27,6 +28,22 @@ fn autonomy(text: &str) -> Result<Autonomy, String> {
         "ask" => Ok(Autonomy::AskBefore),
         "full" => Ok(Autonomy::FullAccess),
         _ => Err("use folder, ask or full".to_string()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebhookStep {
+    Show,
+    Change(WebhookAction),
+}
+
+fn webhook_step(text: &str) -> Result<WebhookStep, String> {
+    match text {
+        "on" => Ok(WebhookStep::Change(WebhookAction::On)),
+        "off" => Ok(WebhookStep::Change(WebhookAction::Off)),
+        "rotate" => Ok(WebhookStep::Change(WebhookAction::Rotate)),
+        "show" => Ok(WebhookStep::Show),
+        _ => Err("use on, off, rotate or show".to_string()),
     }
 }
 
@@ -123,6 +140,25 @@ pub struct BotAdd {
     connector: Vec<String>,
     #[arg(long, default_value = "skip", value_parser = missed, help = "When a run was missed: run it on open or skip it")]
     missed: Missed,
+    #[command(flatten)]
+    check: BotCheck,
+}
+
+#[derive(Args, Debug, Default, PartialEq, Eq)]
+pub struct BotCheck {
+    #[arg(
+        long = "check",
+        value_name = "COMMAND",
+        help = "A command run before each run: exit 0 runs the bot, exit 1 means nothing new and skips the run, anything else fails it"
+    )]
+    command: Option<String>,
+    #[arg(
+        long = "check-timeout",
+        value_name = "SECONDS",
+        requires = "command",
+        help = "How long the check can take, up to 600 (default 60)"
+    )]
+    timeout: Option<u64>,
 }
 
 #[derive(Args, Debug, PartialEq, Eq)]
@@ -167,6 +203,22 @@ pub struct BotEdit {
     no_connectors: bool,
     #[arg(long, value_parser = missed)]
     missed: Option<Missed>,
+    #[arg(
+        long = "check",
+        value_name = "COMMAND",
+        conflicts_with = "no_check",
+        help = "Set the check run before each run"
+    )]
+    check: Option<String>,
+    #[arg(
+        long = "check-timeout",
+        value_name = "SECONDS",
+        conflicts_with = "no_check",
+        help = "How long the check can take, up to 600"
+    )]
+    check_timeout: Option<u64>,
+    #[arg(long, help = "Remove the check")]
+    no_check: bool,
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -176,13 +228,17 @@ pub enum BotCommand {
     #[command(about = "Show a bot with its history")]
     Show { id: u64 },
     #[command(about = "Create a bot")]
-    Add(BotAdd),
+    Add(Box<BotAdd>),
     #[command(about = "Change a bot, keeping what is not given")]
-    Edit(BotEdit),
+    Edit(Box<BotEdit>),
     #[command(about = "Delete a bot and its memory")]
     Rm { id: u64 },
     #[command(about = "Run a bot right now")]
-    Run { id: u64 },
+    Run {
+        id: u64,
+        #[arg(long, help = "Run even when the check finds nothing new, without running the check")]
+        skip_check: bool,
+    },
     #[command(about = "Stop a bot from running on its schedules")]
     Pause { id: u64 },
     #[command(about = "Let a bot run again, also when it was paused for the day by its cap")]
@@ -206,6 +262,14 @@ pub enum BotCommand {
         limit: Option<usize>,
         #[arg(long, help = "Forget the conversation and start a new one")]
         clear: bool,
+    },
+    #[command(
+        about = "Let outside services start a bot with a webhook: on or rotate print the token once, show prints the address"
+    )]
+    Webhook {
+        id: u64,
+        #[arg(value_parser = webhook_step, value_name = "on|off|rotate|show")]
+        step: WebhookStep,
     },
     #[command(about = "Change the mascot of a bot, keeping what is not given")]
     Avatar {
@@ -240,6 +304,7 @@ impl BotCommand {
                     connectors: add.connector,
                     daily_cap: add.cap,
                     missed: add.missed,
+                    check: add.check.command.map(|command| Check::new(&command, add.check.timeout)),
                 },
             }),
             BotCommand::Edit(edit) => {
@@ -260,15 +325,21 @@ impl BotCommand {
                         cap: if edit.no_cap { Some(None) } else { edit.cap.map(Some) },
                         connectors: (edit.no_connectors || !edit.connector.is_empty()).then_some(edit.connector),
                         missed: edit.missed,
+                        check: if edit.no_check { Some(None) } else { edit.check.map(Some) },
+                        check_timeout: edit.check_timeout,
                     },
                 })
             }
             BotCommand::Rm { id } => Request::Message(PhoneMsg::DeleteBot { id }),
-            BotCommand::Run { id } => Request::Message(PhoneMsg::RunBot { id }),
+            BotCommand::Run { id, skip_check } => Request::Message(PhoneMsg::RunBot { id, skip_check }),
             BotCommand::Pause { id } => Request::Message(PhoneMsg::PauseBot { id }),
             BotCommand::Resume { id } => Request::Message(PhoneMsg::ResumeBot { id }),
             BotCommand::Approve { id } => Request::Message(PhoneMsg::ApproveBot { id }),
             BotCommand::Deny { id } => Request::Message(PhoneMsg::DenyBot { id }),
+            BotCommand::Webhook { id, step } => Request::Message(match step {
+                WebhookStep::Change(action) => PhoneMsg::SetBotWebhook { id, action },
+                WebhookStep::Show => PhoneMsg::Bot { id },
+            }),
             BotCommand::Chat { id, text, history, limit, clear } => Request::Message(match (clear, history) {
                 (true, _) => PhoneMsg::BotChatClear { id },
                 (_, true) => PhoneMsg::BotChat { id, limit },
@@ -315,6 +386,8 @@ pub struct BotChange {
     cap: Option<Option<u64>>,
     connectors: Option<Vec<String>>,
     missed: Option<Missed>,
+    check: Option<Option<String>>,
+    check_timeout: Option<u64>,
 }
 
 impl BotChange {
@@ -335,6 +408,13 @@ impl BotChange {
             connectors: self.connectors.unwrap_or(bot.connectors),
             daily_cap: self.cap.unwrap_or(bot.daily_cap),
             missed: self.missed.unwrap_or(bot.missed),
+            check: match (self.check, self.check_timeout, bot.check) {
+                (Some(command), timeout, current) => {
+                    command.map(|command| Check::new(&command, timeout.or(current.map(|current| current.timeout_secs))))
+                }
+                (None, Some(timeout), Some(current)) => Some(Check { timeout_secs: timeout, ..current }),
+                (None, _, current) => current,
+            },
         }
     }
 }

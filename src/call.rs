@@ -17,7 +17,7 @@ use crate::prices::format_usd;
 use crate::pwa::actions;
 use crate::pwa::hub::{Event, Hub};
 use crate::pwa::protocol::{BotView, BridgeMsg, GroupView, PhoneMsg, RunView, Tone, UsageEntry};
-use crate::routines::RunResult;
+use crate::routines::{RunResult, RunTrigger};
 use crate::spendreport::{DayRow, SpendReport, Use};
 use crate::tui::format::duration_short;
 use crate::util::now_ms;
@@ -177,6 +177,7 @@ fn result_label(result: RunResult) -> &'static str {
         RunResult::Failed => "failed",
         RunResult::SkippedRunning => "skipped, still running",
         RunResult::SkippedCap => "skipped, over the daily cap",
+        RunResult::SkippedCheck => "skipped, nothing new",
     }
 }
 
@@ -189,6 +190,9 @@ fn describe_run(run: &RunView, now: u64) -> String {
         parts.push("unpriced".to_string());
     } else if let Some(cost) = run.cost {
         parts.push(format_usd(cost));
+    }
+    if run.trigger == Some(RunTrigger::Webhook) {
+        parts.push("webhook".to_string());
     }
     if let Some(agent) = run.agent {
         parts.push(format!("agent #{agent}"));
@@ -295,6 +299,16 @@ fn print_bot(bot: &BotView, now: u64) {
     if let Some(due) = bot.next_due {
         println!("next run in {}", duration_short(due.saturating_sub(now)));
     }
+    if let Some(check) = &bot.check {
+        println!("check (up to {}s): {}", check.timeout_secs, check.command);
+    }
+    match &bot.webhook {
+        Some(webhook) => match &webhook.url {
+            Some(url) => println!("webhook on: {url}"),
+            None => println!("webhook on: start remote access to use webhooks (local path {})", webhook.path),
+        },
+        None => println!("webhook off"),
+    }
     println!("instructions:");
     bot.instructions.lines().for_each(|line| println!("  {line}"));
     println!("history:");
@@ -361,6 +375,11 @@ fn print_readable(reply: &BridgeMsg) -> bool {
 {url}"
         ),
         BridgeMsg::ConnectorTest { id, tools } => println!("{id}: {tools} tools"),
+        BridgeMsg::BotWebhook { token, .. } => println!(
+            "webhook token, shown only now; paste it as the bearer token or as the webhook secret:
+{}",
+            token.expose()
+        ),
         BridgeMsg::Usage { entries } => {
             if entries.is_empty() {
                 println!("no provider is signed in");
@@ -572,13 +591,13 @@ mod tests {
         let (hub, dir) = hub("wrapped");
         let (reply, replies) = mpsc::channel();
         let running = Arc::default();
-        actions::call(&hub, 3, PhoneMsg::Session { name: "team".into() }, &reply, &running);
+        actions::call(&hub, 3, PhoneMsg::Session { name: "team".into() }, &reply, &running, actions::Origin::Local);
         let seen = until_done(&replies);
         let [BridgeMsg::Reply { id: 3, message }, BridgeMsg::Done { id: 3, tagged: true }] = seen.as_slice() else {
             panic!("{seen:?}")
         };
         assert!(matches!(**message, BridgeMsg::Notice { tone: Tone::Success, .. }));
-        actions::call(&hub, 4, PhoneMsg::Seen { agent: 999 }, &reply, &running);
+        actions::call(&hub, 4, PhoneMsg::Seen { agent: 999 }, &reply, &running, actions::Origin::Local);
         assert_eq!(
             until_done(&replies),
             vec![BridgeMsg::Done { id: 4, tagged: true }],
@@ -593,7 +612,7 @@ mod tests {
         let (reply, replies) = mpsc::channel();
         let running = Arc::default();
         let nested = PhoneMsg::Call { id: 9, message: Box::new(PhoneMsg::Sync) };
-        actions::call(&hub, 5, nested, &reply, &running);
+        actions::call(&hub, 5, nested, &reply, &running, actions::Origin::Local);
         let seen = until_done(&replies);
         let [BridgeMsg::Reply { id: 5, message }, BridgeMsg::Done { id: 5, tagged: true }] = seen.as_slice() else {
             panic!("{seen:?}")
@@ -601,7 +620,7 @@ mod tests {
         assert!(matches!(**message, BridgeMsg::Notice { tone: Tone::Warn, .. }));
 
         running.store(actions::MAX_CALLS, std::sync::atomic::Ordering::SeqCst);
-        actions::call(&hub, 6, PhoneMsg::Sync, &reply, &running);
+        actions::call(&hub, 6, PhoneMsg::Sync, &reply, &running, actions::Origin::Local);
         let seen = until_done(&replies);
         let [BridgeMsg::Reply { message, .. }, BridgeMsg::Done { id: 6, .. }] = seen.as_slice() else {
             panic!("{seen:?}")

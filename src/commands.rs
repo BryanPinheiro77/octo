@@ -1257,11 +1257,26 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_webhook_is_turned_on_off_rotated_or_shown_and_nothing_else() {
+        use crate::pwa::protocol::WebhookAction;
+        for (step, action) in
+            [("on", WebhookAction::On), ("off", WebhookAction::Off), ("rotate", WebhookAction::Rotate)]
+        {
+            assert_eq!(message(&["bot", "webhook", "2", step]), PhoneMsg::SetBotWebhook { id: 2, action });
+        }
+        assert_eq!(message(&["bot", "webhook", "2", "show"]), PhoneMsg::Bot { id: 2 });
+        for args in [&["bot", "webhook", "2", "maybe"][..], &["bot", "webhook", "2"], &["bot", "webhook", "on"]] {
+            assert!(Probe::try_parse_from(["octo"].into_iter().chain(args.iter().copied())).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn bot_commands_map_to_their_requests_and_refuse_a_flag_that_is_not_one() {
         assert_eq!(parsed(&["bot", "list"]).unwrap(), Request::Message(PhoneMsg::Bots));
         assert_eq!(message(&["bot", "show", "2"]), PhoneMsg::Bot { id: 2 });
         assert_eq!(message(&["bot", "rm", "2"]), PhoneMsg::DeleteBot { id: 2 });
-        assert_eq!(message(&["bot", "run", "2"]), PhoneMsg::RunBot { id: 2 });
+        assert_eq!(message(&["bot", "run", "2"]), PhoneMsg::RunBot { id: 2, skip_check: false });
+        assert_eq!(message(&["bot", "run", "2", "--skip-check"]), PhoneMsg::RunBot { id: 2, skip_check: true });
         assert_eq!(message(&["bot", "pause", "2"]), PhoneMsg::PauseBot { id: 2 });
         assert_eq!(message(&["bot", "resume", "2"]), PhoneMsg::ResumeBot { id: 2 });
         assert_eq!(message(&["bot", "approve", "2"]), PhoneMsg::ApproveBot { id: 2 });
@@ -1295,12 +1310,14 @@ mod tests {
             triggers: crate::bots::Triggers { manual: true, schedules: vec![Schedule::Daily { at: 60 }] },
             connectors: vec!["slack".into()],
             daily_cap: Some(1_000_000),
+            check: None,
             spent_today: 0,
             unpriced_today: false,
             avatar_seed: String::new(),
             avatar_color: None,
             avatar_style: crate::bots::AvatarStyle::Flat,
             paused_until: None,
+            webhook: None,
             enabled: true,
             missed: Missed::RunOnOpen,
             next_due: None,
@@ -1431,6 +1448,43 @@ mod tests {
         }
         let Request::Patch(patch) = parsed(&["bot", "avatar", "9"]).unwrap() else { panic!("not a patch") };
         assert_eq!(patch.resolve_with(|_| None, |_| None, |_| None, |_| None), PhoneMsg::Bot { id: 9 });
+    }
+
+    #[test]
+    fn a_bot_check_is_set_with_its_timeout_kept_or_changed_and_removed_and_a_run_can_skip_it() {
+        let PhoneMsg::SaveBot { bot } = message(&["bot", "add", "a", "--check", "./watch.sh", "--check-timeout", "90"])
+        else {
+            panic!("not a save")
+        };
+        assert_eq!(bot.check, Some(crate::botcheck::Check { command: "./watch.sh".into(), timeout_secs: 90 }));
+        let PhoneMsg::SaveBot { bot } = message(&["bot", "add", "a", "--check", "./watch.sh"]) else { panic!() };
+        assert_eq!(bot.check.map(|check| check.timeout_secs), Some(crate::botcheck::DEFAULT_TIMEOUT_SECS));
+        let PhoneMsg::SaveBot { bot } = message(&["bot", "add", "a"]) else { panic!() };
+        assert_eq!(bot.check, None);
+        let current = |check: Option<crate::botcheck::Check>| BotView { check, ..bot_view_of(4) };
+        let resolve = |view: BotView, args: &[&str]| {
+            let Request::Patch(patch) = parsed(args).unwrap() else { panic!("not a patch") };
+            let PhoneMsg::UpdateBot { bot, .. } = patch.resolve_with(|_| Some(view), |_| None, |_| None, |_| None)
+            else {
+                panic!("not an update")
+            };
+            bot.check
+        };
+        let had = crate::botcheck::Check { command: "old.sh".into(), timeout_secs: 120 };
+        assert_eq!(resolve(current(Some(had.clone())), &["bot", "edit", "4", "--name", "x"]), Some(had.clone()));
+        let renamed = resolve(current(Some(had.clone())), &["bot", "edit", "4", "--check", "new.sh"]).unwrap();
+        assert_eq!((renamed.command.as_str(), renamed.timeout_secs), ("new.sh", 120));
+        let slower = resolve(current(Some(had.clone())), &["bot", "edit", "4", "--check-timeout", "300"]).unwrap();
+        assert_eq!((slower.command.as_str(), slower.timeout_secs), ("old.sh", 300));
+        assert_eq!(resolve(current(None), &["bot", "edit", "4", "--check-timeout", "300"]), None);
+        assert_eq!(resolve(current(Some(had)), &["bot", "edit", "4", "--no-check"]), None);
+        for args in [
+            &["bot", "edit", "1", "--check", "x", "--no-check"][..],
+            &["bot", "add", "a", "--check-timeout", "30"],
+            &["bot", "run"],
+        ] {
+            assert!(Probe::try_parse_from(std::iter::once("octo").chain(args.iter().copied())).is_err(), "{args:?}");
+        }
     }
 
     #[test]

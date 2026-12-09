@@ -199,6 +199,8 @@ export function runLine(run: BotRun): RunLine {
       return { mark: '!', text: 'Skipped: over the daily cap', tone: 'yellow' };
     case 'skippedRunning':
       return { mark: '!', text: 'Skipped: still running', tone: 'yellow' };
+    case 'skippedCheck':
+      return { mark: '!', text: 'Skipped: nothing new', tone: 'yellow' };
   }
 }
 

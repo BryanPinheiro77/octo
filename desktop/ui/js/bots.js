@@ -25,7 +25,7 @@ const MAX_CAP_WHOLE_DIGITS = 9;
 const CAP = new RegExp(`^\\$?(\\d*)(?:\\.(\\d{0,${CAP_DIGITS}}))?$`);
 const FAILED = ['testsFailed', 'failed'];
 const GOOD = ['done', 'passed'];
-const SKIPPED = ['skippedRunning', 'skippedCap'];
+const SKIPPED = ['skippedRunning', 'skippedCap', 'skippedCheck'];
 const DAY_MS = 86_400_000;
 const encoder = new TextEncoder();
 
@@ -121,6 +121,7 @@ export function emptyForm(agent, folder = '') {
     connectors: [],
     cap: '',
     missed: 'skip',
+    check: null,
   };
 }
 
@@ -141,6 +142,7 @@ export function formOf(bot) {
     connectors: [...(bot.connectors || [])],
     cap: capText(bot.dailyCap),
     missed: bot.missed,
+    check: bot.check || null,
   };
 }
 
@@ -158,6 +160,7 @@ export function draftOf(form) {
     connectors: [...form.connectors],
     dailyCap: parseCap(form.cap).micros ?? null,
     missed: form.missed,
+    check: form.check ?? null,
   };
 }
 

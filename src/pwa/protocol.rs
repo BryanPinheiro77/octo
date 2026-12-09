@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::botchat;
+use crate::botcheck::Check;
 use crate::bots::{self, Autonomy, AvatarStyle, Triggers};
 use crate::chat::ChatItem;
 use crate::config::DEFAULT_PLAN_WARN_PERCENT;
@@ -19,7 +20,7 @@ use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserA
 use crate::profiles::{self, Profile};
 use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
-use crate::routines::{Draft, Missed, Routine, RunResult, Summary};
+use crate::routines::{Draft, Missed, Routine, RunResult, RunTrigger, Summary};
 use crate::search::{Hit, Want};
 use crate::spendreport::SpendReport;
 use crate::tokens::{Breakdown, TokenView};
@@ -166,6 +167,8 @@ pub enum PhoneMsg {
     },
     RunBot {
         id: u64,
+        #[serde(default)]
+        skip_check: bool,
     },
     PauseBot {
         id: u64,
@@ -178,6 +181,10 @@ pub enum PhoneMsg {
     },
     DenyBot {
         id: u64,
+    },
+    SetBotWebhook {
+        id: u64,
+        action: WebhookAction,
     },
     SetBotAvatar {
         id: u64,
@@ -705,6 +712,26 @@ pub enum BridgeMsg {
         id: String,
         tools: usize,
     },
+    BotWebhook {
+        id: u64,
+        token: ApiKey,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WebhookAction {
+    On,
+    Off,
+    Rotate,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookView {
+    pub path: String,
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -894,6 +921,8 @@ pub struct RoutineLink {
 pub struct RunView {
     pub at: u64,
     #[serde(default)]
+    pub trigger: Option<RunTrigger>,
+    #[serde(default)]
     pub agent: Option<AgentId>,
     pub result: RunResult,
     #[serde(default)]
@@ -914,6 +943,7 @@ impl RunView {
     pub fn of(run: &crate::routines::Run) -> Self {
         RunView {
             at: run.at,
+            trigger: run.trigger,
             agent: run.agent,
             result: run.result,
             note: run.note.clone(),
@@ -971,6 +1001,8 @@ pub struct BotView {
     #[serde(default)]
     pub daily_cap: Option<u64>,
     #[serde(default)]
+    pub check: Option<Check>,
+    #[serde(default)]
     pub spent_today: u64,
     #[serde(default)]
     pub unpriced_today: bool,
@@ -982,6 +1014,8 @@ pub struct BotView {
     pub avatar_style: AvatarStyle,
     #[serde(default)]
     pub paused_until: Option<u64>,
+    #[serde(default)]
+    pub webhook: Option<WebhookView>,
     pub enabled: bool,
     pub missed: Missed,
     #[serde(default)]
@@ -1017,6 +1051,7 @@ impl BotView {
             connectors: self.connectors.clone(),
             daily_cap: self.daily_cap,
             missed: self.missed,
+            check: self.check.clone(),
         }
     }
 }
@@ -1346,11 +1381,16 @@ mod tests {
                 PhoneMsg::UpdateBot { id: 2, bot: bot_draft() },
             ),
             (r#"{"type":"deleteBot","id":2}"#, PhoneMsg::DeleteBot { id: 2 }),
-            (r#"{"type":"runBot","id":2}"#, PhoneMsg::RunBot { id: 2 }),
+            (r#"{"type":"runBot","id":2}"#, PhoneMsg::RunBot { id: 2, skip_check: false }),
+            (r#"{"type":"runBot","id":2,"skipCheck":true}"#, PhoneMsg::RunBot { id: 2, skip_check: true }),
             (r#"{"type":"pauseBot","id":2}"#, PhoneMsg::PauseBot { id: 2 }),
             (r#"{"type":"resumeBot","id":2}"#, PhoneMsg::ResumeBot { id: 2 }),
             (r#"{"type":"approveBot","id":2}"#, PhoneMsg::ApproveBot { id: 2 }),
             (r#"{"type":"denyBot","id":2}"#, PhoneMsg::DenyBot { id: 2 }),
+            (
+                r#"{"type":"setBotWebhook","id":2,"action":"rotate"}"#,
+                PhoneMsg::SetBotWebhook { id: 2, action: WebhookAction::Rotate },
+            ),
             (
                 r##"{"type":"setBotAvatar","id":2,"seed":"fox","color":"#3b93f0","style":"plush"}"##,
                 PhoneMsg::SetBotAvatar {
@@ -1833,6 +1873,19 @@ mod tests {
         assert_eq!(tested.unwrap(), serde_json::json!({ "type": "connectorTest", "id": "github", "tools": 12 }));
     }
 
+    #[test]
+    fn a_webhook_token_travels_in_one_reply_and_never_shows_in_a_debug_line_or_in_the_bot() {
+        let reply = BridgeMsg::BotWebhook { id: 2, token: ApiKey::new("tok-secret") };
+        assert_eq!(
+            serde_json::to_value(&reply).unwrap(),
+            serde_json::json!({ "type": "botWebhook", "id": 2, "token": "tok-secret" })
+        );
+        assert!(!format!("{reply:?}").contains("tok-secret"));
+        let bot = serde_json::to_string(&bot_view()).unwrap();
+        assert!(bot.contains(r#""webhook":{"path":"/hook/abc","url":"https://x.octo.marujo.dev/hook/abc"}"#), "{bot}");
+        assert!(bot.contains(r#""trigger":"webhook""#), "{bot}");
+    }
+
     fn bot_draft() -> bots::Draft {
         bots::Draft {
             name: "Nightly".into(),
@@ -1847,12 +1900,14 @@ mod tests {
             connectors: Vec::new(),
             daily_cap: None,
             missed: Missed::Skip,
+            check: None,
         }
     }
 
     fn bot_view() -> BotView {
         let run = RunView {
             at: 1_000,
+            trigger: Some(RunTrigger::Webhook),
             agent: Some(7),
             result: RunResult::Done,
             note: String::new(),
@@ -1876,12 +1931,17 @@ mod tests {
             triggers: Triggers { manual: true, schedules: vec![Schedule::Daily { at: 60 }] },
             connectors: Vec::new(),
             daily_cap: Some(2_500_000),
+            check: Some(Check { command: "./watch.sh".into(), timeout_secs: 60 }),
             spent_today: 120_000,
             unpriced_today: false,
             avatar_seed: "fox".into(),
             avatar_color: Some("#3b93f0".into()),
             avatar_style: AvatarStyle::Plush,
             paused_until: Some(9_000),
+            webhook: Some(WebhookView {
+                path: "/hook/abc".into(),
+                url: Some("https://x.octo.marujo.dev/hook/abc".into()),
+            }),
             enabled: true,
             missed: Missed::Skip,
             next_due: Some(8_000),
@@ -2038,7 +2098,10 @@ mod tests {
         assert_eq!(RunView::of(&run).duration, Some(0));
         let mut view = bot_view();
         view.daily_cap = None;
-        assert_eq!(view.draft(), bots::Draft { triggers: view.triggers.clone(), ..bot_draft() });
+        assert_eq!(
+            view.draft(),
+            bots::Draft { triggers: view.triggers.clone(), check: view.check.clone(), ..bot_draft() }
+        );
     }
 
     #[test]

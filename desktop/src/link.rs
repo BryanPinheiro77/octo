@@ -114,7 +114,7 @@ pub fn watch(hub: &Arc<Hub>, current: &Arc<AtomicU64>, channel: Channel) -> Resu
             if webview.send(&welcome(&hub)).is_err() {
                 return;
             }
-            let mut peer = Peer::join(&hub);
+            let mut peer = Peer::join_local(&hub);
             if ready.send(peer.inbox()).is_err() {
                 return;
             }

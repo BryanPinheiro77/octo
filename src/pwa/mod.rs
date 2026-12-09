@@ -3,6 +3,7 @@ pub mod assets;
 pub mod bridge;
 pub mod cloudflared;
 pub mod crypto;
+pub mod hook;
 pub mod http;
 pub mod hub;
 pub mod protocol;
