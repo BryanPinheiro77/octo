@@ -61,5 +61,6 @@ pub mod tui;
 pub mod update;
 pub mod usage;
 pub mod util;
+pub mod vault;
 pub mod views;
 pub mod worktree;
