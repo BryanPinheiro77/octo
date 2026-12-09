@@ -2142,14 +2142,20 @@ fn a_bot_whose_check_fails_or_is_not_trusted_ends_failed_and_raises_an_alert_wit
     let mut phone = Phone::pair(fx.port, &fx.secret);
     let id = bot_with_check(&fx, "echo boom 1>&2 && exit 2", true);
     fx.hub.run_bot_now(id, false, None).unwrap();
-    let shown = finished_bot_run(&mut phone);
+    let shown = phone.overview_where(|overview| {
+        let ended = overview
+            .routines
+            .first()
+            .and_then(|routine| routine.last)
+            .is_some_and(|run| run.result != RunResult::Running);
+        ended && !overview.routine_alerts.is_empty()
+    });
     assert_eq!(shown.routines[0].last.unwrap().result, RunResult::Failed);
     assert!(shown.agents.is_empty());
+    assert_eq!(shown.routine_alerts.len(), 1);
     let run = fx.hub.bot_view(id).unwrap().history[0].clone();
     assert_eq!(run.note, "Check failed with exit code 2");
     assert!(run.summary.contains("boom"), "{}", run.summary);
-    let alerted = phone.overview_where(|overview| !overview.routine_alerts.is_empty());
-    assert_eq!(alerted.routine_alerts.len(), 1);
 }
 
 #[test]
