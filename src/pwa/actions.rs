@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::bots::{self, Bot};
+use crate::bots::{self, Autonomy, Bot};
 use crate::chat::{self, ChatPage};
 use crate::cli::DEFAULT_SIZE;
 use crate::client;
@@ -14,7 +14,9 @@ use crate::handoff::{self, Handoff};
 use crate::holder::term::HOLDER_SCROLLBACK;
 use crate::launch;
 use crate::launch::LaunchMode;
-use crate::model::{AgentId, AgentKind, AgentRecord, AgentState, ModelChoice, NewAgent, Worktree, validate_agent_name};
+use crate::model::{
+    AgentId, AgentKind, AgentRecord, AgentState, BotAccess, ModelChoice, NewAgent, Worktree, validate_agent_name,
+};
 use crate::models;
 use crate::orchestrator::{relay, runner};
 use crate::paths::{expand_tilde, user_home};
@@ -633,11 +635,12 @@ fn prepare_named(hub: &Hub, request: StartRequest, named: Option<String>) -> Res
         isolate: worktree && kind.is_ai(),
         bypass: bypass && kind.is_ai(),
         remote_control: remote_control && kind == AgentKind::Claude,
-        choice: ModelChoice { model, effort, profile: profile.map(|profile| profile.usage()) },
+        choice: ModelChoice { model, effort, profile: profile.map(|profile| profile.usage()), access: None },
     })
 }
 
 pub(crate) fn start_bot(hub: &Hub, bot: &Bot, at: u64) -> Result<AgentRecord, String> {
+    let level = bot.effective_autonomy();
     let session = hub.routine_session();
     let name = routines::agent_name(&bot.name, at, local_offset_ms(at), |name| hub.name_taken(&session, name));
     let request = StartRequest {
@@ -646,14 +649,16 @@ pub(crate) fn start_bot(hub: &Hub, bot: &Bot, at: u64) -> Result<AgentRecord, St
         cwd: bot.folder.clone(),
         task: bots::task(hub.store().home(), bot),
         worktree: true,
-        bypass: false,
+        bypass: level == Autonomy::FullAccess,
         remote_control: false,
         model: bot.model.clone(),
         effort: bot.effort.clone(),
         attachments: Vec::new(),
         profile: None,
     };
-    prepare_named(hub, request, Some(name))?.run(hub).map_err(|err| format!("could not start the agent: {err}"))
+    let mut launch = prepare_named(hub, request, Some(name))?;
+    launch.choice.access = Some(BotAccess { level, memory: bot.memory.then(|| bot.memory_dir(hub.store().home())) });
+    launch.run(hub).map_err(|err| format!("could not start the agent: {err}"))
 }
 
 pub(crate) fn start(hub: &Arc<Hub>, request: StartRequest, reply: &Sender<Event>) {
@@ -1164,6 +1169,7 @@ fn race(
             model: profile.as_ref().and_then(|profile| profile.model.clone()),
             effort: profile.as_ref().and_then(|profile| profile.effort.clone()),
             profile: profile.map(|profile| profile.usage()),
+            access: None,
         };
         drafts.push((NewAgent { session: session.clone(), name, kind, cwd: cwd.clone(), task: task.clone() }, choice));
     }

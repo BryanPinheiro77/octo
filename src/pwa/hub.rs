@@ -835,7 +835,8 @@ impl Hub {
 
     pub fn run_routine_now(self: &Arc<Self>, id: u64) -> Result<(), String> {
         let now = now_ms();
-        let claimed = self.change_bots(|bots| bots.claim_now(id, now))?;
+        let spent = bots::spent_by_capped(self.store.home(), &self.bots(), now, &local_offset_ms, |bot| bot.id == id);
+        let claimed = self.change_bots(|bots| bots.claim_now(id, now, &spent))?;
         self.start_routine(claimed, now);
         Ok(())
     }
@@ -2200,6 +2201,7 @@ mod tests {
             pr: None,
             tokens: Default::default(),
             profile: None,
+            access: None,
         };
         let status = StatusReport {
             state: AgentState::Working,
@@ -5956,7 +5958,7 @@ mod tests {
         let home = store.home();
         let (_, id) = bots::edit(home, |bots| {
             let id = bots.add(&bot_draft(&std::env::temp_dir(), AgentKind::Claude), at, &|_| 0)?;
-            bots.claim_now(id, at)?;
+            bots.claim_now(id, at, &HashMap::new())?;
             bots.attach(id, at, agent);
             Ok(id)
         })
@@ -6438,6 +6440,23 @@ mod tests {
         let shown = hub.overview(&hub.inner());
         assert_eq!(shown.agents[0].routine, Some(RoutineLink { id, result: RunResult::TestsFailed }));
         assert_eq!(shown.routines[0].last.unwrap().result, RunResult::TestsFailed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bot_agent_asking_for_permission_waits_for_you_as_a_run_that_is_still_going_and_carries_its_bot() {
+        let dir = std::env::temp_dir().join(format!("orkai-hub-ask-{}-{}", std::process::id(), now_ms()));
+        let (store, record, hub) = hub_with_kinds(&dir, vec![AgentKind::Claude]);
+        let id = started_run(&store, &hub, record.id);
+        hub.inner().agents.insert(
+            record.id,
+            tracked_agent(record.clone(), live_link(), Some(report_of_a_run(1, AgentState::Paused))),
+        );
+        hub.settle_routines(false);
+        assert_eq!(last_result(&hub, id), RunResult::Running, "waiting for an answer is not the end of the run");
+        let shown = hub.overview(&hub.inner());
+        assert_eq!(shown.agents[0].state, AgentState::Paused);
+        assert_eq!(shown.agents[0].routine, Some(RoutineLink { id, result: RunResult::Running }));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -913,6 +913,7 @@ export const PT = {
   'Tests failed': 'Testes falharam',
   'Failed': 'Falhou',
   'Skipped: still running': 'Pulada: ainda rodando',
+  'Skipped: over the daily cap': 'Pulada: acima do limite diário',
   'Never ran': 'Nunca rodou',
   'Routine failed': 'A rotina falhou',
   '{name}: routine failed · alt+n opens it': '{name}: a rotina falhou · alt+n abre',

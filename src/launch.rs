@@ -10,11 +10,12 @@ use std::time::{Duration, Instant};
 use md5::{Digest, Md5};
 use serde::Deserialize;
 
+use crate::bots::Autonomy;
 use crate::config::Config;
 use crate::fsutil;
 use crate::hooks;
 use crate::model::{
-    AgentId, AgentKind, AgentRecord, LaunchSpec, ModelChoice, NewAgent, RuntimeInfo, SavedNested, TestTarget,
+    AgentId, AgentKind, AgentRecord, BotAccess, LaunchSpec, ModelChoice, NewAgent, RuntimeInfo, SavedNested, TestTarget,
 };
 use crate::models;
 use crate::nested_resume;
@@ -49,6 +50,8 @@ const KILO_NO_DAEMON: &str = "KILO_NO_DAEMON";
 const NO_DAEMON_ON: &str = "1";
 const PROMPT_OPTION: &str = "--prompt";
 const MODEL_OPTION: &str = "--model";
+const ADD_DIR_OPTION: &str = "--add-dir";
+const ALLOWED_TOOLS_OPTION: &str = "--allowedTools";
 const MODEL_SHORT_OPTION: &str = "-m";
 pub(crate) const KIRO_CHAT: &str = "chat";
 const KIRO_V3_OPTION: &str = "--v3";
@@ -830,6 +833,39 @@ pub(crate) fn bypass_flag(kind: AgentKind) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn can_confine(kind: AgentKind) -> bool {
+    matches!(kind, AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity)
+}
+
+pub(crate) fn access_args(kind: AgentKind, access: &BotAccess) -> Vec<String> {
+    let mode: &[&str] = match (kind, access.level) {
+        (AgentKind::Claude, Autonomy::FolderOnly) => &["--permission-mode", "acceptEdits"],
+        (AgentKind::Codex, Autonomy::FolderOnly) => &["--sandbox", "workspace-write", "--ask-for-approval", "never"],
+        (AgentKind::Codex, Autonomy::AskBefore) => {
+            &["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]
+        }
+        (AgentKind::Antigravity, Autonomy::FolderOnly) => &["--mode", "accept-edits"],
+        (AgentKind::Claude | AgentKind::Antigravity, Autonomy::AskBefore) => &[],
+        _ => return Vec::new(),
+    };
+    let mut args: Vec<String> = mode.iter().map(|arg| arg.to_string()).collect();
+    if let Some(memory) = &access.memory {
+        args.extend([ADD_DIR_OPTION.to_string(), memory.to_string_lossy().into_owned()]);
+        if kind == AgentKind::Claude && access.level == Autonomy::AskBefore {
+            args.extend([ALLOWED_TOOLS_OPTION.to_string(), format!("Edit({}/**)", claude_rule_path(memory))]);
+        }
+    }
+    args
+}
+
+fn claude_rule_path(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    match text.split_once(":/") {
+        Some((drive, rest)) if drive.len() == 1 => format!("//{}/{rest}", drive.to_lowercase()),
+        _ => format!("/{text}"),
+    }
+}
+
 fn permission_options(kind: AgentKind) -> &'static [&'static str] {
     match kind {
         AgentKind::Claude | AgentKind::Antigravity => &["--dangerously-skip-permissions"],
@@ -935,6 +971,11 @@ pub fn build_spec(
         && !permission_options(record.kind).iter().any(|option| names_option(&args, option))
     {
         args.push(flag.to_string());
+    }
+    if let Some(access) = &record.access
+        && !permission_options(record.kind).iter().any(|option| names_option(&args, option))
+    {
+        args.extend(access_args(record.kind, access));
     }
     if let Some(model) = record.model.as_deref().filter(|model| models::is_valid_id(model))
         && !model_options(record.kind).is_empty()
@@ -1346,6 +1387,7 @@ impl Launcher {
         record.model = choice.model;
         record.effort = choice.effort;
         record.profile = choice.profile;
+        record.access = choice.access;
         self.launch_new(record, size, isolate)
     }
 
@@ -1563,6 +1605,7 @@ mod tests {
             pr: None,
             tokens: Default::default(),
             profile: None,
+            access: None,
         }
     }
 
@@ -2566,6 +2609,81 @@ mod tests {
         kilo.bypass = true;
         let fresh = spec_for(&config, &mut kilo, LaunchMode::Fresh, &Homes::default());
         assert_eq!(fresh.args, vec!["--auto", "--prompt", "task"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn each_autonomy_level_gives_each_agent_its_own_arguments_and_the_memory_folder_stays_writable() {
+        let memory = PathBuf::from("/data/bots/7/memory");
+        let access = |level: Autonomy, memory: Option<&PathBuf>| BotAccess { level, memory: memory.cloned() };
+        let words =
+            |kind: AgentKind, level: Autonomy, memory: Option<&PathBuf>| access_args(kind, &access(level, memory));
+        let dir = "/data/bots/7/memory".to_string();
+        assert_eq!(
+            words(AgentKind::Claude, Autonomy::FolderOnly, Some(&memory)),
+            ["--permission-mode", "acceptEdits", "--add-dir", &dir]
+        );
+        assert_eq!(
+            words(AgentKind::Claude, Autonomy::AskBefore, Some(&memory)),
+            ["--add-dir", &dir, "--allowedTools", "Edit(//data/bots/7/memory/**)"]
+        );
+        assert_eq!(
+            words(AgentKind::Codex, Autonomy::FolderOnly, Some(&memory)),
+            ["--sandbox", "workspace-write", "--ask-for-approval", "never", "--add-dir", &dir]
+        );
+        assert_eq!(
+            words(AgentKind::Codex, Autonomy::AskBefore, Some(&memory)),
+            ["--sandbox", "workspace-write", "--ask-for-approval", "on-request", "--add-dir", &dir]
+        );
+        assert_eq!(
+            words(AgentKind::Antigravity, Autonomy::FolderOnly, Some(&memory)),
+            ["--mode", "accept-edits", "--add-dir", &dir]
+        );
+        assert_eq!(words(AgentKind::Antigravity, Autonomy::AskBefore, Some(&memory)), ["--add-dir", &dir]);
+        assert_eq!(words(AgentKind::Claude, Autonomy::FolderOnly, None), ["--permission-mode", "acceptEdits"]);
+        assert!(words(AgentKind::Claude, Autonomy::AskBefore, None).is_empty());
+        for kind in AgentKind::ALL {
+            assert!(
+                words(kind, Autonomy::FullAccess, Some(&memory)).is_empty(),
+                "{kind:?} full access is the bypass flag"
+            );
+            if !can_confine(kind) {
+                for level in [Autonomy::FolderOnly, Autonomy::AskBefore] {
+                    assert!(words(kind, level, Some(&memory)).is_empty(), "{kind:?} {level:?} has no flags to give");
+                }
+            }
+        }
+        assert_eq!(claude_rule_path(Path::new("C:\\Users\\me\\bots\\7")), "//c/Users/me/bots/7");
+    }
+
+    #[test]
+    fn a_bot_agent_starts_with_the_flags_of_its_level_and_keeps_them_when_resumed() {
+        let dir = temp_dir("bot-access");
+        let config = every_agent(&fake_program(&dir));
+        let memory = dir.join("memory");
+        let cases = [
+            (AgentKind::Claude, Autonomy::FolderOnly, "--permission-mode"),
+            (AgentKind::Codex, Autonomy::FolderOnly, "--sandbox"),
+            (AgentKind::Antigravity, Autonomy::FolderOnly, "--mode"),
+            (AgentKind::Codex, Autonomy::AskBefore, "--ask-for-approval"),
+        ];
+        for (kind, level, flag) in cases {
+            let mut r = record(kind, dir.clone(), "task");
+            r.access = Some(BotAccess { level, memory: Some(memory.clone()) });
+            r.conversation_id = Some("abc-123".into());
+            let fresh = spec_for(&config, &mut r, LaunchMode::Fresh, &Homes::default());
+            let resumed = spec_for(&config, &mut r, LaunchMode::Resume, &Homes::default());
+            for spec in [fresh, resumed] {
+                assert!(spec.args.contains(&flag.to_string()), "{kind:?} {level:?}: {:?}", spec.args);
+                assert!(spec.args.contains(&memory.to_string_lossy().into_owned()), "{:?}", spec.args);
+            }
+        }
+        let mut full = record(AgentKind::Claude, dir.clone(), "task");
+        full.bypass = true;
+        full.access = Some(BotAccess { level: Autonomy::FullAccess, memory: Some(memory.clone()) });
+        let spec = spec_for(&config, &mut full, LaunchMode::Fresh, &Homes::default());
+        assert!(spec.args.contains(&"--dangerously-skip-permissions".to_string()));
+        assert!(!spec.args.contains(&"--permission-mode".to_string()), "{:?}", spec.args);
         fs::remove_dir_all(dir).unwrap();
     }
 

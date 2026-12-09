@@ -211,6 +211,7 @@ impl Store {
             pr: None,
             tokens: Tokens::default(),
             profile: None,
+            access: None,
         };
         self.save_agent(&record)?;
         Ok(record)

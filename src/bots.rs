@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -7,13 +7,15 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
-use crate::launch::takes_effort;
+use crate::launch::{can_confine, takes_effort};
 use crate::model::{AgentId, AgentKind};
 use crate::models;
 use crate::orchestrator::relay;
 use crate::paths::Home;
+use crate::prices::Prices;
 use crate::routines::{self, Failure, LastRun, Missed, Offset, Routine, Run, RunResult, Schedule, Stamp, Summary};
-use crate::util::now_ms;
+use crate::spend;
+use crate::util::{DAY_MS, civil_date_from_ms, local_offset_ms, now_ms};
 
 pub const FILE: &str = "bots.json";
 const LOCK_FILE: &str = "bots.lock";
@@ -51,6 +53,8 @@ const TOO_MANY: &str = "too many bots; delete some first";
 pub(crate) const UNKNOWN: &str = "that bot no longer exists";
 const BUSY: &str = "that bot is still running";
 const NO_NOTES: &str = "No notes yet.";
+pub const OVER_CAP: &str = "over daily cap";
+const OVER_CAP_TODAY: &str = "this bot is over its daily spending cap and starts again tomorrow";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -127,6 +131,8 @@ pub struct Bot {
     pub connectors: Vec<String>,
     #[serde(default)]
     pub daily_cap: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_until: Option<u64>,
     pub enabled: bool,
     #[serde(default)]
     pub missed: Missed,
@@ -210,6 +216,27 @@ impl Bot {
         self.history.iter().any(|run| run.result == RunResult::Running)
     }
 
+    pub fn effective_autonomy(&self) -> Autonomy {
+        match self.autonomy {
+            Autonomy::FolderOnly if !can_confine(self.agent) => Autonomy::AskBefore,
+            level => level,
+        }
+    }
+
+    pub fn paused(&self, now: u64) -> bool {
+        self.paused_until.is_some_and(|until| until > now)
+    }
+
+    fn over_cap(&self, spent: &HashMap<u64, u64>) -> bool {
+        self.daily_cap.is_some_and(|cap| spent.get(&self.id).copied().unwrap_or(0) >= cap)
+    }
+
+    fn pause_for_today(&mut self, now: u64, offset: Offset) {
+        let local = now.saturating_add_signed(offset(now));
+        let tomorrow = (local / DAY_MS + 1) * DAY_MS;
+        self.paused_until = Some(tomorrow.saturating_add_signed(-offset(now)));
+    }
+
     pub fn due(&self, now: u64) -> bool {
         self.enabled && self.next_due.is_some_and(|due| due <= now)
     }
@@ -275,6 +302,7 @@ impl Bot {
             triggers: Triggers { manual: true, schedules: vec![routine.schedule.clone()] },
             connectors: Vec::new(),
             daily_cap: None,
+            paused_until: None,
             enabled: routine.enabled,
             missed: routine.missed,
             next_due: routine.next_due,
@@ -447,6 +475,7 @@ impl Bots {
             triggers: cleaned.triggers,
             connectors: cleaned.connectors,
             daily_cap: draft.daily_cap,
+            paused_until: None,
             enabled: true,
             missed: draft.missed,
             next_due,
@@ -475,6 +504,9 @@ impl Bots {
         bot.autonomy = draft.autonomy;
         bot.triggers = cleaned.triggers;
         bot.connectors = cleaned.connectors;
+        if bot.daily_cap != draft.daily_cap {
+            bot.paused_until = None;
+        }
         bot.daily_cap = draft.daily_cap;
         bot.missed = draft.missed;
         bot.updated_at = now;
@@ -522,7 +554,7 @@ impl Bots {
             .collect()
     }
 
-    pub fn claim_due(&mut self, now: u64, offset: Offset, limit: usize) -> Vec<Bot> {
+    pub fn claim_due(&mut self, now: u64, offset: Offset, limit: usize, spent: &HashMap<u64, u64>) -> Vec<Bot> {
         let mut claimed = Vec::new();
         for bot in self.bots.iter_mut().filter(|bot| bot.due(now)) {
             let Some(due) = bot.next_due else { continue };
@@ -540,6 +572,19 @@ impl Bots {
             if missed && bot.missed == Missed::Skip {
                 continue;
             }
+            if bot.paused(now) {
+                continue;
+            }
+            if bot.over_cap(spent) {
+                bot.pause_for_today(now, offset);
+                bot.record(Run {
+                    result: RunResult::SkippedCap,
+                    note: OVER_CAP.to_string(),
+                    pending_alert: true,
+                    ..Run::started(now)
+                });
+                continue;
+            }
             if bot.running() {
                 bot.record(Run {
                     result: RunResult::SkippedRunning,
@@ -555,11 +600,14 @@ impl Bots {
         claimed
     }
 
-    pub fn claim_now(&mut self, id: u64, now: u64) -> Result<Bot, String> {
+    pub fn claim_now(&mut self, id: u64, now: u64, spent: &HashMap<u64, u64>) -> Result<Bot, String> {
         let at = self.position(id)?;
         let bot = &mut self.bots[at];
         if bot.running() {
             return Err(BUSY.to_string());
+        }
+        if bot.paused(now) || bot.over_cap(spent) {
+            return Err(OVER_CAP_TODAY.to_string());
         }
         bot.last_run = Some(now);
         bot.record(Run::started(now));
@@ -713,15 +761,56 @@ pub fn save(home: &Home, bots: &Bots) -> io::Result<()> {
     fsutil::write_json_atomic(&path(home), bots)
 }
 
+pub fn spent_today(home: &Home, ids: &[u64], now: u64, offset: Offset) -> HashMap<u64, u64> {
+    let wanted: HashSet<u64> = ids.iter().copied().collect();
+    let mut spent: HashMap<u64, u64> = HashMap::new();
+    if wanted.is_empty() {
+        return spent;
+    }
+    let (year, month, day) = civil_date_from_ms(now.saturating_add_signed(offset(now)));
+    let today = format!("{year:04}-{month:02}-{day:02}");
+    let prices = Prices::load(home);
+    let _ = spend::read(home, &today, &today, |line| {
+        let Some(bot) = line.bot.as_deref().and_then(|bot| bot.parse::<u64>().ok()).filter(|bot| wanted.contains(bot))
+        else {
+            return;
+        };
+        if let Some(cost) = prices.cost(&line.model, &line.counts) {
+            let total = spent.entry(bot).or_default();
+            *total = total.saturating_add(cost.total());
+        }
+    });
+    spent
+}
+
+pub fn spent_by_capped(
+    home: &Home,
+    bots: &Bots,
+    now: u64,
+    offset: Offset,
+    only: impl Fn(&Bot) -> bool,
+) -> HashMap<u64, u64> {
+    let ids: Vec<u64> = bots
+        .bots
+        .iter()
+        .filter(|bot| bot.daily_cap.is_some() && !bot.paused(now) && only(bot))
+        .map(|bot| bot.id)
+        .collect();
+    spent_today(home, &ids, now, offset)
+}
+
 pub fn claim_due(home: &Home, now: u64, offset: Offset, limit: usize) -> Result<Vec<Bot>, String> {
-    if !load(home).bots.iter().any(|bot| bot.due(now)) {
+    let current = load(home);
+    if !current.bots.iter().any(|bot| bot.due(now)) {
         return Ok(Vec::new());
     }
-    edit(home, |bots| Ok(bots.claim_due(now, offset, limit))).map(|(_, claimed)| claimed)
+    let spent = spent_by_capped(home, &current, now, offset, |bot| bot.due(now));
+    edit(home, |bots| Ok(bots.claim_due(now, offset, limit, &spent))).map(|(_, claimed)| claimed)
 }
 
 pub fn claim_now(home: &Home, id: u64, now: u64) -> Result<Bot, String> {
-    edit(home, |bots| bots.claim_now(id, now)).map(|(_, claimed)| claimed)
+    let spent = spent_by_capped(home, &load(home), now, &local_offset_ms, |bot| bot.id == id);
+    edit(home, |bots| bots.claim_now(id, now, &spent)).map(|(_, claimed)| claimed)
 }
 
 pub fn attach(home: &Home, id: u64, at: u64, agent: AgentId) -> Result<(), String> {
@@ -1411,5 +1500,122 @@ mod tests {
         let by_hand = Bot { triggers: Triggers { manual: true, schedules: Vec::new() }, ..bot };
         assert_eq!(by_hand.summary().schedule, Schedule::Every { hours: routines::MAX_EVERY_HOURS });
         let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    fn spend_for(home: &Home, bot: u64, at: u64, key: &str, input: u64) -> u64 {
+        let counts = crate::tokens::Counts { input, output: 0, cache_read: 0, cache_write: 0 };
+        let who = spend::Who {
+            agent: 9,
+            name: "agent".into(),
+            kind: AgentKind::Claude,
+            bot: Some(bot.to_string()),
+            routine: None,
+            project: "app".into(),
+            device: "pc".into(),
+        };
+        let usage = crate::tokens::Spent { at, model: "claude-opus-4-7".into(), counts, key: key.into() };
+        spend::record(home, &who, &[usage]).unwrap();
+        Prices::builtin().cost("claude-opus-4-7", &counts).unwrap().total()
+    }
+
+    fn capped(cap: u64) -> Draft {
+        with("Capped", |draft| draft.daily_cap = Some(cap))
+    }
+
+    #[test]
+    fn a_bot_over_its_daily_cap_does_not_start_records_a_skipped_run_alerts_and_resumes_the_next_day() {
+        let home = temp_home("cap");
+        let id = bot_due_at(&home, &capped(1), NOON);
+        let paid = spend_for(&home, id, NOON - HOUR, "a", 1_000_000);
+        assert!(paid > 1);
+        edit(&home, |bots| {
+            bots.bots.iter_mut().find(|bot| bot.id == id).unwrap().daily_cap = Some(paid);
+            Ok(())
+        })
+        .unwrap();
+        assert!(claim_due(&home, NOON, &utc, 2).unwrap().is_empty(), "over the cap nothing starts");
+        let bot = load(&home).find(id).unwrap().clone();
+        let tomorrow = (NOON / DAY_MS + 1) * DAY_MS;
+        assert_eq!(bot.history.len(), 1);
+        assert_eq!((bot.history[0].result, bot.history[0].note.as_str()), (RunResult::SkippedCap, OVER_CAP));
+        assert_eq!((bot.paused_until, bot.running(), bot.enabled), (Some(tomorrow), false, true));
+        let alerts = take_failures(&home).unwrap();
+        assert_eq!((alerts.len(), alerts[0].routine, alerts[0].run.result), (1, id, RunResult::SkippedCap));
+        assert!(take_failures(&home).unwrap().is_empty());
+        edit(&home, |bots| {
+            bots.bots.iter_mut().find(|bot| bot.id == id).unwrap().next_due = Some(NOON + HOUR);
+            Ok(())
+        })
+        .unwrap();
+        assert!(claim_due(&home, NOON + HOUR, &utc, 2).unwrap().is_empty());
+        assert_eq!(load(&home).find(id).unwrap().history.len(), 1, "a paused bot adds no more runs or alerts");
+        assert_eq!(claim_now(&home, id, NOON + HOUR).unwrap_err(), OVER_CAP_TODAY);
+        edit(&home, |bots| {
+            bots.bots.iter_mut().find(|bot| bot.id == id).unwrap().next_due = Some(tomorrow + HOUR);
+            Ok(())
+        })
+        .unwrap();
+        let claimed = claim_due(&home, tomorrow + HOUR, &utc, 2).unwrap();
+        assert_eq!(ids(&claimed), [id], "yesterday's spending does not count today");
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_bot_under_its_cap_or_without_one_starts_and_only_its_own_spending_today_counts() {
+        let home = temp_home("under");
+        let id = bot_due_at(&home, &capped(1), NOON);
+        let other = bot_due_at(&home, &draft("Other"), NOON);
+        let paid = spend_for(&home, id, NOON - HOUR, "a", 1_000_000);
+        spend_for(&home, other, NOON - HOUR, "b", 9_000_000);
+        spend_for(&home, id, NOON - DAY_MS, "c", 9_000_000);
+        edit(&home, |bots| {
+            bots.bots.iter_mut().find(|bot| bot.id == id).unwrap().daily_cap = Some(paid + 1);
+            Ok(())
+        })
+        .unwrap();
+        let spent = spent_today(&home, &[id, other], NOON, &utc);
+        assert_eq!(spent.get(&id), Some(&paid), "yesterday and other bots are not counted");
+        let claimed = claim_due(&home, NOON, &utc, 5).unwrap();
+        assert_eq!(ids(&claimed), [id, other]);
+        assert!(load(&home).find(id).unwrap().paused_until.is_none());
+        assert!(spent_today(&home, &[], NOON, &utc).is_empty());
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn raising_the_cap_lifts_the_pause_and_a_manual_run_over_the_cap_is_refused() {
+        let home = temp_home("raise");
+        let id = bot_due_at(&home, &capped(1), NOON);
+        let paid = spend_for(&home, id, NOON - HOUR, "a", 1_000_000);
+        let capped_at = |cap: u64| Draft { daily_cap: Some(cap), ..capped(1) };
+        edit(&home, |bots| bots.update(id, &capped_at(paid), NOON, &utc)).unwrap();
+        let mut spent = HashMap::new();
+        spent.insert(id, paid);
+        let (_, refused) = edit(&home, |bots| Ok(bots.claim_now(id, NOON, &spent))).unwrap();
+        assert_eq!(refused.unwrap_err(), OVER_CAP_TODAY);
+        claim_due(&home, NOON, &utc, 2).unwrap();
+        assert!(load(&home).find(id).unwrap().paused(NOON));
+        edit(&home, |bots| bots.update(id, &capped_at(paid * 2), NOON, &utc)).unwrap();
+        assert!(!load(&home).find(id).unwrap().paused(NOON));
+        assert!(claim_now(&home, id, NOON).is_ok());
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn a_level_a_kind_cannot_enforce_falls_back_to_asking_and_the_others_keep_their_level() {
+        let kinds = [AgentKind::Claude, AgentKind::Codex, AgentKind::Antigravity];
+        let mut bots = Bots::default();
+        let id = bots.add(&draft("Base"), NOON, &utc).unwrap();
+        let base = bots.find(id).unwrap().clone();
+        for kind in AgentKind::ALL.into_iter().filter(|kind| kind.is_ai()) {
+            for level in [Autonomy::FolderOnly, Autonomy::AskBefore, Autonomy::FullAccess] {
+                let bot = Bot { agent: kind, autonomy: level, ..base.clone() };
+                let wanted = match level {
+                    Autonomy::FolderOnly if !kinds.contains(&kind) => Autonomy::AskBefore,
+                    level => level,
+                };
+                assert_eq!(bot.effective_autonomy(), wanted, "{kind:?} {level:?}");
+            }
+        }
     }
 }

@@ -138,6 +138,7 @@ export function resultText(result, waiting = false) {
     case 'testsFailed': return t('Tests failed');
     case 'failed': return t('Failed');
     case 'skippedRunning': return t('Skipped: still running');
+    case 'skippedCap': return t('Skipped: over the daily cap');
     default: return '';
   }
 }

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bots::Autonomy;
 use crate::tokens::Tokens;
 
 pub type AgentId = u32;
@@ -187,6 +188,15 @@ pub struct AgentRecord {
     pub tokens: Tokens,
     #[serde(default)]
     pub profile: Option<ProfileUse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<BotAccess>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct BotAccess {
+    pub level: Autonomy,
+    #[serde(default)]
+    pub memory: Option<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -202,6 +212,7 @@ pub struct ModelChoice {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub profile: Option<ProfileUse>,
+    pub access: Option<BotAccess>,
 }
 
 fn started_before_remote_control_was_a_choice() -> bool {

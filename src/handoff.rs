@@ -431,6 +431,7 @@ mod tests {
             pr: None,
             tokens: Default::default(),
             profile: None,
+            access: None,
         }
     }
 

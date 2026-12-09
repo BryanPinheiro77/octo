@@ -85,6 +85,7 @@ pub enum RunResult {
     TestsFailed,
     Failed,
     SkippedRunning,
+    SkippedCap,
 }
 
 impl RunResult {
