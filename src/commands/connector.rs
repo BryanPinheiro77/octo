@@ -101,15 +101,19 @@ fn read_hidden(prompt: &str) -> io::Result<String> {
     outcome.map(|()| typed)
 }
 
-fn read_key(from_stdin: bool) -> io::Result<ApiKey> {
+pub(super) fn read_key(from_stdin: bool) -> io::Result<ApiKey> {
+    read_secret(from_stdin, KEY_PROMPT, NO_KEY_SOURCE)
+}
+
+pub(super) fn read_secret(from_stdin: bool, prompt: &str, missing: &str) -> io::Result<ApiKey> {
     let text = if from_stdin {
         let mut text = String::new();
         io::stdin().take(MAX_KEY_STDIN_BYTES).read_to_string(&mut text)?;
         text.lines().next().unwrap_or_default().to_string()
     } else if io::stdin().is_terminal() {
-        read_hidden(KEY_PROMPT)?
+        read_hidden(prompt)?
     } else {
-        return Err(refused(NO_KEY_SOURCE.to_string()));
+        return Err(refused(missing.to_string()));
     };
     Ok(ApiKey::new(text.trim()))
 }

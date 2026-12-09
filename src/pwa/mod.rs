@@ -13,5 +13,6 @@ pub mod relay;
 pub mod screen;
 pub mod serve;
 pub mod server;
+pub mod telegram;
 pub mod tunnel;
 pub mod uploads;

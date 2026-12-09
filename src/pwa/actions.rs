@@ -10,6 +10,7 @@ use crate::botchat::{self, Status};
 use crate::botcheck;
 use crate::bots::{self, Autonomy, Bot};
 use crate::browser;
+use crate::channels;
 use crate::chat::{self, ChatPage};
 use crate::cli::DEFAULT_SIZE;
 use crate::client;
@@ -46,6 +47,7 @@ use crate::spend;
 use crate::spendreport;
 use crate::store::Store;
 use crate::subagents::{self, SubagentWatcher};
+use crate::telegram;
 use crate::termfmt;
 use crate::tokens;
 use crate::trash;
@@ -76,6 +78,8 @@ const LOGIN_PENDING: &str = "a sign-in to this connector is already waiting; fin
 const LOGIN_COOLING: &str = "this connector was signed in to a moment ago; wait a few seconds";
 const NESTED_CALL: &str = "a call cannot hold another call";
 const REMOTE_WEBHOOK: &str = "turn a webhook on or rotate its token on the computer; a phone can only turn it off";
+const REMOTE_TELEGRAM: &str = "set the Telegram token and make link codes on the computer; a phone cannot do it";
+const TELEGRAM_OFF: &str = "turn the Telegram channel on first: octo channel telegram on";
 const MAX_ALERTED_CHARS: usize = 1_000;
 const DISCARD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const DISCARD_POLL: std::time::Duration = std::time::Duration::from_millis(100);
@@ -290,6 +294,59 @@ pub fn handle_from(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>, ori
                 }
             });
         }
+        PhoneMsg::SetTelegramToken { .. } | PhoneMsg::TelegramLink if origin == Origin::Remote => {
+            notice(reply, Tone::Warn, REMOTE_TELEGRAM)
+        }
+        PhoneMsg::Telegram => send_telegram(hub, reply),
+        PhoneMsg::SetTelegramToken { token } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("octo-telegram-token", move || {
+                let home = hub.store().home();
+                let stored = service::open_vault(home)
+                    .and_then(|vault| telegram::set_token(home, &vault, &telegram::api_base(), token.expose()));
+                match stored {
+                    Ok(()) => send_telegram(&hub, &reply),
+                    Err(problem) => notice(&reply, Tone::Warn, problem),
+                }
+            });
+        }
+        PhoneMsg::TelegramLink => {
+            let home = hub.store().home();
+            let view = telegram::view(home);
+            let made = if !view.configured {
+                Err(channels::NO_TOKEN.to_string())
+            } else if !view.enabled {
+                Err(TELEGRAM_OFF.to_string())
+            } else {
+                let now = now_ms();
+                channels::edit(home, |channels| channels.telegram.begin_link(now)).map(|(_, made)| made)
+            };
+            match made {
+                Ok((code, expires_at)) => {
+                    let _ = reply.send(Event::Reply(BridgeMsg::TelegramLink { code, expires_at }));
+                }
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::SetTelegram { enabled, default_bot, approvals } => {
+            match set_telegram(hub, enabled, default_bot, approvals) {
+                Ok(()) => send_telegram(hub, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::RemoveTelegramContact { id } => {
+            match channels::edit(hub.store().home(), |channels| channels.telegram.remove_contact(id)) {
+                Ok(_) => send_telegram(hub, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::RemoveTelegram => {
+            let home = hub.store().home();
+            match service::open_vault(home).and_then(|vault| telegram::remove(home, &vault)) {
+                Ok(()) => send_telegram(hub, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
         PhoneMsg::Groups => {
             let _ = reply.send(Event::Reply(BridgeMsg::Groups { groups: hub.group_views() }));
         }
@@ -411,6 +468,33 @@ pub fn call(
         drop(running);
         let _ = reply.send(Event::Reply(BridgeMsg::Done { id, tagged: true }));
     });
+}
+
+fn send_telegram(hub: &Hub, reply: &Sender<Event>) {
+    let _ = reply.send(Event::Reply(BridgeMsg::Telegram(telegram::view(hub.store().home()))));
+}
+
+fn set_telegram(
+    hub: &Hub,
+    enabled: Option<bool>,
+    default_bot: Option<u64>,
+    approvals: Option<bool>,
+) -> Result<(), String> {
+    let home = hub.store().home();
+    if default_bot.is_some_and(|id| hub.bots().find(id).is_none()) {
+        return Err(bots::UNKNOWN.to_string());
+    }
+    if enabled == Some(true) && !telegram::view(home).configured {
+        return Err(channels::NO_TOKEN.to_string());
+    }
+    channels::edit(home, |channels| {
+        let telegram = &mut channels.telegram;
+        telegram.enabled = enabled.unwrap_or(telegram.enabled);
+        telegram.default_bot = default_bot.or(telegram.default_bot);
+        telegram.approvals = approvals.unwrap_or(telegram.approvals);
+        Ok(())
+    })
+    .map(|_| ())
 }
 
 fn send_connectors(hub: &Hub, reply: &Sender<Event>) {
@@ -1991,6 +2075,27 @@ fn merge_then(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_telegram_token_and_the_link_code_are_taken_from_this_computer_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "octo-actions-telegram-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        let hub = Hub::open(&crate::paths::Home::at(dir.join("home"))).unwrap();
+        for message in [PhoneMsg::SetTelegramToken { token: ApiKey::new("1:abc") }, PhoneMsg::TelegramLink] {
+            let (reply, replies) = mpsc::channel();
+            handle_from(&hub, message, &reply, Origin::Remote);
+            drop(reply);
+            let seen: Vec<Event> = replies.iter().collect();
+            assert!(
+                matches!(seen.as_slice(), [Event::Reply(BridgeMsg::Notice { tone: Tone::Warn, text })] if text == REMOTE_TELEGRAM)
+            );
+        }
+        assert!(!crate::channels::path(hub.store().home()).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn texts(lines: &[Vec<Run>]) -> Vec<String> {
         lines.iter().map(|runs| runs.iter().map(|run| run.0.as_str()).collect()).collect()

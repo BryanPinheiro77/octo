@@ -592,6 +592,7 @@ impl Hub {
         };
         let hub = Self::serving(launcher, host, Self::serving_engine(home));
         *lock(&hub.serving_lock) = Some(held);
+        crate::pwa::telegram::start(&hub);
         Ok(hub)
     }
 
@@ -621,6 +622,7 @@ impl Hub {
         }
         self.serving.store(true, Ordering::SeqCst);
         self.keep_watching();
+        crate::pwa::telegram::start(self);
         true
     }
 
@@ -881,6 +883,14 @@ impl Hub {
         Ok(())
     }
 
+    pub fn run_bot_telegram(self: &Arc<Self>, id: u64) -> Result<(), String> {
+        let now = now_ms();
+        let spent = bots::spent_by_capped(self.store.home(), &self.bots(), now, &local_offset_ms, |bot| bot.id == id);
+        let claimed = self.change_bots(|bots| bots.claim_telegram(id, now, &spent))?;
+        self.start_routine(claimed, now, None);
+        Ok(())
+    }
+
     pub fn run_bot_hook(self: &Arc<Self>, hook_id: &str, payload: &str) -> Result<u64, String> {
         let now = now_ms();
         let id = self.bots().find_hook(hook_id).map(|bot| bot.id).ok_or_else(|| bots::UNKNOWN.to_string())?;
@@ -953,7 +963,7 @@ impl Hub {
         }
     }
 
-    fn waiting_agent(&self, bot: &Bot) -> Option<AgentId> {
+    pub(crate) fn waiting_agent(&self, bot: &Bot) -> Option<AgentId> {
         let running = bot.history.iter().find(|run| run.result == RunResult::Running).and_then(|run| run.agent);
         running.into_iter().chain(bot.chat_agent).find(|agent| self.state(*agent) == Some(AgentState::Paused))
     }

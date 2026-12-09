@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::botchat;
 use crate::botcheck::Check;
 use crate::bots::{self, Autonomy, AvatarStyle, Triggers};
+use crate::channels::TelegramView;
 use crate::chat::ChatItem;
 use crate::config::DEFAULT_PLAN_WARN_PERCENT;
 use crate::connectors::connections::ConnectionView;
@@ -491,6 +492,23 @@ pub enum PhoneMsg {
     TestConnector {
         id: String,
     },
+    Telegram,
+    SetTelegramToken {
+        token: ApiKey,
+    },
+    TelegramLink,
+    SetTelegram {
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        default_bot: Option<u64>,
+        #[serde(default)]
+        approvals: Option<bool>,
+    },
+    RemoveTelegramContact {
+        id: i64,
+    },
+    RemoveTelegram,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -715,6 +733,11 @@ pub enum BridgeMsg {
     BotWebhook {
         id: u64,
         token: ApiKey,
+    },
+    Telegram(TelegramView),
+    TelegramLink {
+        code: String,
+        expires_at: u64,
     },
 }
 
@@ -1371,6 +1394,19 @@ mod tests {
                 PhoneMsg::SetConnectorEnabled { id: "github".into(), enabled: false },
             ),
             (r#"{"type":"testConnector","id":"github"}"#, PhoneMsg::TestConnector { id: "github".into() }),
+            (r#"{"type":"telegram"}"#, PhoneMsg::Telegram),
+            (
+                r#"{"type":"setTelegramToken","token":"1:abc"}"#,
+                PhoneMsg::SetTelegramToken { token: ApiKey::new("1:abc") },
+            ),
+            (r#"{"type":"telegramLink"}"#, PhoneMsg::TelegramLink),
+            (
+                r#"{"type":"setTelegram","enabled":true,"defaultBot":3}"#,
+                PhoneMsg::SetTelegram { enabled: Some(true), default_bot: Some(3), approvals: None },
+            ),
+            (r#"{"type":"setTelegram"}"#, PhoneMsg::SetTelegram { enabled: None, default_bot: None, approvals: None }),
+            (r#"{"type":"removeTelegramContact","id":-4}"#, PhoneMsg::RemoveTelegramContact { id: -4 }),
+            (r#"{"type":"removeTelegram"}"#, PhoneMsg::RemoveTelegram),
             (r#"{"type":"bot","id":2}"#, PhoneMsg::Bot { id: 2 }),
             (
                 r#"{"type":"saveBot","bot":{"name":"Nightly","instructions":"update deps","agent":"claude","folder":"/w"}}"#,
@@ -1834,6 +1870,32 @@ mod tests {
             header: None,
         };
         assert!(!format!("{message:?}").contains("sk-very-secret"));
+    }
+
+    #[test]
+    fn the_telegram_state_and_a_link_code_are_camel_case_and_the_token_never_shows_in_a_debug_line() {
+        let view = crate::channels::TelegramView {
+            configured: true,
+            enabled: true,
+            username: "octo_bot".into(),
+            default_bot: Some(2),
+            approvals: false,
+            contacts: vec![crate::channels::Contact { id: 5, name: "Ana".into() }],
+            linking_until: None,
+            problem: String::new(),
+        };
+        let value = serde_json::to_value(BridgeMsg::Telegram(view)).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "type": "telegram", "configured": true, "enabled": true, "username": "octo_bot", "defaultBot": 2,
+                "approvals": false, "contacts": [{"id": 5, "name": "Ana"}], "linkingUntil": null
+            })
+        );
+        let link = serde_json::to_value(BridgeMsg::TelegramLink { code: "012345".into(), expires_at: 9 }).unwrap();
+        assert_eq!(link, serde_json::json!({ "type": "telegramLink", "code": "012345", "expiresAt": 9 }));
+        let shown = format!("{:?}", PhoneMsg::SetTelegramToken { token: ApiKey::new("123:secret") });
+        assert!(!shown.contains("secret"), "{shown}");
     }
 
     #[test]

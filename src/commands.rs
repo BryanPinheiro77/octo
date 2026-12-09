@@ -16,6 +16,7 @@ use crate::search::Want;
 use crate::spend::MAX_PERIOD_DAYS;
 
 mod bot;
+mod channel;
 mod connector;
 mod device;
 mod group;
@@ -26,6 +27,7 @@ mod orchestrate;
 mod parity;
 
 use bot::BotCommand;
+use channel::ChannelCommand;
 use connector::ConnectorCommand;
 use device::DeviceCommand;
 use group::GroupCommand;
@@ -484,6 +486,11 @@ pub enum Remote {
         #[command(subcommand)]
         command: ConnectorCommand,
     },
+    #[command(about = "Talk to bots from a chat app: link a Telegram bot, choose who may write and what it reaches")]
+    Channel {
+        #[command(subcommand)]
+        command: ChannelCommand,
+    },
     #[command(about = "Manage groups of bots that answer together")]
     Group {
         #[command(subcommand)]
@@ -623,6 +630,7 @@ impl Remote {
             }
             Remote::Bot { command } => return command.request(place),
             Remote::Connector { command } => return command.request(),
+            Remote::Channel { command } => return command.request(),
             Remote::Group { command } => return command.request(),
             Remote::Routine { command } => return command.request(place),
             Remote::Profile { command } => return command.request(),

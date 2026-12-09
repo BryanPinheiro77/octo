@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::botchat::{Author, Message, Status};
 use crate::bots::{self, Autonomy};
+use crate::channels::TelegramView;
 use crate::chat::ChatItem;
 use crate::cli::print_json;
 use crate::commands::manage::describe;
@@ -168,7 +169,7 @@ fn autonomy_label(level: Autonomy) -> &'static str {
     }
 }
 
-fn result_label(result: RunResult) -> &'static str {
+pub(crate) fn result_label(result: RunResult) -> &'static str {
     match result {
         RunResult::Running => "running",
         RunResult::Done => "done",
@@ -191,8 +192,10 @@ fn describe_run(run: &RunView, now: u64) -> String {
     } else if let Some(cost) = run.cost {
         parts.push(format_usd(cost));
     }
-    if run.trigger == Some(RunTrigger::Webhook) {
-        parts.push("webhook".to_string());
+    match run.trigger {
+        Some(RunTrigger::Webhook) => parts.push("webhook".to_string()),
+        Some(RunTrigger::Telegram) => parts.push("telegram".to_string()),
+        _ => {}
     }
     if let Some(agent) = run.agent {
         parts.push(format!("agent #{agent}"));
@@ -329,6 +332,33 @@ fn describe_connection(connection: &ConnectionView) -> String {
     )
 }
 
+fn print_telegram(view: &TelegramView, now: u64) {
+    let state = match (view.configured, view.enabled) {
+        (false, _) => "no bot token",
+        (true, false) => "off",
+        (true, true) => "on",
+    };
+    let bot = if view.username.is_empty() { String::new() } else { format!(" (@{})", view.username) };
+    println!("telegram{bot}: {state}");
+    match view.default_bot {
+        Some(id) => println!("default bot: #{id}"),
+        None => println!("default bot: none"),
+    }
+    println!("send approvals for every bot: {}", if view.approvals { "on" } else { "off" });
+    if let Some(until) = view.linking_until {
+        println!("a link code is waiting, for {} more", duration_short(until.saturating_sub(now)));
+    }
+    if view.problem.is_empty() {
+        println!("problem: none");
+    } else {
+        println!("problem: {}", view.problem);
+    }
+    if view.contacts.is_empty() {
+        println!("no linked contacts");
+    }
+    view.contacts.iter().for_each(|contact| println!("contact {}: {}", contact.id, contact.name));
+}
+
 fn print_readable(reply: &BridgeMsg) -> bool {
     match reply {
         BridgeMsg::Bots { bots } => {
@@ -375,6 +405,12 @@ fn print_readable(reply: &BridgeMsg) -> bool {
 {url}"
         ),
         BridgeMsg::ConnectorTest { id, tools } => println!("{id}: {tools} tools"),
+        BridgeMsg::Telegram(view) => print_telegram(view, now_ms()),
+        BridgeMsg::TelegramLink { code, expires_at } => println!(
+            "send this to your bot on Telegram within {}:
+/link {code}",
+            duration_short(expires_at.saturating_sub(now_ms()))
+        ),
         BridgeMsg::BotWebhook { token, .. } => println!(
             "webhook token, shown only now; paste it as the bearer token or as the webhook secret:
 {}",

@@ -756,6 +756,10 @@ impl Bots {
         self.claim(id, now, spent, RunTrigger::Manual)
     }
 
+    pub fn claim_telegram(&mut self, id: u64, now: u64, spent: &SpentToday) -> Result<Bot, String> {
+        self.claim(id, now, spent, RunTrigger::Telegram)
+    }
+
     pub fn claim_hook(&mut self, hook_id: &str, now: u64, spent: &SpentToday) -> Result<Bot, String> {
         let bot = self.find_hook(hook_id).ok_or_else(|| UNKNOWN.to_string())?;
         if !bot.enabled {
@@ -2149,6 +2153,24 @@ mod tests {
         let due = timed.bots()[0].next_due.unwrap();
         let started = timed.claim_due(due, &utc, 2, &none);
         assert_eq!(started[0].history[0].trigger, Some(RunTrigger::Schedule));
+    }
+
+    #[test]
+    fn a_run_asked_for_in_telegram_is_recorded_with_its_trigger_and_keeps_the_limits_of_a_manual_run() {
+        let mut bots = Bots::default();
+        let id = bots.add(&with("Chatty", |d| d.daily_cap = Some(100)), NOON, &utc).unwrap();
+        let none = HashMap::new();
+        let claimed = bots.claim_telegram(id, NOON, &none).unwrap();
+        assert_eq!(claimed.history[0].trigger, Some(RunTrigger::Telegram));
+        assert_eq!(bots.claim_telegram(id, NOON + 1, &none).unwrap_err(), BUSY);
+        assert_eq!(bots.claim_telegram(99, NOON, &none).unwrap_err(), UNKNOWN);
+        let over = HashMap::from([(id, DaySpend { cost: 100, unpriced: false })]);
+        let mut capped = Bots::default();
+        let id = capped.add(&with("Capped", |d| d.daily_cap = Some(100)), NOON, &utc).unwrap();
+        assert!(capped.claim_telegram(id, NOON, &over).is_err());
+        assert!(capped.find(id).unwrap().history.is_empty());
+        let wire = serde_json::to_string(&RunTrigger::Telegram).unwrap();
+        assert_eq!(wire, "\"telegram\"");
     }
 
     #[test]

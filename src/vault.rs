@@ -92,6 +92,8 @@ pub fn webhook_name(bot: u64) -> String {
     format!("webhook:{bot}")
 }
 
+pub const TELEGRAM_TOKEN: &str = "telegram:token";
+
 #[derive(Default, Serialize, Deserialize)]
 struct Index {
     names: BTreeSet<String>,

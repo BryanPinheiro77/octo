@@ -101,6 +101,7 @@ pub enum RunTrigger {
     Manual,
     Schedule,
     Webhook,
+    Telegram,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

@@ -123,6 +123,12 @@ const PARITY: &[(&str, Parity)] = &[
     ("DisconnectConnector", Parity::Command(&["connector", "rm", "github"])),
     ("SetConnectorEnabled", Parity::Command(&["connector", "enable", "github"])),
     ("TestConnector", Parity::Command(&["connector", "test", "github"])),
+    ("Telegram", Parity::Command(&["channel", "telegram", "status"])),
+    ("SetTelegramToken", Parity::Command(&["channel", "telegram", "set-token"])),
+    ("TelegramLink", Parity::Command(&["channel", "telegram", "link"])),
+    ("SetTelegram", Parity::Command(&["channel", "telegram", "on"])),
+    ("RemoveTelegramContact", Parity::Command(&["channel", "telegram", "rm-contact", "1"])),
+    ("RemoveTelegram", Parity::Command(&["channel", "telegram", "rm"])),
 ];
 
 fn variants() -> Vec<String> {
