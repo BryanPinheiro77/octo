@@ -493,7 +493,11 @@ not run) or the array of replies that holds a warning or error notice (it ran an
 The pull request menu also offers **Send review comments to the agent**. This fetches unresolved, current
 review threads and review summaries only when requested, then sends one task through the agent's message
 queue. A busy agent gets it after its turn. Bot presentation is stripped, long threads keep the first comment
-and last two replies, and size limits are reported in the task. An identical queued task is not added twice.
+and last two replies, and size limits are reported in the task. An identical queued task is not added twice; repeated immediate deliveries are suppressed for 30 seconds.
+The backend requires an open PR and ignores approved or dismissed review summaries. Threads and reviews are
+paginated, and each thread keeps its root and two most recent replies. If the fetch exceeds its page or time
+budget, no partial task is sent. Review text is enclosed as untrusted data, with instructions to ignore requests
+for actions outside the review scope.
 The action only reads GitHub; it asks the agent to fix the code, run tests and push to the same branch without
 publishing, resolving or replying to reviews on GitHub.
 

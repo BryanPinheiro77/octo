@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::holder::detect::DONE_GRACE_MS;
 use crate::model::{AgentId, AgentState};
@@ -15,6 +16,8 @@ use crate::util::now_ms;
 pub const MAX_QUEUED: usize = 20;
 pub const MAX_QUEUED_CHARS: usize = 4_000;
 pub const SETTLE_MS: u64 = DONE_GRACE_MS;
+pub(crate) const UNIQUE_DELIVERY_MS: u64 = 30_000;
+const MAX_UNIQUE_RECEIPTS: usize = 64;
 const NOT_QUEUEABLE: &str = "only running AI agents take queued messages";
 const EMPTY: &str = "write the message first";
 const GONE: &str = "that message is no longer queued";
@@ -26,6 +29,15 @@ pub struct Queued {
     pub id: u64,
     pub text: String,
     pub at_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unique: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct UniqueDelivery {
+    fingerprint: String,
+    at_ms: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
@@ -35,6 +47,12 @@ pub struct Queue {
     items: Vec<Queued>,
     #[serde(skip_serializing_if = "Option::is_none")]
     drained: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    recent_unique: Vec<UniqueDelivery>,
+}
+
+fn fingerprint(text: &str) -> String {
+    Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn clean(text: &str) -> Result<String, String> {
@@ -57,6 +75,51 @@ impl Queue {
         self.items.is_empty()
     }
 
+    pub(crate) fn has_delivery_receipt(&self) -> bool {
+        !self.recent_unique.is_empty()
+    }
+
+    fn reserve_unique(&mut self, text: &str, holding: bool, now: u64) -> Result<bool, String> {
+        self.recent_unique.retain(|last| now.saturating_sub(last.at_ms) < UNIQUE_DELIVERY_MS);
+        let hash = fingerprint(text);
+        if self.items.iter().any(|item| item.text == text)
+            || self.recent_unique.iter().any(|last| last.fingerprint == hash)
+        {
+            return Ok(false);
+        }
+        if holding {
+            self.add(text, now)?;
+            self.items.last_mut().unwrap().unique = true;
+        } else {
+            self.remember_unique(text, now)?;
+        }
+        Ok(true)
+    }
+
+    fn remember_unique(&mut self, text: &str, now: u64) -> Result<(), String> {
+        let hash = fingerprint(text);
+        self.recent_unique
+            .retain(|last| now.saturating_sub(last.at_ms) < UNIQUE_DELIVERY_MS && last.fingerprint != hash);
+        if self.recent_unique.len() >= MAX_UNIQUE_RECEIPTS {
+            return Err("too many recent review deliveries; try again in 30 seconds".into());
+        }
+        self.recent_unique.push(UniqueDelivery { fingerprint: hash, at_ms: now });
+        Ok(())
+    }
+
+    fn forget_unique(&mut self, text: &str, at_ms: Option<u64>) {
+        let hash = fingerprint(text);
+        self.recent_unique.retain(|last| last.fingerprint != hash || at_ms.is_some_and(|at| last.at_ms != at));
+    }
+
+    fn take_for_delivery(&mut self, id: Option<u64>, now: u64) -> Result<Queued, String> {
+        let item = self.take(id)?;
+        if item.unique {
+            self.remember_unique(&item.text, now)?;
+        }
+        Ok(item)
+    }
+
     fn position(&self, id: u64) -> Result<usize, String> {
         self.items.iter().position(|item| item.id == id).ok_or_else(|| GONE.to_string())
     }
@@ -67,7 +130,7 @@ impl Queue {
             return Err(format!("{MAX_QUEUED} messages are already queued for this agent"));
         }
         self.next_id = self.items.iter().map(|item| item.id).max().unwrap_or(0).max(self.next_id) + 1;
-        self.items.push(Queued { id: self.next_id, text, at_ms: now });
+        self.items.push(Queued { id: self.next_id, text, at_ms: now, unique: false });
         Ok(self.next_id)
     }
 
@@ -108,7 +171,7 @@ impl Queue {
         if self.drained == Some(since) {
             return Ok(None);
         }
-        let item = self.take(None)?;
+        let item = self.take_for_delivery(None, now_ms())?;
         self.drained = Some(since);
         Ok(Some(item))
     }
@@ -168,7 +231,7 @@ fn edited<T>(hub: &Hub, agent: AgentId, edit: impl FnOnce(&mut Queue) -> Result<
 pub fn send_next(hub: &Hub, agent: AgentId, id: Option<u64>) -> Result<(), String> {
     let _draining = hub.draining();
     let view = running_ai(hub, agent)?;
-    let item = stored(hub, agent, |queue| queue.take(id))?;
+    let item = stored(hub, agent, |queue| queue.take_for_delivery(id, now_ms()))?;
     deliver(hub, agent, &view, item, false)
 }
 
@@ -176,6 +239,9 @@ fn deliver(hub: &Hub, agent: AgentId, view: &AgentView, item: Queued, turn: bool
     let Err(failure) = type_message(hub, view, &item.text) else { return Ok(()) };
     if !failure.typed {
         let _ = stored(hub, agent, |queue| {
+            if item.unique {
+                queue.forget_unique(&item.text, None);
+            }
             queue.put_back(item);
             if turn {
                 queue.reopen_turn();
@@ -221,29 +287,27 @@ fn enqueue(hub: &Arc<Hub>, reply: &Sender<Event>, agent: AgentId, text: &str, no
 }
 
 /// Enqueue once, retaining the usual immediate delivery for agents that do not hold messages.
-pub(crate) fn enqueue_unique(
-    hub: &Arc<Hub>,
-    reply: &Sender<Event>,
-    agent: AgentId,
-    text: &str,
-) -> Result<bool, String> {
+pub(crate) fn enqueue_unique(hub: &Arc<Hub>, agent: AgentId, text: &str) -> Result<bool, String> {
     let text = clean(text)?;
     let view = running_ai(hub, agent)?;
     let holding = holds(&view);
-    let added = stored(hub, agent, |queue| {
-        if queue.items().iter().any(|item| item.text == text) {
-            return Ok(false);
-        }
-        if holding {
-            queue.add(&text, now_ms())?;
-        }
-        Ok(true)
-    })?;
+    let at_ms = now_ms();
+    let added = stored(hub, agent, |queue| queue.reserve_unique(&text, holding, at_ms))?;
     if !added {
         return Ok(false);
     }
     if !holding {
-        sending(hub, reply, move |hub| typed(hub, agent, &text));
+        // The receipt is persisted under the same cross-process lock as the duplicate check.
+        // Confirm delivery before reporting success; clear only our reservation if nothing was typed.
+        if let Err(failure) = type_message(hub, &view, &text) {
+            if !failure.typed {
+                stored(hub, agent, |queue| {
+                    queue.forget_unique(&text, Some(at_ms));
+                    Ok(())
+                })?;
+            }
+            return Err(reached(&view, &failure));
+        }
     }
     Ok(true)
 }
@@ -285,6 +349,72 @@ mod tests {
 
     fn ids(queue: &Queue) -> Vec<u64> {
         queue.items().iter().map(|item| item.id).collect()
+    }
+
+    #[test]
+    fn unique_delivery_reservations_are_persisted_expire_and_do_not_keep_queues_awake() {
+        let (store, dir) = temp_store("unique-receipt");
+        let id = agent_in(&store);
+        assert!(store.edit_queue(id, |q| q.reserve_unique("review", false, 1_000)).unwrap().0);
+        assert!(!store.any_queued(), "a receipt is not a waiting message and must not start a queue watcher");
+        let other_process = Store::open(Home::at(&dir)).unwrap();
+        assert!(!other_process.edit_queue(id, |q| q.reserve_unique("review", false, 1_001)).unwrap().0);
+        assert!(
+            other_process.edit_queue(id, |q| q.reserve_unique("review", false, 1_000 + UNIQUE_DELIVERY_MS)).unwrap().0
+        );
+        assert!(
+            other_process
+                .edit_queue(id, |q| q.reserve_unique("changed review", false, 1_001 + UNIQUE_DELIVERY_MS))
+                .unwrap()
+                .0
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unique_receipts_cover_interleaved_deliveries_and_the_queue_to_terminal_transition() {
+        let mut queue = Queue::default();
+        assert!(queue.reserve_unique("A", false, 1_000).unwrap());
+        assert!(queue.reserve_unique("B", false, 1_001).unwrap());
+        assert!(!queue.reserve_unique("A", false, 1_002).unwrap());
+        assert!(queue.reserve_unique("later", true, 1_003).unwrap());
+        let item = queue.take_for_delivery(None, 50_000).unwrap();
+        assert!(item.unique);
+        assert!(queue.is_empty());
+        assert!(!queue.reserve_unique("later", false, 50_001).unwrap(), "a just-drained task is not typed twice");
+        assert!(queue.reserve_unique("later", false, 50_000 + UNIQUE_DELIVERY_MS).unwrap());
+    }
+
+    #[test]
+    fn recent_unique_receipts_are_bounded_without_evicting_active_receipts() {
+        let mut queue = Queue::default();
+        for index in 0..MAX_UNIQUE_RECEIPTS {
+            assert!(queue.reserve_unique(&format!("review-{index}"), false, 1_000).unwrap());
+        }
+        assert!(queue.reserve_unique("extra", false, 1_001).is_err());
+        assert!(!queue.reserve_unique("review-0", false, 1_002).unwrap());
+        assert!(queue.reserve_unique("extra", false, 1_000 + UNIQUE_DELIVERY_MS).unwrap());
+        assert_eq!(queue.recent_unique.len(), 1);
+    }
+
+    #[test]
+    fn concurrent_unique_reservations_share_the_store_lock() {
+        let (store, dir) = temp_store("unique-concurrent");
+        let id = agent_in(&store);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                let store = Store::open(Home::at(&dir)).unwrap();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store.edit_queue(id, |q| q.reserve_unique("same review", false, 1_000)).unwrap().0
+                })
+            })
+            .collect();
+        assert_eq!(workers.into_iter().map(|w| usize::from(w.join().unwrap())).sum::<usize>(), 1);
+        assert!(store.read_queue(id).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

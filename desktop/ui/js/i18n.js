@@ -1391,11 +1391,12 @@ export const PT = {
 const CONTINUED_ACTIONS = { merge: 'faça o merge', commit: 'faça o commit', 'open the pull request': 'abra o pull request', 'send review comments': 'envie os comentários de review' };
 
 export const HUB = [
+  [/^too many recent review deliveries; try again in 30 seconds$/, () => 'muitos envios recentes de review; tente novamente em 30 segundos'],
   [/^that agent no longer exists$/, () => 'esse agente não existe mais'],
   [/^this agent has no open pull request$/, () => 'este agente não tem pull request aberto'],
   [/^no open review comments on PR #(.+)$/, (m) => `nenhum comentário de review pendente no PR #${m[1]}`],
   [/^asked (.+) to address (.+) review comments on PR #(.+)$/, (m) => `pedido para ${m[1]} corrigir ${m[2]} comentários de review no PR #${m[3]}`],
-  [/^these review comments are already queued for this agent$/, () => 'esses comentários de review já estão na fila deste agente'],
+  [/^these review comments are already queued or were just sent to this agent$/, () => 'esses comentários de review já estão na fila ou acabaram de ser enviados para este agente'],
   [/^choose an engine for Octo in its settings$/, () => 'escolha um motor para o Octo nas configurações dele'],
   [/^Octo's answer did not take; answer it yourself$/, () => 'a resposta do Octo não surtiu efeito; responda você'],
   [/^Octo is busy; try again$/, () => 'o Octo está ocupado; tente de novo'],

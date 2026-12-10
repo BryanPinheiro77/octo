@@ -1457,13 +1457,15 @@ fn pr_comments(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {
             return notice(&reply, Tone::Info, format!("no open review comments on PR #{}", pr.number));
         }
         let task = pullrequest::review_task(pr.number, &comments);
-        match queue::enqueue_unique(&hub, &reply, agent, &task) {
+        match queue::enqueue_unique(&hub, agent, &task) {
             Ok(true) => notice(
                 &reply,
                 Tone::Success,
                 format!("asked {} to address {} review comments on PR #{}", record.name, comments.len(), pr.number),
             ),
-            Ok(false) => notice(&reply, Tone::Info, "these review comments are already queued for this agent"),
+            Ok(false) => {
+                notice(&reply, Tone::Info, "these review comments are already queued or were just sent to this agent")
+            }
             Err(problem) => notice(&reply, Tone::Warn, problem),
         }
     });

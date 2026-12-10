@@ -281,7 +281,7 @@ impl Store {
         let _shared = relay::lock_for(&self.home.queue_lock(id), QUEUE_LOCK_WAIT).map_err(|err| err.to_string())?;
         let mut queue = self.read_queue(id).map_err(|err| err.to_string())?;
         let done = edit(&mut queue)?;
-        if queue.is_empty() {
+        if queue.is_empty() && !queue.has_delivery_receipt() {
             fsutil::remove_file_if_exists(&self.home.queue_file(id)).map_err(|err| err.to_string())?;
         } else {
             fsutil::write_json_atomic(&self.home.queue_file(id), &queue).map_err(|err| err.to_string())?;
@@ -294,7 +294,7 @@ impl Store {
         entries
             .flatten()
             .filter_map(|entry| entry.file_name().to_str().and_then(|name| name.parse::<AgentId>().ok()))
-            .any(|id| self.home.queue_file(id).is_file())
+            .any(|id| self.read_queue(id).is_ok_and(|queue| !queue.is_empty()))
     }
 
     pub fn load_ui(&self) -> UiState {
