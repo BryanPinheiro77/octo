@@ -1997,17 +1997,24 @@ fn run_a_routine(test: Option<&str>) -> (Fixture, Overview) {
     }
     let steps = [Fake::Prompt, Fake::ReadLine, Fake::EndTurn, Fake::Hook("Stop"), Fake::Hang];
     fx.hub.reconfigure(config_running(AgentKind::Claude, fake_agent(&fx, "routine", &steps))).unwrap();
-    phone.send(&PhoneMsg::SaveRoutine {
-        routine: Draft {
-            name: "Nightly".into(),
-            folder: repo.to_string_lossy().into_owned(),
-            agent: AgentKind::Claude,
-            instruction: "update the dependencies".into(),
-            schedule: Schedule::Every { hours: 24 },
-            missed: Missed::Skip,
-        },
-    });
+    let routine = Draft {
+        name: "Nightly".into(),
+        folder: repo.to_string_lossy().into_owned(),
+        agent: AgentKind::Claude,
+        instruction: "update the dependencies".into(),
+        schedule: Schedule::Every { hours: 24 },
+        missed: Missed::Skip,
+    };
+    phone.send(&PhoneMsg::SaveRoutine { routine: routine.clone() });
     let saved = phone.overview_where(|overview| !overview.routines.is_empty());
+    // This fake reads one input line. Bot memory adds a multiline task and would
+    // make it report Stop before the holder submits the rest of the paste.
+    let mut bot = orkai::bots::Draft::from_routine(&routine);
+    bot.memory = false;
+    orkai::bots::edit(fx.store.home(), |bots| {
+        bots.update(saved.routines[0].id, &bot, orkai::util::now_ms(), &orkai::util::local_offset_ms)
+    })
+    .unwrap();
     phone.send(&PhoneMsg::RunRoutine { id: saved.routines[0].id });
     let shown = phone.overview_where(|overview| {
         overview.routines.first().and_then(|routine| routine.last).is_some_and(|run| run.result != RunResult::Running)
