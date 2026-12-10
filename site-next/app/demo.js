@@ -225,7 +225,7 @@ export function agentName(kind, task, taken) {
   }
 }
 
-const EMPTY_EXTRAS = { race: null, queue: [], continuedFrom: null, continuedIn: null, pr: null, routine: null, tokens: null, profile: null };
+const EMPTY_EXTRAS = { race: null, queue: [], continuedFrom: null, continuedIn: null, pr: null, routine: null, notes: [], tokens: null, profile: null };
 
 function seedAgent(seed, id, now) {
   const since = now - seed.age * SECOND;
@@ -671,6 +671,11 @@ function foldersOf(message) {
 }
 
 const REPLIES = {
+  call: (state, message) => [
+    ...repliesTo(state, message.message).map((reply) => ({ type: 'reply', id: message.id, message: reply })),
+    { type: 'done', id: message.id, tagged: true },
+  ],
+  reviewNotes: () => [{ type: 'notice', text: 'This demo does not send review notes. Use the desktop app to send them to an agent.', tone: 'warn' }],
   orchestrator: (state) => [orchestratorMessage(state)],
   peek: (state, message) => [
     {

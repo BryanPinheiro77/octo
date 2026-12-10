@@ -93,3 +93,14 @@ export const ICON_COPY = lucide('copy', 14, 2, '<rect class="e0" x="8" y="8" wid
 export const ICON_CHECK = lucide('check', 14, 2, '<path class="e0" d="M4 12 9 17L20 6" pathLength="1"/>');
 export const ICON_SPEND = lucide('chart-no-axes-column', 14, 2, '<line class="e0" x1="18" x2="18" y1="20" y2="10"/><line class="e1" x1="12" x2="12" y1="20" y2="4"/><line class="e2" x1="6" x2="6" y1="20" y2="14"/>');
 export const ICON_NOTICE = lucideStatic(14, 2, '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>');
+export const ICON_BOT = lucide('bot', 14, 2, '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path class="e0" d="M15 13v2"/><path class="e1" d="M9 13v2"/>');
+export const ICON_PLAY = lucideStatic(12, 2.2, '<polygon points="6 3 20 12 6 21 6 3"/>');
+export const ICON_ARROW_UP = lucideStatic(16, 2.4, '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>');
+export const ICON_ARROW_UP_RIGHT = lucideStatic(12, 2.2, '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>');
+export const ICON_PLUG = lucideStatic(14, 2, '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>');
+export const ICON_LINK = lucideStatic(14, 2, '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>');
+export const ICON_LOCK = lucideStatic(14, 2, '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>');
+
+export const ICON_SPARK = lucideStatic(14, 2, '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/>');
+
+export const ICON_TEMPLATE = lucideStatic(16, 2, '<rect width="18" height="18" x="3" y="3" rx="3"/><path d="M8 8.5h8"/><path d="M8 12h8"/><path d="M8 15.5h5"/>');

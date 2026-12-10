@@ -14,6 +14,7 @@ pub const MAX_ROWS: usize = 50;
 pub const MAX_DAY_MODELS: usize = 5;
 pub const DEFAULT_DAYS: u32 = 30;
 const MS_PER_DAY: i64 = 86_400_000;
+const TURN_SLACK_MS: u64 = 1_000;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -285,10 +286,25 @@ pub fn resolve(from: Option<&str>, to: Option<&str>, days: Option<u32>, today: &
 }
 
 pub fn agent_cost(home: &Home, prices: &Prices, agent: AgentId, from_ms: u64, to_ms: u64) -> io::Result<(u64, bool)> {
+    cost_since(home, prices, agent, from_ms, to_ms, 0)
+}
+
+pub fn turn_cost(home: &Home, prices: &Prices, agent: AgentId, from_ms: u64, to_ms: u64) -> io::Result<(u64, bool)> {
+    cost_since(home, prices, agent, from_ms, to_ms, from_ms.saturating_sub(TURN_SLACK_MS))
+}
+
+fn cost_since(
+    home: &Home,
+    prices: &Prices,
+    agent: AgentId,
+    from_ms: u64,
+    to_ms: u64,
+    at_least: u64,
+) -> io::Result<(u64, bool)> {
     let (from, to) = (spend::day_text(from_ms), spend::day_text(to_ms.max(from_ms)));
     let (mut cost, mut unpriced) = (0u64, false);
     spend::read(home, &from, &to, |line| {
-        if line.agent != agent {
+        if line.agent != agent || line.at < at_least {
             return;
         }
         match prices.cost(&line.model, &line.counts) {

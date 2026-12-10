@@ -7,6 +7,48 @@ const SEEN_KEY = 'octo.notesSeen';
 
 export const NOTES = [
   {
+    version: '0.2.64',
+    date: '2026-12-09',
+    en: [
+      'New tabs: the open tab joins the page below with rounded corners, on a darker title bar.',
+      'Each agent tab shows the icon of its agent and its folder, and a bot tab shows its mascot.',
+      'The shapes in a bot\'s appearance stay in place, and the outline marks the one you picked.',
+      'Cleaner sidebar: Connectors and Spend sit together, the search button matches the other icons and the search field slides in.',
+      'The plan warning badge left the cards and tabs, and the Tokens window left the sidebar: the costs are on the Spend page.',
+    ],
+    'pt-BR': [
+      'Abas novas: a aba aberta se junta à página de baixo com cantos arredondados, numa barra de título mais escura.',
+      'Cada aba de agente mostra o ícone do agente e a pasta, e a aba de um bot mostra o mascote dele.',
+      'Os formatos na aparência do bot ficam no lugar, e o contorno marca o que você escolheu.',
+      'Barra lateral mais limpa: Conectores e Gastos ficam juntos, o botão de busca segue os outros ícones e o campo de busca entra deslizando.',
+      'O selo de uso do plano saiu dos cards e das abas, e a janela de Tokens saiu da barra lateral: os custos estão na página de Gastos.',
+    ],
+  },
+  {
+    version: '0.2.63',
+    date: '2026-12-09',
+    en: [
+      'Bots: agents that run on their own on a schedule, by hand, from a webhook or from Telegram, each in its folder, with a daily spend cap and a history of every run.',
+      'Start a bot from one of 15 ready templates, or describe it in one sentence and review the draft before saving. New bots start turned off.',
+      'Groups: put several bots in one chat and mention them with @ to hand work from one to another.',
+      'Connectors: sign in to GitHub, Linear, Sentry, Notion and more, and give their tools to your agents and bots. Secrets stay in the system keychain.',
+      'A check script can skip a bot run when there is nothing new, so it costs nothing.',
+      'Talk to your bots from Telegram, and approve or deny their requests with a button.',
+      'Dictation can use a single key as its shortcut, like Ctrl or F8.',
+      'Everything here also works from the phone and from the octo command line.',
+    ],
+    'pt-BR': [
+      'Bots: agentes que rodam sozinhos por horário, à mão, por webhook ou pelo Telegram, cada um na sua pasta, com limite de gasto por dia e histórico de cada execução.',
+      'Comece um bot por um de 15 modelos prontos, ou descreva o bot em uma frase e revise o rascunho antes de salvar. Bots novos começam desligados.',
+      'Grupos: junte vários bots num chat e chame cada um com @ para passar o trabalho de um para outro.',
+      'Conectores: entre no GitHub, Linear, Sentry, Notion e outros, e dê as ferramentas deles aos seus agentes e bots. Os segredos ficam no cofre do sistema.',
+      'Um script de checagem pode pular a execução de um bot quando não há nada novo, sem custo.',
+      'Fale com seus bots pelo Telegram, e aprove ou negue os pedidos deles com um botão.',
+      'O ditado aceita uma tecla só como atalho, como o Ctrl ou o F8.',
+      'Tudo isso também funciona pelo celular e pela linha de comando octo.',
+    ],
+  },
+  {
     version: '0.2.62',
     date: '2026-12-08',
     en: [

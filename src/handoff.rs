@@ -213,7 +213,7 @@ fn is_key_end(line: &str) -> bool {
     line.contains(KEY_END) && line.contains(KEY_MARK)
 }
 
-fn mask_secrets(lines: &[&str]) -> Vec<String> {
+pub(crate) fn mask_secrets(lines: &[&str]) -> Vec<String> {
     let mut masked: Vec<String> = Vec::with_capacity(lines.len());
     let mut inside = false;
     for line in lines {

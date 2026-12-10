@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -372,7 +372,14 @@ fn skip_rest_of_line(reader: &mut impl BufRead) -> io::Result<()> {
     }
 }
 
-fn scan_file(path: &Path, from: &str, to: &str, each: &mut impl FnMut(&Line), scan: &mut Scan) -> io::Result<()> {
+fn scan_file(
+    path: &Path,
+    from: &str,
+    to: &str,
+    needle: Option<&[u8]>,
+    each: &mut impl FnMut(&Line),
+    scan: &mut Scan,
+) -> io::Result<()> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -393,6 +400,9 @@ fn scan_file(path: &Path, from: &str, to: &str, each: &mut impl FnMut(&Line), sc
                 continue;
             }
             return Ok(());
+        }
+        if needle.is_some_and(|needle| !buffer.windows(needle.len()).any(|window| window == needle)) {
+            continue;
         }
         match serde_json::from_slice::<Line>(&buffer[..buffer.len() - 1]) {
             Ok(line) if line.day.as_str() >= from && line.day.as_str() <= to => {
@@ -424,9 +434,29 @@ pub fn read(home: &Home, from_day: &str, to_day: &str, mut each: impl FnMut(&Lin
     let (from, to) = (parse_day(from_day)?, parse_day(to_day)?);
     let mut scan = Scan::default();
     for month in months_between(from, to) {
-        scan_file(&month_file(home, &month), from_day, to_day, &mut each, &mut scan)?;
+        scan_file(&month_file(home, &month), from_day, to_day, None, &mut each, &mut scan)?;
     }
     Ok(scan)
+}
+
+pub fn read_day(home: &Home, day: &str, mut each: impl FnMut(&Line)) -> io::Result<Scan> {
+    parse_day(day)?;
+    let mut scan = Scan::default();
+    let needle = format!("\"day\":\"{day}\"");
+    scan_file(
+        &month_file(home, day.get(..MONTH_LEN).unwrap_or(day)),
+        day,
+        day,
+        Some(needle.as_bytes()),
+        &mut each,
+        &mut scan,
+    )?;
+    Ok(scan)
+}
+
+pub fn month_stamp(home: &Home, day: &str) -> (Option<SystemTime>, u64) {
+    let month = day.get(..MONTH_LEN).unwrap_or(day);
+    std::fs::metadata(month_file(home, month)).map(|meta| (meta.modified().ok(), meta.len())).unwrap_or((None, 0))
 }
 
 pub fn totals(home: &Home, from_day: &str, to_day: &str) -> io::Result<Totals> {

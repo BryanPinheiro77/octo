@@ -86,6 +86,7 @@ pub enum RunResult {
     Failed,
     SkippedRunning,
     SkippedCap,
+    SkippedCheck,
 }
 
 impl RunResult {
@@ -94,10 +95,21 @@ impl RunResult {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RunTrigger {
+    Manual,
+    Schedule,
+    Webhook,
+    Telegram,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
     pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<RunTrigger>,
     #[serde(default)]
     pub agent: Option<AgentId>,
     pub result: RunResult,
@@ -119,6 +131,7 @@ impl Run {
     pub(crate) fn started(at: u64) -> Self {
         Run {
             at,
+            trigger: None,
             agent: None,
             result: RunResult::Running,
             note: String::new(),
@@ -132,7 +145,9 @@ impl Run {
 
     pub(crate) fn end(&mut self, result: RunResult, note: String) {
         self.result = result;
-        self.note = note;
+        if !note.is_empty() {
+            self.note = note;
+        }
         self.pending_alert = result.is_failure();
     }
 }
@@ -154,6 +169,8 @@ pub struct Summary {
     pub agent: AgentKind,
     pub enabled: bool,
     pub schedule: Schedule,
+    #[serde(default)]
+    pub manual_only: bool,
     pub next_due: Option<u64>,
     pub last: Option<LastRun>,
     pub running: bool,
@@ -230,6 +247,7 @@ impl Routine {
             agent: self.agent,
             enabled: self.enabled,
             schedule: self.schedule.clone(),
+            manual_only: false,
             next_due: self.next_due,
             last: self.history.first().map(|run| LastRun { at: run.at, agent: run.agent, result: run.result }),
             running: self.running(),

@@ -368,6 +368,7 @@ export function renderAgentHead(agent) {
     h('span', { class: 'agent-name' }, agent.name),
     h('span', { class: 'kind-badge', style: `color:${kindColor(agent.kind)};background:color-mix(in srgb, ${kindColor(agent.kind)} 16%, transparent)` }, label(agent.kind)),
     h('span', { class: `agent-state ${line.tone}` }, line.text),
+    ...(agent.notes?.length ? [h('span', { class: 'agent-state t-yellow', title: agent.notes.join('\n') }, `· ${agent.notes[0]}`)] : []),
   );
   const meta = [
     h('span', { class: 'meta-item' }, h('span', { class: 'swatch', style: `background:${agent.color}` }), agent.project),

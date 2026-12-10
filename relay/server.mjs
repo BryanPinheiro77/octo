@@ -3,7 +3,7 @@ import { appendFile, rename, writeFile } from 'node:fs/promises';
 import { createServer, STATUS_CODES } from 'node:http';
 import { dirname } from 'node:path';
 
-import { Registry, respond } from './relay.mjs';
+import { HOOK_LIMITS, HookLimiter, Registry, forward, hookOf, respond } from './relay.mjs';
 
 const PORT = Number(process.env.PORT || 8080);
 const DATA = process.env.RELAY_DATA || '/data/computers.jsonl';
@@ -17,6 +17,7 @@ const COMPACT_AFTER = 1000;
 const FORWARDED = 'x-forwarded-for';
 
 const registry = new Registry();
+const limiter = new HookLimiter();
 let appended = 0;
 let writing = Promise.resolve();
 
@@ -73,13 +74,13 @@ function asked(request, body) {
   };
 }
 
-function read(request) {
+function read(request, max = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     request.on('data', chunk => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > max) {
         reject(new Error('too large'));
         request.removeAllListeners('data');
         request.resume();
@@ -87,15 +88,32 @@ function read(request) {
       }
       chunks.push(chunk);
     });
-    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    request.on('end', () => resolve(Buffer.concat(chunks)));
     request.on('error', reject);
   });
 }
 
+async function relayHook(request, response, hook) {
+  const length = Number(request.headers['content-length']);
+  const tooLarge = () =>
+    response.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }).end('too large');
+  if (length > HOOK_LIMITS.bodyBytes) return tooLarge();
+  let raw = null;
+  try {
+    raw = await read(request, HOOK_LIMITS.bodyBytes);
+  } catch {
+    return tooLarge();
+  }
+  const answer = await forward(registry, limiter, { headers: request.headers, raw, now: Date.now() }, hook);
+  response.writeHead(answer.status, answer.headers).end(answer.body);
+}
+
 async function serve(request, response) {
+  const hook = hookOf({ method: request.method, host: request.headers.host, target: request.url }, CONFIG);
+  if (hook) return relayHook(request, response, hook);
   let body = '';
   try {
-    body = await read(request);
+    body = (await read(request)).toString('utf8');
   } catch {
     response.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' }).end('too large');
     return;

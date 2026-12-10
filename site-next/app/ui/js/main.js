@@ -23,7 +23,7 @@ import { OCTO_TAB, OVERVIEW_TAB, SPINNER, alive, tabAfterClosing } from './forma
 import { deactivateGrid, gridAgents, peekRequest, renderGrid, rowsOnScreen, tickGrid } from './grid.js';
 import { renderHelp } from './help.js';
 import { applyStatic, hubText, language, pageToReopen, t } from './i18n.js';
-import { ICON_HELP, ICON_OCTO, ICON_PAIR, ICON_SETTINGS, ICON_SPEND } from './icons.js';
+import { ICON_BOT, ICON_HELP, ICON_OCTO, ICON_PAIR, ICON_PLUG, ICON_SETTINGS, ICON_SPEND } from './icons.js';
 import { glyph as kai, moodOf } from './kai.js';
 import { initTooltips } from './motion.js';
 import { renderList, tickList } from './list.js';
@@ -31,12 +31,17 @@ import { initNotes } from './notes.js';
 import { initOcto, renderOcto, renderOctoNav, showActivity, showInstructions, tickOcto } from './octo.js';
 import { needsCount, orchestratorView, viewRequest } from './orchestrator.js';
 import { openPairing, watchPhone } from './pair.js';
-import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, showProfiles, showRoutines, watchInstalls } from './settings.js';
-import { showConsumption } from './consumptionview.js';
+import { applyTheme, initSound, pickSection, renderSettings, setAgentOpener, setBotsOpener, showProfiles, watchInstalls } from './settings.js';
+import { CONNECTORS_REFRESH_MS, CONNECTORS_TAB, connectorsCapable } from './connectors.js';
+import { askConnectors, connectorNotice, initConnectors, onConnectorLogin, onConnectorTest, onConnectors, renderConnectors, renderConnectorsLine, showConnectors } from './connectorsview.js';
 import { SPEND_REFRESH_MS, SPEND_TAB, initSpend, onSpend, refreshSpendLine, renderSpend, renderSpendLine, showSpend, spendCapable } from './spendview.js';
 import { initSearchView, onSearchResults } from './searchview.js';
 import { onModelsHeard, onProfile } from './profilesview.js';
-import { onRoutine } from './routinesview.js';
+import { BOTS_TAB } from './bots.js';
+import { onGroup, onGroupChat, onGroups } from './groupsview.js';
+import { channelNotice, onTelegram, onTelegramLink } from './channelsview.js';
+import { onBotWebhook } from './webhookview.js';
+import { botsBadge, botsList, botsTab, initBots, onBot, onBotChat, onBotDraft, onBots, onBotsConnectors, onBotsModels, onBotTemplates, onDraftNotice, openBot, refreshBots, renderBots, renderBotsNav, showBots, watchBotAgents } from './botsview.js';
 import { onTrash, trashShown } from './trashview.js';
 import { trashMessage, trashedNotice } from './trash.js';
 import { initDetailsWidth, initFlyout, initPanelToggles, initSidebarWidth, promptNewSession, renderSidebar, spinSidebar } from './sidebar.js';
@@ -46,7 +51,7 @@ import { RemoteView } from './remoteterm.js';
 import { initTabs, renderTabs, tabShown } from './tabs.js';
 import { Terminal } from './terminal.js';
 import { toast } from './toast.js';
-import { channel, connect, currentWindow, invoke, onFileDrop, send } from './transport.js';
+import { channel, connect, currentWindow, invoke, onFileDrop, receiveCall, send } from './transport.js';
 import { applyUiZoom, initUiZoom, uiZoomRoute } from './uizoom.js';
 import { systemMeters, watchSystemUsage } from './usageview.js';
 
@@ -61,10 +66,12 @@ const RENDERERS = { board: [renderBoard, tickBoard], list: [renderList, tickList
 const PAGES = {
   octo: { label: t('Octo'), icon: ICON_OCTO, render: renderOcto, badge: () => needsCount(state.orchestrator) },
   spend: { label: t('Spend'), icon: ICON_SPEND, render: showSpend },
+  connectors: { label: t('Connectors'), icon: ICON_PLUG, render: showConnectors },
+  bots: { label: t('Bots'), icon: ICON_BOT, render: showBots, badge: botsBadge, tab: botsTab },
   help: { label: t('How to use'), icon: ICON_HELP, render: renderHelp },
   settings: { label: t('Settings'), icon: ICON_SETTINGS, render: renderSettings },
 };
-const VIEWS = ['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view'];
+const VIEWS = ['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view', 'connectors-view', 'bots-view'];
 
 const REMOTE = activeDevice();
 const remoteView = REMOTE ? new RemoteView(send, (id) => alive(findAgent(id))) : null;
@@ -188,6 +195,8 @@ function render() {
   renderMascot();
   renderSidebar(onSelect, openAgent);
   renderOctoNav();
+  renderBotsNav();
+  renderConnectorsLine();
   renderSpendLine();
   renderStatusBar();
   if (state.active === null) {
@@ -201,6 +210,10 @@ function render() {
     renderOcto();
   } else if (state.active === SPEND_TAB) {
     renderSpend();
+  } else if (state.active === CONNECTORS_TAB) {
+    renderConnectors();
+  } else if (state.active === BOTS_TAB) {
+    renderBots();
   }
 }
 
@@ -375,6 +388,7 @@ const commands = {
 };
 
 function onMessage(message) {
+  if (receiveCall(message)) return;
   switch (message.type) {
     case 'welcome':
       resumeRemote();
@@ -382,6 +396,8 @@ function onMessage(message) {
       state.version = message.version;
       send(viewRequest());
       refreshSpendLine();
+      askConnectors();
+      refreshBots(true);
       break;
     case 'link':
       onLink(message.phase, message.note);
@@ -401,11 +417,9 @@ function onMessage(message) {
         watchAgentUpdates(message.agents);
       }
       raiseAlerts(message.agents);
+      watchBotAgents(message.agents);
       render();
-      if (state.active === 'settings') {
-        showRoutines();
-        showProfiles();
-      }
+      if (state.active === 'settings') showProfiles();
       if (remoteView) remoteView.settle();
       reopenTerminal();
       if (agentAfterReload !== null) {
@@ -438,7 +452,7 @@ function onMessage(message) {
       showActivity(message);
       break;
     case 'notice':
-      toast(hubText(message.text), message.tone);
+      if (!connectorNotice(message) && !channelNotice(message) && !onDraftNotice(message)) toast(hubText(message.text), message.tone);
       break;
     case 'folders':
       showFolders(message);
@@ -463,6 +477,7 @@ function onMessage(message) {
       renderComposer();
       onModelsHeard(message.kind);
       if (state.active === OCTO_TAB) renderOcto();
+      onBotsModels(message.kind);
       break;
     case 'skills':
       state.skills = { kind: message.kind, cwd: message.cwd, names: message.skills.map((skill) => skill.name), at: Date.now() };
@@ -477,20 +492,71 @@ function onMessage(message) {
     case 'prPreview':
       askPrPreview(message);
       break;
-    case 'routine':
-      onRoutine(message);
-      showRoutines(true);
+    case 'bots':
+      onBots(message);
+      renderBotsNav();
+      renderTabs();
+      renderBots();
+      break;
+    case 'bot':
+      onBot(message);
+      renderBotsNav();
+      renderTabs();
+      renderBots();
+      break;
+    case 'botChat':
+      onBotChat(message);
+      renderBots();
+      break;
+    case 'botTemplates':
+      onBotTemplates(message);
+      break;
+    case 'botDraft':
+      onBotDraft(message);
+      break;
+    case 'groups':
+      onGroups(message);
+      renderBotsNav();
+      renderBots();
+      break;
+    case 'group':
+      onGroup(message);
+      renderBotsNav();
+      renderBots();
+      break;
+    case 'groupChat':
+      if (onGroupChat(message)) renderBots();
       break;
     case 'profile':
       onProfile(message);
-      break;
-    case 'consumption':
-      showConsumption(message);
       break;
     case 'spend':
       onSpend(message);
       renderSpendLine();
       if (state.active === SPEND_TAB) renderSpend();
+      break;
+    case 'botWebhook':
+      onBotWebhook(message);
+      break;
+    case 'telegram':
+      onTelegram(message);
+      renderBots();
+      break;
+    case 'telegramLink':
+      onTelegramLink(message);
+      break;
+    case 'connectors':
+      onConnectors(message);
+      renderConnectorsLine();
+      renderConnectors();
+      onBotsConnectors();
+      break;
+    case 'connectorLogin':
+      onConnectorLogin(message);
+      break;
+    case 'connectorTest':
+      onConnectorTest(message);
+      renderConnectors();
       break;
     case 'trash':
       onTrash(message);
@@ -697,6 +763,7 @@ function initWindow() {
   initSound();
   $('open-help').addEventListener('click', () => openPage('help'));
   $('open-settings').addEventListener('click', () => openPage('settings'));
+  $('open-connectors').addEventListener('click', () => openPage(CONNECTORS_TAB));
   $('open-spend').addEventListener('click', () => openPage(SPEND_TAB));
   initNotes(openUpdates);
   initStatusBar({ attention: openNextAttention, phone: openPairing, updates: openUpdates });
@@ -705,7 +772,7 @@ function initWindow() {
 function spin() {
   state.frame += 1;
   const text = SPINNER[state.frame % SPINNER.length];
-  for (const node of document.querySelectorAll('.tabs [data-spin], #menu [data-spin], .agent-title [data-spin], #list [data-spin], #grid [data-spin], #dialog [data-spin], #details [data-spin], #statusbar [data-spin], #octo-view [data-spin]')) node.textContent = text;
+  for (const node of document.querySelectorAll('#bots-view [data-spin], #bots-nav [data-spin], .tabs [data-spin], #menu [data-spin], .agent-title [data-spin], #list [data-spin], #grid [data-spin], #dialog [data-spin], #details [data-spin], #statusbar [data-spin], #octo-view [data-spin]')) node.textContent = text;
   spinBoard();
   spinSidebar();
 }
@@ -759,7 +826,10 @@ function start() {
   initFlyout();
   setCommandRunner((text) => runCommand(text, commands));
   setAgentOpener(openAgent);
+  setBotsOpener(() => openBot(null, 'list'));
+  initBots({ openAgent, openPage, retab: renderTabs });
   initOcto({ openAgent, openPage });
+  initConnectors({ bots: botsList, openPage, capable: () => connectorsCapable(state.version, REMOTE) });
   initSpend({ newSession: () => promptNewSession(onSelect), capable: () => spendCapable(state.version, REMOTE) });
   $('recover').addEventListener('click', () => send({ type: 'recover', session: state.session }));
   $('session-title').addEventListener('dblclick', () => state.session && renameSession(state.session));
@@ -786,6 +856,7 @@ function start() {
   setInterval(peek, PEEK_MS);
   setInterval(askDetails, DETAILS_MS);
   setInterval(() => state.overview && refreshSpendLine(), SPEND_REFRESH_MS);
+  setInterval(() => state.overview && askConnectors(), CONNECTORS_REFRESH_MS);
   if (!REMOTE) {
     invoke('home_dir').then((home) => {
       state.home = home;

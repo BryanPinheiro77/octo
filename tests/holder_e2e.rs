@@ -1009,3 +1009,113 @@ fn a_peek_shows_the_screen_without_attaching_or_resizing_the_agent() {
     conn.send(&ClientMsg::Kill).unwrap();
     wait_for_exit(&rx);
 }
+
+#[test]
+fn connector_credentials_reach_the_agent_through_a_private_file_that_is_removed_as_soon_as_it_is_read() {
+    let fx = fixture("mcp-env");
+    let cwd = fx.dir.join("work");
+    let record = fx
+        .store
+        .create_agent(NewAgent {
+            session: "default".into(),
+            name: "e2e".into(),
+            kind: AgentKind::Terminal,
+            cwd: cwd.clone(),
+            task: String::new(),
+        })
+        .unwrap();
+    let home = fx.store.home();
+    let secret = "Bearer e2e-connector-secret";
+    orkai::fsutil::write_json_atomic(&home.mcp_env_file(record.id), &vec![("OCTO_MCP_E2E_TOKEN", secret)]).unwrap();
+    orkai::fsutil::write_json_atomic(&home.mcp_file(record.id), &serde_json::json!({ "mcpServers": {} })).unwrap();
+    let (program, args) = shell();
+    let spec = LaunchSpec {
+        kind: AgentKind::Terminal,
+        program,
+        args,
+        cwd,
+        env: Vec::new(),
+        env_remove: Vec::new(),
+        initial_input: None,
+        rows: 24,
+        cols: 100,
+        test: None,
+    };
+    fx.store.write_launch(record.id, &spec).unwrap();
+    spawn_holder(home, record.id, Path::new(env!("CARGO_BIN_EXE_orkai"))).unwrap();
+    let runtime = wait_for_runtime(&fx.store, record.id, TIMEOUT).unwrap();
+    assert!(!std::fs::read_to_string(home.launch_file(record.id)).unwrap().contains("e2e-connector-secret"));
+
+    let (conn, rx) = open(&runtime);
+    conn.send(&ClientMsg::Attach(TermSize { rows: 24, cols: 100 })).unwrap();
+    let mut screen = vt100::Parser::new(24, 100, 500);
+    let echo = if cfg!(windows) { "echo %OCTO_MCP_E2E_TOKEN%\r" } else { "echo $OCTO_MCP_E2E_TOKEN\r" };
+    conn.send(&ClientMsg::Input(echo.as_bytes().to_vec())).unwrap();
+    wait_for_text(&rx, &mut screen, secret);
+    assert!(!home.mcp_env_file(record.id).exists(), "the credentials do not stay on disk while the agent runs");
+    assert!(!home.mcp_file(record.id).exists(), "a stale configuration the agent was not told to read is dropped");
+
+    conn.send(&ClientMsg::Kill).unwrap();
+    wait_for_exit(&rx);
+    wait_until(|| fx.store.read_exit(record.id).unwrap().is_some());
+}
+
+#[test]
+fn an_agent_of_a_bot_gets_the_connectors_of_its_bot_in_a_private_file_that_goes_away_with_it() {
+    unsafe { std::env::set_var(orkai::vault::BACKEND_ENV, "file") };
+    let fx = fixture("connectors");
+    let home = fx.store.home();
+    let vault = orkai::vault::Vault::open(home).unwrap();
+    let resolved = orkai::connectors::service::resolve(home, None, Some("https://mcp.example.com/mcp"), None).unwrap();
+    let key = orkai::connectors::ApiKey::new("e2e-launch-key");
+    orkai::connectors::service::connect_without_login(
+        home,
+        &vault,
+        &resolved,
+        orkai::connectors::Auth::ApiKey,
+        Some(&key),
+        None,
+    )
+    .unwrap();
+    let program = args_echoing_program(&fx.dir);
+    let config = Config { claude_command: program.to_string_lossy().into_owned(), ..Config::default() };
+    let launcher = Launcher::new(fx.store.clone(), config, Path::new(env!("CARGO_BIN_EXE_orkai"))).unwrap();
+    let size = TermSize { rows: 24, cols: 200 };
+    let draft = NewAgent {
+        session: "default".into(),
+        name: "bot".into(),
+        kind: AgentKind::Claude,
+        cwd: fx.dir.join("work"),
+        task: String::new(),
+    };
+    let access = orkai::model::BotAccess {
+        level: orkai::bots::Autonomy::FolderOnly,
+        memory: None,
+        connectors: vec![resolved.id.clone(), "ghost".into()],
+        notes: Vec::new(),
+    };
+    let record = launcher
+        .create(draft, size, false, false, false, ModelChoice { access: Some(access), ..ModelChoice::default() })
+        .unwrap();
+    let file = home.mcp_file(record.id);
+    let runtime = wait_for_runtime(&fx.store, record.id, TIMEOUT).unwrap();
+    let (conn, rx) = open(&runtime);
+    conn.send(&ClientMsg::Attach(size)).unwrap();
+    let mut screen = vt100::Parser::new(size.rows, size.cols, 500);
+    wait_for_text(&rx, &mut screen, "--mcp-config");
+    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let server = &written["mcpServers"][format!("octo-{}", resolved.id)];
+    assert_eq!(server["url"], "https://mcp.example.com/mcp");
+    assert_eq!(server["headers"]["Authorization"], "Bearer e2e-launch-key");
+    assert_eq!(written["mcpServers"].as_object().unwrap().len(), 1);
+    assert!(!screen.screen().contents().contains("e2e-launch-key"));
+    let log = std::fs::read_to_string(home.holder_log(record.id)).unwrap();
+    assert!(log.contains("connectors: ghost:") && !log.contains("e2e-launch-key"), "{log}");
+    let saved = fx.store.load_agent(record.id).unwrap();
+    let notes = saved.access.unwrap().notes;
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("connectors: ghost:") && !notes[0].contains("e2e-launch-key"), "{notes:?}");
+    conn.send(&ClientMsg::Kill).unwrap();
+    wait_for_exit(&rx);
+    wait_until(|| !file.exists());
+}

@@ -29,3 +29,30 @@ export function onFileDrop(handler) {
 export function currentWindow() {
   return window.__TAURI__.window.getCurrentWindow();
 }
+
+let nextCall = 0;
+const calls = new Map();
+
+// Correlate replies through the existing PhoneMsg::Call envelope, without polling.
+export function call(message) {
+  const id = ++nextCall;
+  return new Promise((resolve, reject) => {
+    calls.set(id, { replies: [], resolve, reject });
+    core().invoke('send', { message: { type: 'call', id, message } }).catch((err) => {
+      calls.delete(id);
+      reject(err);
+    });
+  });
+}
+
+export function receiveCall(message) {
+  if (message.type !== 'reply' && message.type !== 'done') return false;
+  const pending = calls.get(message.id);
+  if (!pending) return false;
+  if (message.type === 'reply') pending.replies.push(message.message);
+  else {
+    calls.delete(message.id);
+    pending.resolve(pending.replies);
+  }
+  return true;
+}

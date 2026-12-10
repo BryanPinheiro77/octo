@@ -111,14 +111,18 @@ export function tokenOf(event) {
   return null;
 }
 
+const FUNCTION_KEY = /^<f([1-9]|1[0-9]|2[0-4])>$/;
+
 // The chord for a set of keys pressed together, modifiers first, or null
-// when it would not make a safe global shortcut: it needs two keys or more and
-// at least one of Ctrl, Alt, Shift or Win/Cmd, and at most one other key.
+// when it would not make a safe global shortcut: one key alone only when it is
+// a modifier or a function key, otherwise at least one of Ctrl, Alt, Shift or
+// Win/Cmd and at most one other key.
 export function chordOf(tokens) {
   const unique = [...new Set(tokens)];
   const mods = MODIFIERS.filter((mod) => unique.includes(mod));
   const keys = unique.filter((token) => !MODIFIERS.includes(token));
-  if (!mods.length || mods.length + keys.length < 2 || keys.length > 1) return null;
+  if (unique.length === 1) return mods.length || FUNCTION_KEY.test(keys[0]) ? unique[0] : null;
+  if (!mods.length || keys.length > 1) return null;
   return [...mods, ...keys].join('+');
 }
 

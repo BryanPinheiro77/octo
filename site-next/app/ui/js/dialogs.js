@@ -1,7 +1,9 @@
 import { $, floating, h } from './dom.js';
-import { t } from './i18n.js';
+import { t, hubText } from './i18n.js';
 import { motionMs } from './motion.js';
 import { sgrRuns } from './palette.js';
+import { diffPositions } from './diffnotes.js';
+import { call } from './transport.js';
 
 let menuClosing = null;
 let menuOnClose = null;
@@ -144,17 +146,153 @@ function diffLine(line, style) {
 
 export function showDiff(message) {
   const dialog = $('dialog');
-  const lines = message.text.split('\n');
+  const lines = message.text.split('\n').slice(0, DIFF_LINES);
+  const positions = diffPositions(lines);
   const style = { color: null, bold: false, dim: false };
-  const shown = lines.slice(0, DIFF_LINES).map((line) => diffLine(line, style));
-  const notes = [];
-  if (message.truncated || lines.length > DIFF_LINES) notes.push(h('span', { class: 'detail-note' }, t('The diff is too long to show whole; the rest is on the branch.')));
-  const body = message.text.trim()
-    ? h('pre', { class: 'diff selectable' }, shown)
-    : h('p', { class: 'dialog-text' }, t('No changes on this branch yet.'));
+  const shown = lines.map((line, index) => {
+    const node = diffLine(line, style);
+    if (positions[index]) {
+      node.dataset.index = index;
+      node.tabIndex = 0;
+      node.setAttribute('role', 'button');
+      node.setAttribute('aria-label', t('Add a note on {path}:{line}', positions[index]));
+    }
+    return node;
+  });
+  const notes = new Map();
+  let editor = null;
+  let sending = false;
+  const summary = h('textarea', { class: 'field diff-summary', rows: '3', placeholder: t('General observation'), 'aria-label': t('General observation') });
+  const error = h('p', { class: 'dialog-text', role: 'alert' });
+  const submit = h('button', { class: 'button primary', type: 'button', onclick: async () => {
+    if (editor || sending) return;
+    sending = true;
+    discard.hidden = true;
+    update();
+    try {
+      const entries = [...notes].map(([index, note]) => ({
+        ...positions[index], quote: [...sgrRuns(lines[index]).map((run) => run.text).join('').slice(1)].slice(0, 200).join(''), text: note.text,
+      }));
+      const reply = await call({ type: 'reviewNotes', agent: message.agent, notes: entries, summary: summary.value });
+      const problem = reply.find((item) => item.type === 'notice' && (item.tone === 'warn' || item.tone === 'error'));
+      if (problem) throw new Error(hubText(problem.text));
+      if (!reply.some((item) => item.type === 'notice' && item.tone === 'success')) throw new Error(t('The agent did not accept the review notes.'));
+      notes.clear();
+      summary.value = '';
+      close();
+    } catch (err) {
+      error.textContent = String(err);
+    } finally {
+      sending = false;
+      update();
+    }
+  } }, '');
+  function update() {
+    submit.textContent = t('Send {count} notes to the agent', { count: notes.size });
+    summary.disabled = sending;
+    submit.disabled = sending || !!editor || (!notes.size && !summary.value.trim());
+  }
+  function cancelEditor() {
+    if (!editor) return;
+    const index = editor.index;
+    editor.node.remove();
+    editor = null;
+    if (notes.has(index)) notes.get(index).node.hidden = false;
+    update();
+  }
+  function edit(index) {
+    if (sending) return;
+    if (editor) {
+      editor.field.focus();
+      return;
+    }
+    const saved = notes.get(index);
+    if (saved) saved.node.hidden = true;
+    const field = h('textarea', { class: 'field', rows: '3', 'aria-label': t('Line note'), placeholder: t('Line note') });
+    field.value = saved?.text || '';
+    const save = () => {
+      if (!field.value.trim()) return;
+      const text = field.value;
+      cancelEditor();
+      saved?.node.remove();
+      const node = h('div', { class: 'diff-note', dataset: { noteIndex: index } },
+        h('div', { class: 'diff-note-text' }, text),
+        h('button', { class: 'button tiny', type: 'button', dataset: { noteAction: 'edit' } }, t('Edit')),
+        h('button', { class: 'button tiny', type: 'button', dataset: { noteAction: 'remove' } }, t('Remove')));
+      notes.set(index, { text, node });
+      shown[index].after(node);
+      update();
+    };
+    const node = h('div', { class: 'diff-note' }, field,
+      h('span', { class: 'detail-note' }, t('Ctrl/Cmd+Enter to save · Esc to cancel')),
+      h('button', { class: 'button tiny', type: 'button', onclick: save }, t('Save')),
+      h('button', { class: 'button tiny', type: 'button', onclick: cancelEditor }, t('Cancel')));
+    field.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelEditor();
+      } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        save();
+      }
+    });
+    editor = { index, node, field };
+    shown[index].after(node);
+    update();
+    field.focus();
+  }
+  const body = h('pre', { class: 'diff selectable' }, shown);
+  body.addEventListener('click', (event) => {
+    const action = event.target.closest('[data-note-action]');
+    if (action) {
+      const index = Number(action.closest('[data-note-index]').dataset.noteIndex);
+      if (sending || editor) return;
+      if (action.dataset.noteAction === 'edit') edit(index);
+      else {
+        notes.get(index).node.remove();
+        notes.delete(index);
+        update();
+      }
+      return;
+    }
+    const line = event.target.closest('.diff-line[data-index]');
+    if (line) edit(Number(line.dataset.index));
+  });
+  body.addEventListener('keydown', (event) => {
+    if (event.target.matches('.diff-line[data-index]') && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      edit(Number(event.target.dataset.index));
+    }
+  });
+  summary.addEventListener('input', update);
+  const discard = h('div', { class: 'diff-discard', hidden: true },
+    h('p', { class: 'dialog-text' }, t('Discard unsent review notes?')),
+    h('button', { class: 'button', type: 'button', onclick: () => { discard.hidden = true; } }, t('Cancel')),
+    h('button', { class: 'button warn', type: 'button', onclick: close }, t('Discard')));
+  const requestClose = () => {
+    if (sending) return;
+    if (notes.size || summary.value.trim() || editor?.field.value.trim()) {
+      discard.hidden = false;
+      discard.querySelector('button').focus();
+    } else close();
+  };
+  const cancel = (event) => {
+    event.preventDefault();
+    requestClose();
+  };
   dialog.classList.add('wide');
-  open(t('Changes on {branch}', { branch: message.branch }), [body, notes], [h('button', { class: 'button primary', type: 'button', onclick: close }, t('Close'))]);
-  dialog.addEventListener('close', () => dialog.classList.remove('wide'), { once: true });
+  open(t('Changes on {branch}', { branch: message.branch }), [
+    message.text.trim() ? body : h('p', { class: 'dialog-text' }, t('No changes on this branch yet.')),
+    message.truncated || message.text.split('\n').length > DIFF_LINES ? h('span', { class: 'detail-note' }, t('The diff is too long to show whole; the rest is on the branch.')) : null,
+    summary, error, discard,
+  ], [h('button', { class: 'button', type: 'button', onclick: requestClose }, t('Close')), submit]);
+  dialog.addEventListener('cancel', cancel);
+  dialog.addEventListener('close', () => {
+    dialog.classList.remove('wide');
+    dialog.removeEventListener('cancel', cancel);
+  }, { once: true });
+  update();
 }
 
 function report(title, text, empty, notes) {

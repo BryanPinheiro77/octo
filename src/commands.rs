@@ -15,14 +15,24 @@ use crate::pwa::protocol::{BridgeMsg, Overview, PhoneMsg, StartRequest, Tone};
 use crate::search::Want;
 use crate::spend::MAX_PERIOD_DAYS;
 
+mod bot;
+mod channel;
+mod connector;
 mod device;
+mod draft;
+mod group;
 mod local;
-mod manage;
+pub(crate) mod manage;
 mod orchestrate;
 #[cfg(test)]
 mod parity;
 
+use bot::BotCommand;
+use channel::ChannelCommand;
+use connector::ConnectorCommand;
 use device::DeviceCommand;
+use draft::Drafting;
+use group::GroupCommand;
 use local::{AgentsCommand, DefenderCommand, Local, SettingsCommand};
 use manage::{FocusCommand, Listing, MuteCommand, Patch, ProfileCommand, RoutineCommand, ViewCommand};
 use orchestrate::OrchestratorCommand;
@@ -498,6 +508,26 @@ pub enum Remote {
         #[command(subcommand)]
         command: ProjectCommand,
     },
+    #[command(about = "Manage bots: agents with memory that run by hand or on a schedule")]
+    Bot {
+        #[command(subcommand)]
+        command: BotCommand,
+    },
+    #[command(about = "Connect apps and MCP servers for bots (delivered to claude, codex, opencode and kilo agents)")]
+    Connector {
+        #[command(subcommand)]
+        command: ConnectorCommand,
+    },
+    #[command(about = "Talk to bots from a chat app: link a Telegram bot, choose who may write and what it reaches")]
+    Channel {
+        #[command(subcommand)]
+        command: ChannelCommand,
+    },
+    #[command(about = "Manage groups of bots that answer together")]
+    Group {
+        #[command(subcommand)]
+        command: GroupCommand,
+    },
     #[command(about = "Manage scheduled routines")]
     Routine {
         #[command(subcommand)]
@@ -578,6 +608,7 @@ pub enum Request {
     Usage,
     List(Listing),
     Patch(Patch),
+    Draft(Drafting),
     Local(Local),
 }
 
@@ -630,6 +661,10 @@ impl Remote {
             Remote::Project { command: ProjectCommand::Trust { cwd, command } } => {
                 PhoneMsg::Trust { cwd: place.folder(&cwd)?, command }
             }
+            Remote::Bot { command } => return command.request(place),
+            Remote::Connector { command } => return command.request(),
+            Remote::Channel { command } => return command.request(),
+            Remote::Group { command } => return command.request(),
             Remote::Routine { command } => return command.request(place),
             Remote::Profile { command } => return command.request(),
             Remote::View { command } => return Ok(command.request()),
@@ -670,12 +705,14 @@ impl Remote {
             Request::List(listing) => listing.show(&hub.snapshot(), json),
             Request::Local(local) => local.run(&hub, json),
             Request::Patch(patch) => report(&call::call(&hub, patch.resolve(&hub), CALL_TIMEOUT)?, json),
+            Request::Draft(drafting) => drafting.run(|message| call::call(&hub, message, CALL_TIMEOUT), json),
             Request::Message(message) => {
                 let before = newest_agent(&message, || Ok(hub.snapshot()));
-                let mut replies = call::call(&hub, message, CALL_TIMEOUT)?;
+                let mut replies = call::call(&hub, message.clone(), CALL_TIMEOUT)?;
                 if let Some(before) = before {
                     note_started(&mut replies, before, || Ok(hub.snapshot()));
                 }
+                only_added(&message, &mut replies);
                 report(&replies, json)
             }
         }
@@ -699,19 +736,38 @@ impl Remote {
             Request::Usage => call::report(&[BridgeMsg::Usage { entries: device.usage()? }], json),
             Request::List(listing) => listing.show(&device.overview()?, json),
             Request::Patch(patch) => {
-                let message =
-                    patch.resolve_with(|id| device.routine(id), |id| device.profile(id), |id| device.view(id));
+                let message = patch.resolve_with(
+                    |id| device.bot(id),
+                    |id| device.routine(id),
+                    |id| device.profile(id),
+                    |id| device.view(id),
+                );
                 report(&device.call(message, CALL_TIMEOUT)?, json)
             }
+            Request::Draft(drafting) => drafting.run(|message| device.call(message, CALL_TIMEOUT), json),
             Request::Message(message) => {
                 let before = newest_agent(&message, || device.overview());
-                let mut replies = device.call(message, CALL_TIMEOUT)?;
+                let mut replies = device.call(message.clone(), CALL_TIMEOUT)?;
                 if let Some(before) = before {
                     note_started(&mut replies, before, || device.overview());
                 }
+                only_added(&message, &mut replies);
                 report(&replies, json)
             }
             Request::Local(local) => Err(local.unavailable_on_device()),
+        }
+    }
+}
+
+fn only_added(message: &PhoneMsg, replies: &mut [BridgeMsg]) {
+    let PhoneMsg::ConnectConnector { id, url, .. } = message else { return };
+    for reply in replies {
+        if let BridgeMsg::Connectors { catalog, connections } = reply {
+            catalog.clear();
+            connections.retain(|connection| {
+                id.as_deref().is_some_and(|id| connection.id == id)
+                    || url.as_deref().is_some_and(|url| connection.url.eq_ignore_ascii_case(url.trim()))
+            });
         }
     }
 }
@@ -772,9 +828,11 @@ fn print_overview(overview: &Overview) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bots::Autonomy;
     use crate::mute::{Channel, FocusOn, Target};
     use crate::orchestrator::settings::{ProjectChange, SettingsChange};
     use crate::orchestrator::{How, Mode, UserAnswer};
+    use crate::pwa::protocol::BotView;
     use crate::routines::{Missed, Routine, Schedule};
     use crate::util::now_ms;
     use clap::Parser;
@@ -1200,6 +1258,468 @@ mod tests {
     }
 
     #[test]
+    fn bot_flags_build_the_whole_draft_of_the_core() {
+        let PhoneMsg::SaveBot { bot, .. } = message(&[
+            "bot",
+            "add",
+            "nightly",
+            "-C",
+            "/work",
+            "-k",
+            "codex",
+            "--model",
+            "gpt-5",
+            "--effort",
+            "high",
+            "-i",
+            "update deps",
+            "--memory",
+            "off",
+            "--autonomy",
+            "ask",
+            "--daily",
+            "09:00",
+            "--daily",
+            "18:30",
+            "--weekdays",
+            "mon,fri",
+            "--at",
+            "07:15",
+            "--every",
+            "6",
+            "--manual",
+            "off",
+            "--cap",
+            "2.50",
+            "--connector",
+            "slack,github",
+            "--missed",
+            "run",
+        ]) else {
+            panic!("not a save")
+        };
+        assert_eq!((bot.name.as_str(), bot.agent), ("nightly", AgentKind::Codex));
+        assert!(Path::new(&bot.folder).is_absolute() && bot.folder.ends_with("work"));
+        assert_eq!(
+            (bot.model.as_deref(), bot.effort.as_deref(), bot.instructions.as_str()),
+            (Some("gpt-5"), Some("high"), "update deps")
+        );
+        assert_eq!(
+            (bot.memory, bot.autonomy, bot.missed, bot.daily_cap),
+            (false, Autonomy::AskBefore, Missed::RunOnOpen, Some(2_500_000))
+        );
+        assert!(!bot.triggers.manual);
+        assert_eq!(
+            bot.triggers.schedules,
+            [
+                Schedule::Daily { at: 540 },
+                Schedule::Daily { at: 1110 },
+                Schedule::Weekdays { days: vec![1, 5], at: 435 },
+                Schedule::Every { hours: 6 },
+            ]
+        );
+        assert_eq!(bot.connectors, ["slack", "github"]);
+        let PhoneMsg::SaveBot { bot, .. } = message(&["bot", "add", "plain"]) else { panic!("not a save") };
+        assert!(bot.memory && bot.triggers.manual && bot.triggers.schedules.is_empty());
+        assert_eq!(
+            (bot.agent, bot.autonomy, bot.daily_cap, bot.missed),
+            (AgentKind::Claude, Autonomy::FolderOnly, None, Missed::Skip)
+        );
+        assert!(Path::new(&bot.folder).is_absolute());
+    }
+
+    #[test]
+    fn a_spending_cap_in_dollars_becomes_exact_micro_dollars_and_anything_else_is_refused() {
+        for (given, micros) in [
+            ("5", 5_000_000),
+            ("2.50", 2_500_000),
+            ("$0.000001", 1),
+            ("0.1", 100_000),
+            (".5", 500_000),
+            ("12.345678", 12_345_678),
+        ] {
+            let PhoneMsg::SaveBot { bot, .. } = message(&["bot", "add", "a", "--cap", given]) else {
+                panic!("not a save")
+            };
+            assert_eq!(bot.daily_cap, Some(micros), "{given}");
+        }
+        for given in ["", ".", "-1", "1.2.3", "1,5", "ten", "0.0000001", "99999999999999999999", "1e3"] {
+            assert!(Probe::try_parse_from(["octo", "bot", "add", "a", "--cap", given]).is_err(), "{given:?}");
+        }
+    }
+
+    #[test]
+    fn a_bot_webhook_is_turned_on_off_rotated_or_shown_and_nothing_else() {
+        use crate::pwa::protocol::WebhookAction;
+        for (step, action) in
+            [("on", WebhookAction::On), ("off", WebhookAction::Off), ("rotate", WebhookAction::Rotate)]
+        {
+            assert_eq!(message(&["bot", "webhook", "2", step]), PhoneMsg::SetBotWebhook { id: 2, action });
+        }
+        assert_eq!(message(&["bot", "webhook", "2", "show"]), PhoneMsg::Bot { id: 2 });
+        for args in [&["bot", "webhook", "2", "maybe"][..], &["bot", "webhook", "2"], &["bot", "webhook", "on"]] {
+            assert!(Probe::try_parse_from(["octo"].into_iter().chain(args.iter().copied())).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn bot_templates_and_sentences_become_drafts_saved_only_when_asked() {
+        use super::draft::Save;
+        let folder = absolute(Path::new("/w")).unwrap();
+        assert_eq!(message(&["bot", "templates"]), PhoneMsg::BotTemplates);
+        let Request::Draft(drafting) =
+            parsed(&["bot", "add", "--template", "standup-summary", "-C", "/w", "-k", "codex"]).unwrap()
+        else {
+            panic!("not a draft")
+        };
+        let ask = PhoneMsg::DraftFromTemplate {
+            template: "standup-summary".into(),
+            folder: folder.clone(),
+            agent: AgentKind::Codex,
+        };
+        assert_eq!((drafting.ask.clone(), drafting.save), (ask, Save::Ask));
+        assert!(drafting.avatar.is_some_and(|(seed, color)| seed == "standup" && color.starts_with('#')));
+        let Request::Draft(yes) = parsed(&["bot", "add", "--template", "standup-summary", "--yes"]).unwrap() else {
+            panic!("not a draft")
+        };
+        assert_eq!(yes.save, Save::Always);
+        let Request::Draft(unknown) = parsed(&["bot", "add", "--template", "nope"]).unwrap() else { panic!() };
+        assert_eq!(unknown.avatar, None);
+        let Request::Draft(sentence) = parsed(&["bot", "draft", "watch", "my", "PRs", "-C", "/w"]).unwrap() else {
+            panic!("not a draft")
+        };
+        let ask = PhoneMsg::DraftFromSentence {
+            sentence: "watch my PRs".into(),
+            folder: folder.clone(),
+            agent: AgentKind::Claude,
+        };
+        assert_eq!((sentence.ask, sentence.save), (ask, Save::Never));
+        let Request::Draft(saved) = parsed(&["bot", "draft", "x", "--save"]).unwrap() else { panic!() };
+        assert_eq!(saved.save, Save::Always);
+        for refused in [
+            &["bot", "add"][..],
+            &["bot", "add", "name", "--template", "x"],
+            &["bot", "add", "--template", "x", "-i", "text"],
+            &["bot", "add", "--template", "x", "--daily", "09:00"],
+            &["bot", "draft"],
+        ] {
+            assert!(parsed(refused).is_err(), "{refused:?}");
+        }
+        let lone = Probe::try_parse_from(["octo", "bot", "add", "name", "--yes"]).unwrap();
+        assert!(lone.remote.request().unwrap_err().to_string().contains("--template"));
+    }
+
+    #[test]
+    fn bot_commands_map_to_their_requests_and_refuse_a_flag_that_is_not_one() {
+        assert_eq!(parsed(&["bot", "list"]).unwrap(), Request::Message(PhoneMsg::Bots));
+        assert_eq!(message(&["bot", "show", "2"]), PhoneMsg::Bot { id: 2 });
+        assert_eq!(message(&["bot", "rm", "2"]), PhoneMsg::DeleteBot { id: 2 });
+        assert_eq!(message(&["bot", "run", "2"]), PhoneMsg::RunBot { id: 2, skip_check: false });
+        assert_eq!(message(&["bot", "run", "2", "--skip-check"]), PhoneMsg::RunBot { id: 2, skip_check: true });
+        assert_eq!(message(&["bot", "pause", "2"]), PhoneMsg::PauseBot { id: 2 });
+        assert_eq!(message(&["bot", "resume", "2"]), PhoneMsg::ResumeBot { id: 2 });
+        assert_eq!(message(&["bot", "approve", "2"]), PhoneMsg::ApproveBot { id: 2 });
+        assert_eq!(message(&["bot", "deny", "2"]), PhoneMsg::DenyBot { id: 2 });
+        for args in [
+            &["bot", "add", "a", "--memory", "maybe"][..],
+            &["bot", "add", "a", "--autonomy", "wild"],
+            &["bot", "add", "a", "--daily", "25:00"],
+            &["bot", "add", "a", "--weekdays", "mon"],
+            &["bot", "add", "a", "--at", "09:00"],
+            &["bot", "add", "a", "-i", "x", "--instructions-file", "y"],
+            &["bot", "edit", "1", "--cap", "1", "--no-cap"],
+            &["bot", "edit", "1", "--no-schedules", "--every", "2"],
+        ] {
+            assert!(Probe::try_parse_from(std::iter::once("octo").chain(args.iter().copied())).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_drafted_bot_is_saved_off_with_one_save_message_and_never_paused_afterwards() {
+        let sent = std::cell::RefCell::new(Vec::new());
+        let call = |message: PhoneMsg| {
+            sent.borrow_mut().push(message.clone());
+            Ok(match message {
+                PhoneMsg::DraftFromTemplate { .. } => {
+                    vec![BridgeMsg::BotDraft {
+                        draft: crate::bots::Draft::new("n", "i", AgentKind::Claude, "/w"),
+                        notes: Vec::new(),
+                    }]
+                }
+                PhoneMsg::SaveBot { .. } => vec![BridgeMsg::Bot(Box::new(bot_view_of(7)))],
+                _ => Vec::new(),
+            })
+        };
+        let Request::Draft(drafting) =
+            parsed(&["bot", "add", "--template", "standup-summary", "-C", "/w", "--yes"]).unwrap()
+        else {
+            panic!("not a draft")
+        };
+        drafting.run(call, true).unwrap();
+        let sent = sent.into_inner();
+        let saves = sent.iter().filter(|message| matches!(message, PhoneMsg::SaveBot { off: true, .. })).count();
+        assert_eq!(saves, 1);
+        assert!(sent.iter().all(|message| !matches!(message, PhoneMsg::PauseBot { .. })), "{sent:?}");
+        assert!(sent.contains(&PhoneMsg::Bot { id: 7 }));
+    }
+
+    fn bot_view_of(id: u64) -> BotView {
+        BotView {
+            id,
+            name: "old".into(),
+            instructions: "keep".into(),
+            agent: AgentKind::Codex,
+            model: Some("gpt-5".into()),
+            effort: None,
+            folder: "/work".into(),
+            memory: true,
+            autonomy: Autonomy::AskBefore,
+            effective_autonomy: Autonomy::AskBefore,
+            triggers: crate::bots::Triggers { manual: true, schedules: vec![Schedule::Daily { at: 60 }] },
+            connectors: vec!["slack".into()],
+            daily_cap: Some(1_000_000),
+            check: None,
+            spent_today: 0,
+            unpriced_today: false,
+            avatar_seed: String::new(),
+            avatar_color: None,
+            avatar_style: crate::bots::AvatarStyle::Flat,
+            paused_until: None,
+            webhook: None,
+            enabled: true,
+            missed: Missed::RunOnOpen,
+            next_due: None,
+            last_run: None,
+            running: false,
+            waiting: None,
+            last: None,
+            history: Vec::new(),
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn talking_to_a_bot_sends_a_message_reads_the_conversation_or_clears_it_and_never_mixes_them() {
+        assert_eq!(
+            message(&["bot", "chat", "2", "what", "is", "open?"]),
+            PhoneMsg::BotSay { id: 2, text: "what is open?".into() }
+        );
+        assert_eq!(message(&["bot", "chat", "2", "--history"]), PhoneMsg::BotChat { id: 2, limit: None });
+        assert_eq!(
+            message(&["bot", "chat", "2", "--history", "--limit", "5"]),
+            PhoneMsg::BotChat { id: 2, limit: Some(5) }
+        );
+        assert_eq!(message(&["bot", "chat", "2", "--clear"]), PhoneMsg::BotChatClear { id: 2 });
+        assert_eq!(
+            message(&["bot", "chat", "2", "hi", "--history"]),
+            PhoneMsg::BotSay { id: 2, text: "hi --history".into() },
+            "after the first word everything is the message"
+        );
+        for args in [
+            &["bot", "chat", "2"][..],
+            &["bot", "chat", "2", "--history", "--clear"],
+            &["bot", "chat", "2", "--limit", "5"],
+            &["bot", "chat", "x", "hi"],
+        ] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_group_is_made_changed_and_talked_to_with_the_bots_given_by_id() {
+        use crate::groups;
+        assert_eq!(
+            message(&["group", "add", "Crew", "-b", "1,2", "--bot", "3", "--lead", "2", "-i", "ship"]),
+            PhoneMsg::SaveGroup {
+                group: groups::Draft {
+                    name: "Crew".into(),
+                    instructions: "ship".into(),
+                    members: vec![1, 2, 3],
+                    lead: Some(2)
+                }
+            }
+        );
+        assert_eq!(
+            message(&["group", "edit", "4", "--name", "Team", "--no-lead", "-b", "1"]),
+            PhoneMsg::UpdateGroup {
+                id: 4,
+                group: groups::Change {
+                    name: Some("Team".into()),
+                    members: Some(vec![1]),
+                    clear_lead: true,
+                    ..groups::Change::default()
+                }
+            }
+        );
+        assert_eq!(
+            message(&["group", "edit", "4"]),
+            PhoneMsg::UpdateGroup { id: 4, group: groups::Change::default() },
+            "nothing given changes nothing"
+        );
+        assert_eq!(message(&["group", "list"]), PhoneMsg::Groups);
+        assert_eq!(message(&["group", "show", "4"]), PhoneMsg::Group { id: 4, limit: None });
+        assert_eq!(message(&["group", "history", "4", "--limit", "5"]), PhoneMsg::Group { id: 4, limit: Some(5) });
+        assert_eq!(message(&["group", "archive", "4"]), PhoneMsg::ArchiveGroup { id: 4 });
+        assert_eq!(message(&["group", "restore", "4"]), PhoneMsg::RestoreGroup { id: 4 });
+        assert_eq!(message(&["group", "rm", "4"]), PhoneMsg::DeleteGroup { id: 4 });
+        assert_eq!(message(&["group", "clear", "4"]), PhoneMsg::GroupChatClear { id: 4 });
+        assert_eq!(
+            message(&["group", "say", "4", "@Ann", "and", "@Bob", "look"]),
+            PhoneMsg::GroupSay { id: 4, text: "@Ann and @Bob look".into() }
+        );
+        for args in [
+            &["group", "add", "Crew"][..],
+            &["group", "add", "Crew", "-b", "x"],
+            &["group", "say", "4"],
+            &["group", "edit", "4", "--lead", "1", "--no-lead"],
+            &["group", "show", "x"],
+        ] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_avatar_of_a_bot_keeps_the_color_and_the_style_that_are_not_given_and_can_drop_the_color() {
+        let current = |id: u64| BotView {
+            avatar_seed: "fox".into(),
+            avatar_color: Some("#3b93f0".into()),
+            avatar_style: crate::bots::AvatarStyle::Plush,
+            ..bot_view_of(id)
+        };
+        let resolve = |args: &[&str]| {
+            let Request::Patch(patch) = parsed(args).unwrap() else { panic!("not a patch") };
+            patch.resolve_with(|id| Some(current(id)), |_| None, |_| None, |_| None)
+        };
+        use crate::bots::AvatarStyle;
+        assert_eq!(
+            resolve(&["bot", "avatar", "3"]),
+            PhoneMsg::SetBotAvatar { id: 3, seed: None, color: Some("#3b93f0".into()), style: AvatarStyle::Plush }
+        );
+        assert_eq!(
+            resolve(&["bot", "avatar", "3", "--seed", "owl", "--color", "#fff000", "--style", "flat"]),
+            PhoneMsg::SetBotAvatar {
+                id: 3,
+                seed: Some("owl".into()),
+                color: Some("#fff000".into()),
+                style: AvatarStyle::Flat
+            }
+        );
+        assert_eq!(
+            resolve(&["bot", "avatar", "3", "--no-color"]),
+            PhoneMsg::SetBotAvatar { id: 3, seed: None, color: None, style: AvatarStyle::Plush }
+        );
+        for args in
+            [&["bot", "avatar", "3", "--color", "#fff", "--no-color"][..], &["bot", "avatar", "3", "--style", "shiny"]]
+        {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+        let Request::Patch(patch) = parsed(&["bot", "avatar", "9"]).unwrap() else { panic!("not a patch") };
+        assert_eq!(patch.resolve_with(|_| None, |_| None, |_| None, |_| None), PhoneMsg::Bot { id: 9 });
+    }
+
+    #[test]
+    fn a_bot_check_is_set_with_its_timeout_kept_or_changed_and_removed_and_a_run_can_skip_it() {
+        let PhoneMsg::SaveBot { bot, .. } =
+            message(&["bot", "add", "a", "--check", "./watch.sh", "--check-timeout", "90"])
+        else {
+            panic!("not a save")
+        };
+        assert_eq!(bot.check, Some(crate::botcheck::Check { command: "./watch.sh".into(), timeout_secs: 90 }));
+        let PhoneMsg::SaveBot { bot, .. } = message(&["bot", "add", "a", "--check", "./watch.sh"]) else { panic!() };
+        assert_eq!(bot.check.map(|check| check.timeout_secs), Some(crate::botcheck::DEFAULT_TIMEOUT_SECS));
+        let PhoneMsg::SaveBot { bot, .. } = message(&["bot", "add", "a"]) else { panic!() };
+        assert_eq!(bot.check, None);
+        let current = |check: Option<crate::botcheck::Check>| BotView { check, ..bot_view_of(4) };
+        let resolve = |view: BotView, args: &[&str]| {
+            let Request::Patch(patch) = parsed(args).unwrap() else { panic!("not a patch") };
+            let PhoneMsg::UpdateBot { bot, .. } = patch.resolve_with(|_| Some(view), |_| None, |_| None, |_| None)
+            else {
+                panic!("not an update")
+            };
+            bot.check
+        };
+        let had = crate::botcheck::Check { command: "old.sh".into(), timeout_secs: 120 };
+        assert_eq!(resolve(current(Some(had.clone())), &["bot", "edit", "4", "--name", "x"]), Some(had.clone()));
+        let renamed = resolve(current(Some(had.clone())), &["bot", "edit", "4", "--check", "new.sh"]).unwrap();
+        assert_eq!((renamed.command.as_str(), renamed.timeout_secs), ("new.sh", 120));
+        let slower = resolve(current(Some(had.clone())), &["bot", "edit", "4", "--check-timeout", "300"]).unwrap();
+        assert_eq!((slower.command.as_str(), slower.timeout_secs), ("old.sh", 300));
+        assert_eq!(resolve(current(None), &["bot", "edit", "4", "--check-timeout", "300"]), None);
+        assert_eq!(resolve(current(Some(had)), &["bot", "edit", "4", "--no-check"]), None);
+        for args in [
+            &["bot", "edit", "1", "--check", "x", "--no-check"][..],
+            &["bot", "add", "a", "--check-timeout", "30"],
+            &["bot", "run"],
+        ] {
+            assert!(Probe::try_parse_from(std::iter::once("octo").chain(args.iter().copied())).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn editing_a_bot_changes_only_what_is_given_and_can_clear_the_cap_the_schedules_and_the_connectors() {
+        let current = bot_view_of;
+        let resolve = |args: &[&str]| {
+            let Request::Patch(patch) = parsed(args).unwrap() else { panic!("not a patch") };
+            let PhoneMsg::UpdateBot { id, bot } =
+                patch.resolve_with(|id| Some(current(id)), |_| None, |_| None, |_| None)
+            else {
+                panic!("not an update")
+            };
+            assert_eq!(id, 4);
+            bot
+        };
+        let same = resolve(&["bot", "edit", "4"]);
+        assert_eq!(same, current(4).draft());
+        let changed = resolve(&[
+            "bot",
+            "edit",
+            "4",
+            "--name",
+            "tidy",
+            "--every",
+            "3",
+            "--cap",
+            "7.5",
+            "--memory",
+            "off",
+            "--autonomy",
+            "full",
+        ]);
+        assert_eq!(
+            (changed.name.as_str(), changed.memory, changed.autonomy, changed.daily_cap),
+            ("tidy", false, Autonomy::FullAccess, Some(7_500_000))
+        );
+        assert_eq!(changed.triggers.schedules, [Schedule::Every { hours: 3 }]);
+        assert_eq!(
+            (changed.instructions.as_str(), changed.agent, changed.folder.as_str()),
+            ("keep", AgentKind::Codex, "/work")
+        );
+        let cleared = resolve(&[
+            "bot",
+            "edit",
+            "4",
+            "--no-cap",
+            "--no-schedules",
+            "--no-connectors",
+            "--model",
+            "",
+            "--manual",
+            "on",
+        ]);
+        assert_eq!((cleared.daily_cap, cleared.connectors.len(), cleared.triggers.schedules.len()), (None, 0, 0));
+        assert_eq!(
+            cleared.model.as_deref(),
+            Some(""),
+            "an empty model is sent as it is for the core to read as the default"
+        );
+        let Request::Patch(patch) = parsed(&["bot", "edit", "9", "--name", "x"]).unwrap() else {
+            panic!("not a patch")
+        };
+        assert_eq!(patch.resolve_with(|_| None, |_| None, |_| None, |_| None), PhoneMsg::Bot { id: 9 });
+    }
+
+    #[test]
     fn view_commands_map_to_their_requests() {
         assert_eq!(
             message(&["view", "add", "waiting", "--filter", "is:waiting"]),
@@ -1406,7 +1926,7 @@ mod tests {
             panic!("view edit is a patch");
         };
         let current = crate::views::SavedView { filter: "waiting".into(), ..crate::views::SavedView::default() };
-        let message = patch.resolve_with(|_| None, |_| None, |id| (id == 3).then_some(current));
+        let message = patch.resolve_with(|_| None, |_| None, |_| None, |id| (id == 3).then_some(current));
         assert_eq!(message, PhoneMsg::UpdateView { id: 3, filter: "waiting".into(), sort: "name".into() });
     }
 }

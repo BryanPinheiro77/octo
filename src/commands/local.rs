@@ -7,6 +7,7 @@ use super::agent_kind;
 use super::device::DeviceCommand;
 use crate::agent_updates;
 use crate::cli::print_json;
+use crate::connectors::Category;
 use crate::defender;
 use crate::install;
 use crate::model::{AgentId, AgentKind, DEFAULT_SESSION};
@@ -80,6 +81,8 @@ pub enum Local {
     DefenderSkip,
     CommitInfo { agent: AgentId, hash: String },
     Device(DeviceCommand),
+    ConnectorCatalog { query: String, category: Option<Category> },
+    ConnectorLogin { id: Option<String>, url: Option<String>, name: Option<String>, no_browser: bool },
 }
 
 impl SettingsCommand {
@@ -189,6 +192,8 @@ impl Local {
             | Local::UpdateAgent { .. } => "agents",
             Local::DefenderStatus | Local::DefenderExclude | Local::DefenderSkip => "defender",
             Local::CommitInfo { .. } => "commit",
+            Local::ConnectorCatalog { .. } => "the connector catalog",
+            Local::ConnectorLogin { .. } => "signing in to a connector",
             Local::Device(_) => {
                 return refused("device commands manage the devices of this computer; leave out --device".into());
             }
@@ -254,6 +259,15 @@ impl Local {
                 done("the Windows Defender exclusion will not be offered again", json)
             }
             Local::Device(command) => command.run(hub, json),
+            Local::ConnectorCatalog { query, category } => super::connector::catalog(&query, category, json),
+            Local::ConnectorLogin { id, url, name, no_browser } => super::connector::login(
+                hub.store().home(),
+                id.as_deref(),
+                url.as_deref(),
+                name.as_deref(),
+                no_browser,
+                json,
+            ),
             Local::CommitInfo { agent, hash } => {
                 hub.snapshot();
                 let record = hub

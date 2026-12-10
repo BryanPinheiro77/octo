@@ -153,7 +153,7 @@ fn spawn(command: &str, dir: &Path, log: &Path) -> io::Result<Child> {
 }
 
 #[cfg(windows)]
-fn shell_command(command: &str) -> Command {
+pub(crate) fn shell_command(command: &str) -> Command {
     use std::os::windows::process::CommandExt;
     let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
     let mut cmd = Command::new(shell);
@@ -162,7 +162,7 @@ fn shell_command(command: &str) -> Command {
 }
 
 #[cfg(unix)]
-fn shell_command(command: &str) -> Command {
+pub(crate) fn shell_command(command: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(command).process_group(0);

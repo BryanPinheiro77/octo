@@ -93,7 +93,7 @@ test('the gray theme is dark, on neutral grays with no tint, and keeps the brand
   assert.match(grayTheme(), /color-scheme: dark;/);
   assert.equal(tokens['--color-bg'], '#282828');
   assert.equal(tokens['--term-bg'], '#1e1e1e');
-  assert.equal(Object.keys(tokens).length, 20, 'every other token is inherited from the dark theme');
+  assert.equal(Object.keys(tokens).length, 21, 'every other token is inherited from the dark theme');
   for (const brand of ['--color-accent', '--color-accent-ink', '--color-waiting', '--color-waiting-ink', '--color-done', '--color-link', '--kind-claude', '--ansi-2', '--ansi-15']) assert.ok(!(brand in tokens), brand);
   for (const [name, color] of Object.entries(tokens)) {
     if (name === '--color-lost' || name === '--ansi-1') continue;
@@ -1307,7 +1307,8 @@ test('a Mac keeps its own traffic lights and Octo draws window controls only whe
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   const inset = Number(css.match(/:root\[data-window-controls="native"\] \.titlebar \{ padding-left: (\d+)px; \}/)[1]);
   assert.ok(inset >= constant('TRAFFIC_LIGHTS_X') + TRAFFIC_LIGHTS_WIDTH, 'the tabs start after the traffic lights');
-  const [, height, border] = css.match(/\.titlebar \{[^}]*\bheight: (\d+)px;[^}]*border-bottom: (\d+)px/).map(Number);
+  const height = Number(css.match(/\.titlebar \{[^}]*\bheight: (\d+)px;/)[1]);
+  const border = Number(css.match(/\.titlebar::after \{[^}]*\bheight: (\d+)px;/)[1]);
   const middle = (height - border) / 2;
   assert.equal(constant('TRAFFIC_LIGHTS_Y') + LIGHT_CENTER_BELOW_Y.tahoe, middle, 'centered beside the tabs on macOS 26 and later');
   assert.equal(constant('TRAFFIC_LIGHTS_Y_BEFORE_TAHOE') + LIGHT_CENTER_BELOW_Y.beforeTahoe, middle, 'centered beside the tabs before macOS 26');
@@ -2526,7 +2527,7 @@ test('a collapsed sidebar keeps every session as a chip, and hovering one lists 
   assert.equal(sessionMark('🚀launch'), '🚀L', 'an emoji is one letter, never half of one');
   assert.equal(sessionMark(''), '');
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<\/section>\s*<nav id="session-rail" class="session-rail" aria-label="Sessions" data-i18n-label="Sessions"><\/nav>(?:\s*<section id="views-section"[^>]*>[\s\S]*?<\/section>)?\s*<section class="sessions">[\s\S]*?<\/section>\s*<nav id="device-rail"[^>]*><\/nav>(?:\s*<section id="trash-section"[^>]*>[\s\S]*?<\/section>)?\s*<\/div>\s*<button id="open-spend"[^>]*><\/button>\s*<section id="usage" class="usage" hidden><\/section>/, 'the list of sessions scrolls in its own area, and the plan usage stays out of it');
+  assert.match(html, /<\/section>\s*<nav id="session-rail" class="session-rail" aria-label="Sessions" data-i18n-label="Sessions"><\/nav>(?:\s*<section id="views-section"[^>]*>[\s\S]*?<\/section>)?\s*<section class="sessions">[\s\S]*?<\/section>\s*<nav id="device-rail"[^>]*><\/nav>(?:\s*<section id="trash-section"[^>]*>[\s\S]*?<\/section>)?\s*<\/div>\s*<button id="open-connectors"[^>]*><\/button>\s*<button id="open-spend"[^>]*><\/button>\s*<section id="usage" class="usage" hidden><\/section>/, 'the list of sessions scrolls in its own area, and the plan usage stays out of it');
   assert.match(html, /<aside class="sidebar">\s*<div id="sidebar-scroll" class="sidebar-scroll">\s*<div class="brand">/, 'everything above the usage is the scrolling area');
   const sidebarJs = readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8');
   assert.match(sidebarJs, /onToggle: \(\) => \{\n\s+\$\('sidebar-scroll'\)\.scrollTop = 0;\n\s+onToggle\(\);\n\s+\},/, 'collapsing or expanding shows the top of the sidebar, where the orchestrator is');
@@ -2626,7 +2627,7 @@ test('installing asks first, sends only the kind and is out of reach of the phon
 
 test('settings show one section at a time, so every entry of the nav always does something', () => {
   const settings = readFileSync(join(REPO, 'desktop/ui/js/settings.js'), 'utf8');
-  assert.match(settings, /const SECTIONS = \{ Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Transcription: transcribeSection, Routines: \(\) => routinesSection\(openAgent, render\), Phone: phoneSection, Updates: updatesSection \};/);
+  assert.match(settings, /const SECTIONS = \{ Appearance: appearanceSection, Agents: agentsSection, Profiles: profilesSection, Alerts: alertsSection, Transcription: transcribeSection, Routines: routinesMovedSection, Phone: phoneSection, Updates: updatesSection \};/);
   assert.match(settings, /h\('div', \{ class: 'settings-content' \}, SECTIONS\[shownSection\]\(\)\)/, 'only the chosen section is on the page');
   assert.match(settings, /'aria-current': String\(name === shownSection\), onclick: \(\) => showSection\(name\)/);
   assert.doesNotMatch(settings, /scrollIntoView|addEventListener\('scroll'/, 'the nav depends on nothing that a short page cannot do');
@@ -3100,7 +3101,7 @@ test('the Octo tab, the sidebar and the bar under the window count the decisions
   assert.match(bar, /octo: \{mode\} · \{count\} handled today/);
   assert.match(bar, /JSON\.stringify\(\[counts, usage, phone, octo, state\.version/, 'the bar repaints when the mode or the count changes');
   const tabs = readFileSync(join(REPO, 'desktop/ui/js/tabs.js'), 'utf8');
-  assert.match(tabs, /if \(Object\.hasOwn\(actions\.pages, id\)\) return \[id, pageBadge\(id\)\];/, 'the tab strip repaints when the count changes');
+  assert.match(tabs, /if \(Object\.hasOwn\(actions\.pages, id\)\) return \[id, pageBadge\(id\), /, 'the tab strip repaints when the count changes');
   assert.match(tabs, /info\.badge \? h\('span', \{ class: 'tab-badge' \}, String\(info\.badge\)\) : null,/, 'no badge at zero');
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
   assert.match(main, /octo: \{ label: t\('Octo'\), icon: ICON_OCTO, render: renderOcto, badge: \(\) => needsCount\(state\.orchestrator\) \},/);
@@ -3426,11 +3427,11 @@ test('Bypass is confirmed in plain words before the default mode or a project go
 
 test('Octo is a pinned tab with its own block in the sidebar, a view of its own and no cost while it is off', async () => {
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<section class="orchestrator">\s*<button id="open-octo" class="orchestrator-head" type="button"[^>]*>\s*<span class="caps" data-i18n="Orchestrator">Orchestrator<\/span>\s*<span id="octo-mode" class="orchestrator-mode"><\/span>\s*<\/button>\s*<nav id="octo-nav" class="orchestrator-nav"[^>]*><\/nav>\s*<\/section>\s*<section class="sessions">/, 'above the sessions');
+  assert.match(html, /<section class="orchestrator">\s*<button id="open-octo" class="orchestrator-head" type="button"[^>]*>\s*<span class="caps" data-i18n="Orchestrator">Orchestrator<\/span>\s*<span id="octo-mode" class="orchestrator-mode"><\/span>\s*<\/button>\s*<nav id="octo-nav" class="orchestrator-nav"[^>]*><\/nav>\s*<\/section>\s*(?:<section id="bots-section"[^>]*>[\s\S]*?<\/section>\s*)?<section class="sessions">/, 'above the sessions');
   assert.match(html, /<section id="octo-view" class="octo" hidden><\/section>/);
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
-  assert.match(main, /const VIEWS = \['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view'\];/);
-  assert.match(main, /state\.version = message\.version;\n\s*send\(viewRequest\(\)\);\n\s*refreshSpendLine\(\);\n\s*break;/, 'asked once each time the app connects');
+  assert.match(main, /const VIEWS = \['overview', 'agent-view', 'help-view', 'settings-view', 'octo-view', 'spend-view', 'connectors-view', 'bots-view'\];/);
+  assert.match(main, /state\.version = message\.version;\n\s*send\(viewRequest\(\)\);\n\s*refreshSpendLine\(\);\n\s*askConnectors\(\);\n\s*refreshBots\(true\);\n\s*break;/, 'asked once each time the app connects');
   assert.equal(main.match(/viewRequest\(\)/g).length, 1, 'and never polled');
   assert.match(main, /case 'orchestrator':\n\s*state\.orchestrator = orchestratorView\(message\);\n\s*renderTabs\(\);\n\s*renderOctoNav\(\);\n\s*renderStatusBar\(\);\n\s*if \(state\.active === OCTO_TAB\) renderOcto\(\);\n\s*break;/, 'the page is only painted while it is the one on screen');
   assert.match(main, /case 'orchestratorInstructions':\n\s*showInstructions\(message\);/);
@@ -4252,12 +4253,11 @@ test('the menu names the agent and its usage and sends the continue message of t
   assert.notDeepEqual(handoffSignature(claude, [planEntry('claude', 86)], 80, NOW), handoffSignature(claude, [planEntry('claude', 10)], 80, NOW), 'a card is redrawn when the warning appears');
 });
 
-test('the warning and the way to continue are on the card, the row, the tab, the island and the menus', () => {
+test('the plan warning stays off the card, the row and the tab, and the way to continue is in the menus', () => {
   const source = (file) => readFileSync(join(REPO, 'desktop/ui/js', file), 'utf8');
-  assert.match(source('board.js'), /planFlag\(agent\),\n\s+continuedNotes\(agent\)\.length/, 'the card shows the warning and both ends of a handoff');
-  assert.match(source('board.js'), /agent\.continuedIn, agent\.continuedFrom, planSignature\(agent\)/, 'and is redrawn when they change');
-  assert.match(source('list.js'), /planFlag\(agent, true\)/);
-  assert.match(source('tabs.js'), /findAgent\(id\) \? planFlag\(findAgent\(id\), true\) : null,/);
+  for (const file of ['board.js', 'list.js', 'tabs.js']) assert.doesNotMatch(source(file), /planFlag|planSignature/, `${file} shows no plan badge`);
+  assert.match(source('board.js'), /tokenFlag\(agent\),\n\s+continuedNotes\(agent\)\.length/, 'the card shows both ends of a handoff');
+  assert.match(source('board.js'), /agent\.continuedIn, agent\.continuedFrom, prSignature\(agent\)/, 'and is redrawn when they change');
   assert.match(source('tabs.js'), /\.\.\.\(findAgent\(id\) \? handoffItems\(findAgent\(id\)\) : \[\]\)/, 'the tab menu offers it');
   assert.match(source('sidebar.js'), /\.\.\.handoffItems\(agent\)/);
   assert.match(source('mutemenu.js'), /\[\.\.\.agentMuteItems\(agent\), \.\.\.handoffItems\(agent\), \.\.\.prItems\(agent\)\]/, 'the card and the row menus offer it');
@@ -4384,7 +4384,7 @@ test('an alert already given for a failing state is remembered, so a restart doe
 test('the pull request is on the card, the tab, the menus, the /pr command and the alerts, and the core speaks the same protocol', async () => {
   const source = (file) => readFileSync(join(REPO, 'desktop/ui/js', file), 'utf8');
   assert.match(source('board.js'), /prFlag\(agent\),\n\s+text,\n/, 'the card shows it');
-  assert.match(source('board.js'), /planSignature\(agent\), prSignature\(agent\)/, 'and is redrawn when it changes');
+  assert.match(source('board.js'), /agent\.continuedFrom, prSignature\(agent\)/, 'and is redrawn when it changes');
   assert.match(source('tabs.js'), /findAgent\(id\) \? prFlag\(findAgent\(id\), true\) : null,/, 'the tab shows it');
   assert.match(source('tabs.js'), /\.\.\.\(findAgent\(id\) \? prItems\(findAgent\(id\)\) : \[\]\)/, 'the tab menu offers it');
   assert.match(source('sidebar.js'), /\.\.\.prItems\(agent\)/);
@@ -4774,12 +4774,6 @@ test('the routine list reads the short summary of the overview and says when a r
 
 test('the routine editor focuses the first weekday when no day is chosen and the list fetches a routine only when it needs it', async () => {
   const { validateForm } = await import('../js/routines.js');
-  const view = readFileSync(join(REPO, 'desktop/ui/js/routinesview.js'), 'utf8');
-  assert.match(view, /const control = fieldToFocus\(\$\('dialog'\), found\.field\);/);
-  assert.match(view, /if \(open\) wantDetails\(routine\);/, 'only an open history asks for the runs');
-  assert.match(view, /send\(routineMessage\(routine\.id\)\)/);
-  assert.match(view, /t\('Loading…'\)/);
-  assert.match(view, /export function onRoutine\(routine\) \{\n  if \(!routine \|\| routine\.id === undefined\) return;/, 'a reply without a routine is ignored');
   assert.deepEqual(validateForm({ name: 'a', folder: '/w', agent: 'claude', instruction: 'go', kind: 'weekdays', time: '09:00', days: [], hours: 6, missed: 'skip' }), { field: 'days', message: 'Choose at least one day' });
 });
 
@@ -5031,9 +5025,9 @@ test('the routine limits, messages and words match the core and have pt-BR texts
 
 test('the routines have their own section in the settings and the overview redraws it', () => {
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
-  assert.match(main, /if \(state\.active === 'settings'\) \{\n        showRoutines\(\);\n        showProfiles\(\);\n      \}/);
+  assert.match(main, /if \(state\.active === 'settings'\) showProfiles\(\);/);
   assert.match(main, /for \(const item of ended\.alerts\)/);
-  assert.match(main, /case 'routine':\n      onRoutine\(message\);\n      showRoutines\(true\);/);
+  assert.match(main, /case 'bots':\n      onBots\(message\);/);
   const protocol = rust('src/pwa/protocol.rs');
   for (const kind of ['SaveRoutine', 'UpdateRoutine', 'DeleteRoutine', 'ToggleRoutine', 'RunRoutine', 'Routine']) assert.match(protocol, new RegExp(`${kind} \\{`), kind);
 });
@@ -5068,54 +5062,9 @@ test('an agent card says its share of the 5h window or its tokens, with the tota
   assert.equal(tokenReading(agent({})), null, 'qwen, pi, cursor and old cores send nothing');
   assert.equal(tokenReading(agent({ tokens: { total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } })), null);
   const board = readFileSync(join(REPO, 'desktop/ui/js/board.js'), 'utf8');
-  assert.match(board, /tokenFlag\(agent\),\n\s*planFlag\(agent\)/, 'the card shows it');
+  assert.match(board, /tokenFlag\(agent\),\n/, 'the card shows it');
   assert.match(board, /prSignature\(agent\), agent\.tokens,/, 'and redraws when it changes');
   assert.match(readFileSync(join(REPO, 'desktop/ui/js/list.js'), 'utf8'), /tokenReading\(agent\)/, 'the list row carries it in its name tip');
-});
-
-test('the cache rate per model comes with the breakdown and shows in the tip of an agent row', async () => {
-  const { modelLines } = await import('../js/consumptionview.js');
-  const models = [{ model: 'claude-opus', counts: { input: 400_000, output: 800_000, cacheRead: 9_000_000, cacheWrite: 0 } }, { model: 'haiku', counts: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 } }];
-  assert.deepEqual(modelLines(models), ['claude-opus: 96% from cache'], 'a model with no cache reads has no rate');
-  assert.deepEqual(modelLines(undefined), [], 'an old core sends no models');
-});
-
-test('the usage breakdown ranks agents and projects for today or the week and can be sorted by name', async () => {
-  const { consumptionLines, consumptionMessage, RANGES, ORDERS } = await import('../js/consumptionview.js');
-  const breakdown = {
-    today: 100,
-    week: 400,
-    agents: [
-      { id: 1, name: 'beta', kind: 'claude', project: 'octo', today: 0, week: 300 },
-      { id: 2, name: 'Alpha', kind: 'codex', project: 'octo', today: 100, week: 100 },
-    ],
-    projects: [{ project: 'octo', today: 100, week: 400 }, { project: 'idle', today: 0, week: 0 }],
-  };
-  const today = consumptionLines(breakdown, 'today', 'usage');
-  assert.deepEqual(today.agents.map((line) => [line.id, line.tokens, line.share]), [[2, 100, 100]], 'an agent that spent nothing today is not listed');
-  const week = consumptionLines(breakdown, 'week', 'usage');
-  assert.deepEqual(week.agents.map((line) => [line.id, line.share]), [[1, 75], [2, 25]]);
-  assert.deepEqual(week.projects.map((line) => line.project), ['octo']);
-  assert.deepEqual(consumptionLines(breakdown, 'week', 'name').agents.map((line) => line.name), ['Alpha', 'beta']);
-  assert.deepEqual(consumptionLines(null, 'week', 'usage'), { total: 0, agents: [], projects: [] });
-  assert.deepEqual([RANGES, ORDERS], [['today', 'week'], ['usage', 'name']]);
-  assert.deepEqual(consumptionMessage(), { type: 'consumption' });
-});
-
-test('the usage breakdown is asked for from the sidebar, answered by the core, translated, and the sort list matches the core', async () => {
-  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
-  assert.match(main, /case 'consumption':\n\s*showConsumption\(message\);/);
-  assert.match(readFileSync(join(REPO, 'desktop/ui/js/sidebar.js'), 'utf8'), /send\(consumptionMessage\(\)\)/);
-  const protocol = rust('src/pwa/protocol.rs');
-  assert.match(protocol, /Consumption,/);
-  assert.match(protocol, /Consumption\(Breakdown\),/);
-  const { PT, translate } = await import('../js/i18n.js');
-  for (const key of ['Most tokens used', '≈{percent}% of 5h', '{count} tok in total', '{count} tok', 'in {input} · out {output}', 'cache {read} read · {write} written', '{model}: {percent}% from cache', 'Estimate: the use of the window split by the tokens Octo saw', 'Token usage', 'Token usage by agent and project', 'Most used', '7 days', 'No usage recorded in this period.']) {
-    assert.ok(Object.hasOwn(PT, key), key);
-  }
-  assert.equal(translate('pt-BR', '≈{percent}% of 5h', { percent: 12 }), '≈12% das 5h');
-  const sorts = /pub const SORTS: \[&str; \d+\] = \[([^\]]+)\]/.exec(rust('src/views.rs'))[1].replaceAll('"', '').split(', ');
-  assert.deepEqual(sorts, (await import('../js/format.js')).SORTS);
 });
 
 test('a text filter is parsed, written back and narrows the agents once the core answered, and not before', async () => {
@@ -5387,9 +5336,19 @@ test('the transcription choices match the Rust library and carry Portuguese', as
   assert.equal(tokenOf({ key: 'Space', code: 'Space' }), '<space>');
   assert.equal(chordOf(['<cmd>', '<ctrl>']), '<ctrl>+<cmd>', 'two modifiers alone make a chord, modifiers in a fixed order');
   assert.equal(chordOf(['d', '<shift>', '<ctrl>']), '<ctrl>+<shift>+d');
-  assert.equal(chordOf(['d']), null, 'a bare key is refused so it never fires on its own');
-  assert.equal(chordOf(['<ctrl>']), null, 'one modifier alone is refused');
+  assert.equal(chordOf(['d']), null, 'a bare letter is refused so typing never fires it');
+  assert.equal(chordOf(['5']), null, 'a bare digit is refused');
+  assert.equal(chordOf(['<space>']), null, 'the space bar alone is refused');
+  assert.equal(chordOf(['<enter>']), null, 'Enter alone is refused');
+  assert.equal(chordOf(['<ctrl>']), '<ctrl>', 'one modifier alone is a shortcut');
+  assert.equal(chordOf(['<cmd>', '<cmd>']), '<cmd>', 'a repeated key counts once');
+  assert.equal(chordOf(['<f9>']), '<f9>', 'one function key alone is a shortcut');
+  assert.equal(chordOf(['<f24>']), '<f24>');
+  assert.equal(chordOf(['<f25>']), null);
   assert.equal(chordOf(['<ctrl>', 'a', 'b']), null, 'two plain keys are refused');
+  assert.equal(chordOf(['a', '<f9>']), null, 'two keys without a modifier are refused');
+  assert.deepEqual(keycaps('<f9>'), ['F9']);
+  assert.equal(shortcutLabel('<ctrl>'), 'Ctrl');
   const { PT } = await import('../js/i18n.js');
   assert.ok(Object.hasOwn(PT, 'Transcription') && Object.hasOwn(PT, 'Default microphone'));
 });
@@ -5471,10 +5430,10 @@ test('every icon of the interface comes from the animated set of lucide and noth
   for (const line of icons.split('\n').filter((entry) => /^export const ICON_/.test(entry) && !/ICON_OCTO =/.test(entry))) assert.match(line, /= lucide(Static)?\(/, line.slice(0, 40));
   const offenders = [];
   for (const file of readdirSync(join(REPO, 'desktop/ui/js'))) {
-    if (file === 'icons.js' || file === 'pair.js' || file === 'usageview.js') continue;
+    if (file === 'icons.js' || file === 'pair.js' || file === 'usageview.js' || file === 'mascot.js' || file === 'connectoricons.js') continue;
     if (/<svg/.test(readFileSync(join(REPO, 'desktop/ui/js', file), 'utf8'))) offenders.push(file);
   }
-  assert.deepEqual(offenders, [], 'only the QR code and the usage rings are drawn outside the set');
+  assert.deepEqual(offenders, [], 'only the QR code, the usage rings and the bot mascots are drawn outside the set');
   assert.ok(existsSync(join(REPO, 'desktop/ui/vendor/lucide-animated/LICENSE')), 'the icon set keeps its MIT notice');
   assert.match(readFileSync(join(REPO, 'desktop/ui/vendor/lucide-animated/LICENSE'), 'utf8'), /Copyright \(c\) 2024-2026 pqoqubbw/);
   for (const page of ['index.html', 'island.html']) assert.match(readFileSync(join(REPO, 'desktop/ui', page), 'utf8'), /<link rel="stylesheet" href="icons\.css">/, page);
@@ -5819,13 +5778,13 @@ test('the Spend screen asks for its period on opening, shows a notice when no an
 test('the Spend screen is a page of the app: a tab, a sidebar line above the plan usage, a core message and Portuguese', async () => {
   const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
   assert.match(main, /spend: \{ label: t\('Spend'\), icon: ICON_SPEND, render: showSpend \}/);
-  assert.match(main, /const VIEWS = \[[^\]]*'spend-view'\]/);
+  assert.match(main, /const VIEWS = \[[^\]]*'spend-view'[^\]]*\]/);
   assert.match(main, /case 'spend':\n\s*onSpend\(message\);/);
   assert.match(main, /\$\('open-spend'\)\.addEventListener\('click', \(\) => openPage\(SPEND_TAB\)\);/);
   assert.match(main, /send\(viewRequest\(\)\);\n\s*refreshSpendLine\(\);/, 'the sidebar figure is asked for as soon as the core says hello');
   assert.match(main, /setInterval\(\(\) => state\.overview && refreshSpendLine\(\), SPEND_REFRESH_MS\)/);
   const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
-  assert.match(html, /<\/div>\s*<button id="open-spend" class="session-row spend-line"[^>]*><\/button>\s*<section id="usage"/, 'the line sits right above the plan usage');
+  assert.match(html, /<\/div>\s*<button id="open-connectors"[^>]*><\/button>\s*<button id="open-spend" class="session-row spend-line"[^>]*><\/button>\s*<section id="usage"/, 'the line sits right above the plan usage');
   assert.match(html, /<section id="spend-view" class="spend" hidden><\/section>/);
   const { SPEND_REFRESH_MS, SIDEBAR_DAYS, SPEND_PERIODS } = await import('../js/spendview.js');
   assert.ok(SPEND_REFRESH_MS >= 60_000, 'no polling faster than a minute');
@@ -5840,6 +5799,1591 @@ test('the Spend screen is a page of the app: a tab, a sidebar line above the pla
   const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
   assert.match(css, /\.spend-bar \{[^}]*background: var\(--color-accent\)/, 'the bars take the accent of the app');
   assert.doesNotMatch(css.split('\n.spend {')[1].split('@media (prefers-reduced-motion: reduce) {\n  *')[0], /#de805c|#ff|pink/i, 'pink stays with Kai');
+});
+
+test('a bot mascot is drawn from its seed alone, so the same seed is always the same mascot', async () => {
+  const { mascotSvg, silhouetteOf, colorOf, SILHOUETTES, COLORS } = await import('../js/mascot.js');
+  const bot = { id: 4, avatarSeed: 'abc123def456' };
+  assert.equal(mascotSvg(bot, 'idle', 32), mascotSvg({ ...bot }, 'idle', 32));
+  assert.equal(silhouetteOf('abc123def456'), silhouetteOf('abc123def456'));
+  assert.ok(SILHOUETTES.includes(silhouetteOf('x')) && COLORS.includes(colorOf('x')));
+  assert.equal(mascotSvg({ id: 4 }, 'idle', 32), mascotSvg({ id: 4, avatarSeed: 'bot-4' }, 'idle', 32), 'a bot saved before avatars falls back to a seed from its id');
+  assert.match(mascotSvg(bot, 'idle', 48), /^<svg [^>]*width="48" height="48" aria-hidden="true">/);
+  const seeds = Array.from({ length: 240 }, (_, at) => `seed-${at}`);
+  const used = new Set(seeds.map((seed) => silhouetteOf(seed)));
+  assert.equal(used.size, SILHOUETTES.length, 'different seeds spread over every silhouette');
+  const colors = new Set(seeds.map((seed) => colorOf(seed)));
+  assert.equal(colors.size, COLORS.length);
+});
+
+test('a bot color from the editor wins over the automatic one, and each mood changes the face', async () => {
+  const { mascotSvg, FACES } = await import('../js/mascot.js');
+  const bot = { id: 1, avatarSeed: 'face-test', avatarColor: '#123abc' };
+  assert.match(mascotSvg(bot, 'idle'), /fill="#123abc"/);
+  assert.doesNotMatch(mascotSvg({ ...bot, avatarColor: undefined }, 'idle'), /#123abc/);
+  for (const hostile of ['red', '#12', '#123abcd', '"/><script>x</script>', "#123abc'onload='x", 7]) {
+    const drawn = mascotSvg({ ...bot, avatarColor: hostile }, 'working');
+    assert.equal(drawn, mascotSvg({ ...bot, avatarColor: undefined }, 'working'), `${hostile} falls back to the automatic color`);
+    assert.doesNotMatch(drawn, /script|onload/);
+  }
+  const moods = Object.keys(FACES);
+  assert.deepEqual(moods, ['idle', 'working', 'waiting', 'responded', 'failed', 'asleep']);
+  assert.equal(new Set(moods.map((mood) => mascotSvg(bot, mood))).size, moods.length);
+  assert.match(mascotSvg(bot, 'working'), /stroke-linecap="round"/, 'a working bot is ringed');
+  assert.doesNotMatch(mascotSvg(bot, 'idle'), /stroke-linecap/);
+  assert.match(mascotSvg(bot, 'asleep'), /opacity="0\.55"/, 'a paused bot is dimmed');
+  assert.equal(mascotSvg(bot, 'unknown'), mascotSvg(bot, 'idle'));
+  assert.doesNotMatch(mascotSvg(bot, 'working'), /<(animate|style)|@keyframes/, 'nothing moves, so reduced motion has nothing to stop');
+});
+
+test('the picker offers twelve mascots that cover every silhouette before one repeats', async () => {
+  const { candidates, silhouetteOf, SILHOUETTES } = await import('../js/mascot.js');
+  const twelve = candidates('abc123def456');
+  assert.equal(twelve.length, 12);
+  assert.equal(twelve[0].seed, 'abc123def456', 'the first is the one the bot has');
+  assert.deepEqual([...twelve.map((entry) => entry.shape)].sort(), [...SILHOUETTES].sort());
+  for (const entry of twelve) assert.equal(silhouetteOf(entry.seed), entry.shape);
+  assert.ok(twelve.every((entry) => /^[A-Za-z0-9_-]{1,64}$/.test(entry.seed)), 'every seed is one the core accepts');
+  assert.deepEqual(candidates('abc123def456'), twelve, 'the same bot always sees the same twelve');
+  assert.notDeepEqual(candidates('another-seed').map((entry) => entry.seed), twelve.map((entry) => entry.seed));
+  const more = candidates('abc123def456', 24);
+  assert.equal(new Set(more.slice(0, 12).map((entry) => entry.shape)).size, 12);
+  assert.equal(new Set(more.slice(12).map((entry) => entry.shape)).size, 12);
+  assert.equal(new Set(more.map((entry) => entry.seed)).size, 24);
+  assert.ok(candidates('a'.repeat(64)).every((entry) => entry.seed.length <= 64));
+});
+
+test('the mascots come from bloub and keep its MIT notice, in the desktop app and in the copy for the site', () => {
+  for (const root of ['desktop/ui', 'site-next/app/ui']) {
+    const notice = readFileSync(join(REPO, root, 'vendor/bloub/LICENSE'), 'utf8');
+    assert.match(notice, /^MIT License/);
+    assert.match(notice, /Copyright \(c\) 2026 Jérémy Perret/);
+    for (const file of ['js/mascot.js', 'vendor/bloub/engine.js', 'vendor/bloub/solid.js']) {
+      assert.equal(readFileSync(join(REPO, root, file), 'utf8'), readFileSync(join(REPO, 'desktop/ui', file), 'utf8'), `${root}/${file}`);
+    }
+  }
+  assert.doesNotMatch(readFileSync(join(REPO, 'desktop/ui/vendor/bloub/engine.js'), 'utf8'), /@solidjs|from"solid-js"/, 'no framework behind it');
+});
+
+test('animated bot mascots blink and move on one shared loop that sleeps when nothing is watching', async () => {
+  const { mountMascot, mascotSvg } = await import('../js/mascot.js');
+  const keep = { document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame, IntersectionObserver: globalThis.IntersectionObserver, matchMedia: globalThis.matchMedia };
+  let queue = [];
+  let requested = 0;
+  let now = 0;
+  let watcher = null;
+  const listeners = new Map();
+  const env = { hidden: false, focused: true, reduced: false };
+  globalThis.document = {
+    get hidden() { return env.hidden; },
+    hasFocus: () => env.focused,
+    addEventListener: (type, handler) => listeners.set(type, handler),
+    documentElement: { addEventListener() {} },
+  };
+  globalThis.requestAnimationFrame = (callback) => {
+    requested += 1;
+    queue.push(callback);
+    return requested;
+  };
+  globalThis.IntersectionObserver = class {
+    constructor(callback) { watcher = callback; }
+    observe() {}
+    unobserve() {}
+  };
+  globalThis.matchMedia = () => ({ matches: env.reduced });
+  const advance = (ms) => {
+    const end = now + ms;
+    while (now < end) {
+      now += 16;
+      const due = queue;
+      queue = [];
+      for (const callback of due) callback(now);
+    }
+  };
+  const fakeEl = () => {
+    const nodes = new Map();
+    return {
+      innerHTML: '',
+      nodes,
+      addEventListener() {},
+      removeEventListener() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 32, height: 32 }),
+      querySelector(selector) {
+        if (!nodes.has(selector)) nodes.set(selector, { attrs: {}, sets: 0, setAttribute(name, value) { this.attrs[name] = value; this.sets += 1; } });
+        return nodes.get(selector);
+      },
+    };
+  };
+  try {
+    const bot = { id: 1, avatarSeed: 'blinker', avatarColor: '#3b93f0' };
+
+    const one = fakeEl();
+    const mounted = mountMascot(one, bot, { mood: 'idle', size: 40 });
+    assert.match(one.innerHTML, /data-eye="0"[^>]*transform="matrix\(/, 'the first frame is drawn at once');
+    const heights = [];
+    for (let at = 0; at < 750; at += 1) {
+      advance(16);
+      const parts = /matrix\(([^)]*)\)/.exec(one.nodes.get('[data-eye="0"]').attrs.transform);
+      if (parts) {
+        const [, b, c, d] = parts[1].split(',').map(Number);
+        heights.push(Math.hypot(b, d));
+      }
+    }
+    assert.ok(Math.min(...heights) < Math.max(...heights) * 0.5, 'within twelve simulated seconds the eyes close and open again');
+    mounted.destroy();
+    advance(64);
+
+    const crowd = Array.from({ length: 50 }, (_, at) => fakeEl());
+    const handles = crowd.map((el, at) => mountMascot(el, { id: at, avatarSeed: `seed-${at}` }, { mood: 'waiting', size: 48 }));
+    advance(16);
+    requested = 0;
+    advance(160);
+    assert.equal(requested, 10, 'fifty mascots share one animation frame request per frame');
+    assert.ok(crowd.every((el) => el.nodes.get('[data-body]').sets > 5), 'every one of them was drawn');
+
+    const before = crowd.map((el) => el.nodes.get('[data-body]').sets);
+    watcher(crowd.map((el) => ({ target: el, isIntersecting: false })));
+    advance(160);
+    requested = 0;
+    advance(160);
+    assert.equal(requested, 0, 'nothing is requested while every mascot is off screen');
+    const parked = crowd.map((el) => el.nodes.get('[data-body]').sets);
+    assert.ok(parked.every((sets, at) => sets - before[at] <= 2), 'off-screen mascots are not drawn');
+    watcher([{ target: crowd[0], isIntersecting: true }]);
+    advance(160);
+    assert.ok(crowd[0].nodes.get('[data-body]').sets > parked[0] + 5, 'a mascot that scrolls into view moves again');
+    assert.equal(crowd[1].nodes.get('[data-body]').sets, parked[1], 'the ones still hidden stay still');
+    watcher(crowd.map((el) => ({ target: el, isIntersecting: true })));
+
+    env.hidden = true;
+    advance(64);
+    requested = 0;
+    advance(160);
+    assert.equal(requested, 0, 'a hidden window stops the loop');
+    env.hidden = false;
+    listeners.get('visibilitychange')();
+    requested = 0;
+    advance(160);
+    assert.ok(requested >= 9, 'and showing it again resumes');
+
+    const rate = (el, ms) => {
+      const start = el.nodes.get('[data-body]').sets;
+      advance(ms);
+      return (el.nodes.get('[data-body]').sets - start) / 2;
+    };
+    const full = rate(crowd[2], 960);
+    env.focused = false;
+    const blurred = rate(crowd[2], 960);
+    env.focused = true;
+    assert.ok(full >= 55, 'a focused window draws at the screen rate');
+    assert.ok(blurred >= 25 && blurred <= 35, 'an unfocused window is capped near 30 fps');
+    handles.forEach((handle) => handle.destroy());
+    advance(64);
+
+    const small = fakeEl();
+    const tiny = mountMascot(small, bot, { size: 16 });
+    assert.ok(rate(small, 960) <= 16, 'a sidebar-sized mascot runs at a lower rate');
+    tiny.destroy();
+    advance(64);
+
+    const gone = fakeEl();
+    const mortal = mountMascot(gone, bot, { size: 48 });
+    advance(160);
+    mortal.destroy();
+    advance(32);
+    const settled = gone.nodes.get('[data-body]').sets;
+    requested = 0;
+    advance(320);
+    assert.equal(gone.nodes.get('[data-body]').sets, settled, 'a destroyed mascot is not drawn again');
+    assert.equal(requested, 0, 'and it leaves no loop behind');
+
+    env.reduced = true;
+    const still = fakeEl();
+    const calm = mountMascot(still, bot, { mood: 'working', size: 32 });
+    assert.equal(still.innerHTML, mascotSvg(bot, 'working', 32), 'reduced motion keeps the still drawing');
+    requested = 0;
+    advance(160);
+    assert.equal(requested, 0, 'and asks for no frames');
+    calm.setMood('asleep');
+    assert.equal(still.innerHTML, mascotSvg(bot, 'asleep', 32));
+    env.reduced = false;
+  } finally {
+    Object.assign(globalThis, keep);
+  }
+});
+
+function botView(overrides) {
+  return {
+    id: 1,
+    name: 'Triage',
+    agent: 'claude',
+    model: null,
+    effort: null,
+    folder: '/w/api',
+    memory: true,
+    autonomy: 'askBefore',
+    effectiveAutonomy: 'askBefore',
+    triggers: { manual: true, schedules: [{ kind: 'daily', at: 540 }] },
+    connectors: [],
+    dailyCap: 5_000_000,
+    missed: 'skip',
+    enabled: true,
+    pausedUntil: null,
+    avatarSeed: 'abc123',
+    avatarColor: null,
+    avatarStyle: 'flat',
+    running: false,
+    waiting: null,
+    last: null,
+    spentToday: 0,
+    updatedAt: 1,
+    instructions: 'Triage the inbox',
+    history: [],
+    ...overrides,
+  };
+}
+
+test('a bot mood follows what it is doing: approval, running, paused, failed, recently done, else idle', async () => {
+  const { botMood } = await import('../js/bots.js');
+  assert.equal(botMood(botView({ waiting: 4, running: true }), NOW), 'waiting');
+  assert.equal(botMood(botView({ running: true }), NOW), 'working');
+  assert.equal(botMood(botView({ enabled: false }), NOW), 'asleep');
+  assert.equal(botMood(botView({ pausedUntil: NOW + 1000 }), NOW), 'asleep');
+  assert.equal(botMood(botView({ last: { result: 'failed', at: NOW - 1000 } }), NOW), 'failed');
+  assert.equal(botMood(botView({ last: { result: 'done', at: NOW - 60_000, ended: NOW - 30_000 } }), NOW), 'responded');
+  assert.equal(botMood(botView({ last: { result: 'done', at: NOW - 3_600_000, ended: NOW - 3_500_000 } }), NOW), 'idle');
+  assert.equal(botMood(botView(), NOW), 'idle');
+});
+
+test('the daily cap is typed in dollars and sent in exact micro-dollars', async () => {
+  const { parseCap, capText, draftOf, emptyForm } = await import('../js/bots.js');
+  assert.deepEqual(parseCap(''), { micros: null });
+  assert.deepEqual(parseCap('5'), { micros: 5_000_000 });
+  assert.deepEqual(parseCap('$2.50'), { micros: 2_500_000 });
+  assert.deepEqual(parseCap('0.000001'), { micros: 1 });
+  assert.deepEqual(parseCap('19.99'), { micros: 19_990_000 });
+  assert.ok(parseCap('0').error);
+  assert.ok(parseCap('abc').error);
+  assert.ok(parseCap('-1').error);
+  assert.ok(parseCap('1.2.3').error);
+  assert.ok(parseCap('1234567890').error);
+  assert.equal(capText(2_500_000), '2.50');
+  assert.equal(capText(null), '');
+  const form = { ...emptyForm('claude', '/w'), name: 'a', instructions: 'go', cap: '2.50' };
+  assert.equal(draftOf(form).dailyCap, 2_500_000);
+  assert.equal(draftOf(form).check, null);
+  const check = { command: './watch.sh', timeoutSecs: 60 };
+  const { formOf } = await import('../js/bots.js');
+  const bot = { ...form, triggers: { manual: true, schedules: [] }, dailyCap: null, check };
+  assert.deepEqual(draftOf(formOf(bot)).check, check, 'editing a bot in the app keeps the check set from the command line');
+});
+
+test('the bot form is validated with the same limits as the core, and names the field to focus', async () => {
+  const bots = await import('../js/bots.js');
+  const core = rust('src/bots.rs');
+  const limit = (name) => Number(core.match(new RegExp(`pub const ${name}: usize = ([0-9_ *]+);`))[1].replace(/_/g, '').split('*').reduce((a, b) => a * Number(b), 1));
+  assert.equal(bots.MAX_BOTS, limit('MAX_BOTS'));
+  assert.equal(bots.MAX_BOT_NAME, limit('MAX_NAME_CHARS'));
+  assert.equal(bots.MAX_BOT_FOLDER, limit('MAX_FOLDER_CHARS'));
+  assert.equal(bots.MAX_BOT_INSTRUCTIONS_BYTES, limit('MAX_INSTRUCTIONS_BYTES'));
+  assert.equal(bots.MAX_BOT_SCHEDULES, limit('MAX_SCHEDULES'));
+  const ok = { ...bots.emptyForm('claude', '/w'), name: 'Triage', instructions: 'go' };
+  assert.equal(bots.validateForm(ok, []), null);
+  assert.equal(bots.validateForm({ ...ok, name: ' ' }, []).field, 'name');
+  assert.equal(bots.validateForm({ ...ok, name: 'x'.repeat(61) }, []).field, 'name');
+  assert.equal(bots.validateForm({ ...ok, name: 'TRIAGE' }, [botView()]).field, 'name');
+  assert.equal(bots.validateForm({ ...ok, name: 'TRIAGE' }, [botView()], 1), null, 'a bot may keep its own name');
+  assert.equal(bots.validateForm(ok, Array.from({ length: 50 }, (_, id) => botView({ id: id + 10, name: `b${id}` }))).field, 'name');
+  assert.equal(bots.validateForm({ ...ok, instructions: '' }, []).field, 'instructions');
+  assert.equal(bots.validateForm({ ...ok, instructions: 'é'.repeat(16_385) }, []).field, 'instructions', 'the limit counts bytes');
+  assert.equal(bots.validateForm({ ...ok, folder: '' }, []).field, 'folder');
+  assert.equal(bots.validateForm({ ...ok, cap: '0' }, []).field, 'cap');
+  const scheduled = { ...ok, scheduled: true };
+  assert.equal(bots.validateForm({ ...scheduled, schedules: [{ kind: 'weekdays', time: '09:00', days: [], hours: 6 }] }, []).field, 'days-0');
+  assert.equal(bots.validateForm({ ...scheduled, schedules: [{ kind: 'daily', time: '25:00', days: [], hours: 6 }] }, []).field, 'time-0');
+  assert.equal(bots.validateForm({ ...scheduled, schedules: [{ kind: 'every', time: '09:00', days: [], hours: 0 }] }, []).field, 'hours-0');
+  assert.equal(bots.validateForm({ ...scheduled, schedules: Array.from({ length: 9 }, () => ({ kind: 'daily', time: '09:00', days: [], hours: 6 })) }, []).field, 'schedule');
+});
+
+test('every bot action is one message of the protocol and a draft carries every field', async () => {
+  const bots = await import('../js/bots.js');
+  assert.deepEqual(bots.botsMessage(), { type: 'bots' });
+  assert.deepEqual(bots.botMessage(3), { type: 'bot', id: 3 });
+  assert.deepEqual(bots.runBotMessage(3), { type: 'runBot', id: 3 });
+  assert.deepEqual(bots.pauseBotMessage(3), { type: 'pauseBot', id: 3 });
+  assert.deepEqual(bots.resumeBotMessage(3), { type: 'resumeBot', id: 3 });
+  assert.deepEqual(bots.approveBotMessage(3), { type: 'approveBot', id: 3 });
+  assert.deepEqual(bots.denyBotMessage(3), { type: 'denyBot', id: 3 });
+  assert.deepEqual(bots.deleteBotMessage(3), { type: 'deleteBot', id: 3 });
+  assert.deepEqual(bots.chatMessage(3), { type: 'botChat', id: 3, limit: 50 });
+  assert.deepEqual(bots.sayMessage(3, '  hi  '), { type: 'botSay', id: 3, text: 'hi' });
+  assert.deepEqual(bots.clearChatMessage(3), { type: 'botChatClear', id: 3 });
+  assert.deepEqual(bots.avatarMessage(3, { seed: 's', color: null, style: 'flat' }), { type: 'setBotAvatar', id: 3, seed: 's', color: null, style: 'flat' });
+  const form = bots.formOf(botView());
+  const draft = bots.saveBotMessage(form).bot;
+  assert.deepEqual(Object.keys(draft).sort(), ['agent', 'autonomy', 'check', 'connectors', 'dailyCap', 'effort', 'folder', 'instructions', 'memory', 'missed', 'model', 'name', 'triggers']);
+  assert.deepEqual(bots.updateBotMessage(1, form), { type: 'updateBot', id: 1, bot: draft });
+  assert.deepEqual(draft.triggers, { manual: true, schedules: [{ kind: 'daily', at: 540 }] });
+  assert.deepEqual(bots.draftOf({ ...form, scheduled: false }).triggers, { manual: true, schedules: [] });
+});
+
+test('the chat is blocked while the bot thinks, waits for you or is paused, and replies merge by id', async () => {
+  const bots = await import('../js/bots.js');
+  const asked = { id: 1, author: 'user', text: 'hi', status: 'done', at: 1 };
+  const waiting = { id: 2, author: 'bot', text: '', status: 'thinking', at: 2 };
+  const answer = { id: 2, author: 'bot', text: 'hello', status: 'done', at: 3 };
+  assert.equal(bots.thinking([asked, waiting]), true);
+  assert.equal(bots.chatBlocked(botView(), [asked, waiting]), true);
+  assert.equal(bots.chatBlocked(botView(), [asked, answer]), false);
+  assert.equal(bots.chatBlocked(botView({ waiting: 9 }), [asked, answer]), true);
+  assert.equal(bots.chatBlocked(botView({ enabled: false }), [asked, answer]), true);
+  assert.equal(bots.chatHint(botView({ waiting: 9 }), []), 'Approve or deny what the bot asked first');
+  const merged = bots.mergeChat([asked, waiting], [answer]);
+  assert.deepEqual(merged.map((message) => message.text), ['hi', 'hello']);
+  assert.deepEqual(bots.mergeChat([asked], []), []);
+  assert.equal(bots.mergeChat(Array.from({ length: 120 }, (_, id) => ({ id, author: 'user', text: '', status: 'done', at: id })), [{ id: 200, author: 'bot', text: '', status: 'done', at: 200 }]).length, 100, 'the cache stays bounded');
+  assert.ok(bots.validateSay('   '));
+  assert.ok(bots.validateSay('x'.repeat(8001)));
+  assert.equal(bots.validateSay('ok'), '');
+});
+
+test('the bot list line, schedule summary and run totals read the view of the core', async () => {
+  const bots = await import('../js/bots.js');
+  assert.equal(bots.lastLine(botView({ running: true }), NOW).tone, 'busy');
+  assert.equal(bots.lastLine(botView({ waiting: 4 }), NOW).tone, 'waiting');
+  assert.equal(bots.lastLine(botView({ enabled: false }), NOW).text, 'Paused');
+  assert.equal(bots.lastLine(botView(), NOW).text, 'Never ran');
+  assert.equal(bots.lastLine(botView({ last: { result: 'failed', at: NOW - 5000, summary: '' } }), NOW).glyph, '×');
+  assert.equal(bots.scheduleLine(botView({ triggers: { manual: true, schedules: [] } }), () => 'x'), 'Manual only');
+  assert.equal(bots.scheduleLine(botView({ triggers: { manual: true, schedules: [1, 2, 3] } }), (n) => `s${n}`), 's1 + 2 more');
+  const history = [
+    { at: NOW - 1000, result: 'done', cost: 2_000_000 },
+    { at: NOW - 2000, result: 'failed', cost: 0, unpriced: true },
+    { at: NOW - 3000, result: 'skippedCap' },
+    { at: NOW - 3500, result: 'skippedCheck' },
+    { at: NOW - 40 * 86_400_000, result: 'done', cost: 9_000_000 },
+  ];
+  const totals = bots.runTotals(botView({ history }), NOW);
+  assert.equal(totals.runs, 5);
+  assert.equal(totals.done, 2);
+  assert.equal(totals.failed, 1);
+  assert.equal(totals.skipped, 2);
+  assert.equal(totals.cost, 2_000_000, 'only the last 30 days count');
+  assert.equal(totals.unpriced, true);
+  assert.equal(bots.needsCount([botView(), botView({ id: 2, waiting: 1 })]), 1);
+});
+
+test('the Bots page is wired as a tab, a sidebar section and a view, and Settings points to it', () => {
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  const settings = readFileSync(join(REPO, 'desktop/ui/js/settings.js'), 'utf8');
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  assert.match(main, /bots: \{ label: t\('Bots'\), icon: ICON_BOT, render: showBots, badge: botsBadge, tab: botsTab \}/);
+  assert.match(main, /case 'bots':\n\s*onBots\(message\);/);
+  assert.match(main, /case 'bot':\n\s*onBot\(message\);/);
+  assert.match(main, /case 'botChat':\n\s*onBotChat\(message\);/);
+  assert.match(main, /watchBotAgents\(message\.agents\);/, 'the list is fetched again when the agents change');
+  assert.match(html, /<section id="bots-view" class="bots" hidden><\/section>/);
+  assert.match(html, /<section id="bots-section"[^>]*>\s*<button id="open-bots"[^>]*><\/button>\s*<div id="bots-nav"[^>]*><\/div>\s*<\/section>/);
+  assert.match(view, /export const BOTS_REFRESH_MS|BOTS_REFRESH_MS/);
+  assert.match(view, /Date\.now\(\) - lastAsk > BOTS_REFRESH_MS/, 'the list is polled while the page is open');
+  assert.match(view, /destroy\(\)/, 'every mounted mascot is destroyed before a repaint');
+  assert.match(view, /chat\.input\.disabled = blocked;/);
+  assert.match(view, /disabled: style === 'plush'/, 'plush stays disabled until a renderer exists');
+  assert.match(settings, /function routinesMovedSection\(\)/);
+  assert.ok(!existsSync(join(REPO, 'desktop/ui/js/routinesview.js')), 'routines live in the Bots page now');
+});
+
+test('the Bots screen is in Portuguese, including the messages of the core', async () => {
+  const { PT, HUB, translateHub } = await import('../js/i18n.js');
+  for (const text of ['Bots', 'New bot', 'Run now', 'Running…', 'Approve', 'Deny', 'Open agent session', 'Own folder only', 'Avatars: bloub (MIT)', 'Thinking…', 'No bots yet', 'Open Bots']) assert.ok(Object.hasOwn(PT, text), text);
+  assert.ok(HUB.length > 0);
+  for (const message of ['give the bot a name', 'there is already a bot with that name', 'the bot is still answering the last message', 'this bot is paused; resume it to talk to it', 'the daily spending cap must be more than zero']) {
+    const translated = translateHub ? translateHub(message) : null;
+    assert.ok(HUB.some(([pattern]) => pattern.test(message)), message);
+    if (translated) assert.notEqual(translated, message);
+  }
+});
+
+function groupView(overrides) {
+  return { id: 1, name: 'Content team', instructions: '', members: [1, 2, 3], lead: 3, archived: false, spentToday: 0, working: [], queued: 0, createdAt: 1, updatedAt: 1, ...overrides };
+}
+
+test('the group limits match the core and the form is validated with a field to focus', async () => {
+  const groups = await import('../js/groups.js');
+  const core = rust('src/groups.rs');
+  const limit = (name) => Number(core.match(new RegExp(`pub const ${name}: usize = ([0-9_ *]+);`))[1].replace(/_/g, '').split('*').reduce((a, b) => a * Number(b), 1));
+  assert.equal(groups.MAX_GROUPS, limit('MAX_GROUPS'));
+  assert.equal(groups.MAX_GROUP_MEMBERS, limit('MAX_MEMBERS'));
+  assert.equal(groups.MAX_GROUP_NAME, limit('MAX_NAME_CHARS'));
+  assert.equal(groups.MAX_GROUP_INSTRUCTIONS_BYTES, limit('MAX_INSTRUCTIONS_BYTES'));
+  const bots = [1, 2, 3, 4].map((id) => botView({ id, name: `b${id}` }));
+  const ok = { ...groups.emptyGroupForm(), name: 'Crew', members: [1, 2], lead: 2 };
+  assert.equal(groups.validateGroupForm(ok, [], bots), null);
+  assert.equal(groups.validateGroupForm({ ...ok, name: ' ' }, [], bots).field, 'name');
+  assert.equal(groups.validateGroupForm({ ...ok, name: 'x'.repeat(61) }, [], bots).field, 'name');
+  assert.equal(groups.validateGroupForm({ ...ok, name: 'CREW' }, [groupView({ name: 'crew', id: 9 })], bots).field, 'name');
+  assert.equal(groups.validateGroupForm({ ...ok, name: 'CREW' }, [groupView({ name: 'crew', id: 9 })], bots, 9), null, 'a group may keep its own name');
+  assert.equal(groups.validateGroupForm(ok, Array.from({ length: 50 }, (_, id) => groupView({ id: id + 10, name: `g${id}` })), bots).field, 'name');
+  assert.equal(groups.validateGroupForm({ ...ok, instructions: 'é'.repeat(8_193) }, [], bots).field, 'instructions', 'the limit counts bytes');
+  assert.equal(groups.validateGroupForm({ ...ok, members: [], lead: null }, [], bots).field, 'members');
+  assert.equal(groups.validateGroupForm({ ...ok, members: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], lead: null }, [], bots).field, 'members');
+  assert.equal(groups.validateGroupForm({ ...ok, members: [1, 99], lead: null }, [], bots).field, 'members');
+  assert.equal(groups.validateGroupForm({ ...ok, lead: 4 }, [], bots).field, 'lead');
+  const form = { ...ok };
+  groups.toggleMember(form, 2);
+  assert.deepEqual([form.members, form.lead], [[1], null], 'removing the lead clears it');
+  const full = { ...groups.emptyGroupForm(), members: Array.from({ length: 12 }, (_, id) => id + 1) };
+  groups.toggleMember(full, 50);
+  assert.equal(full.members.length, 12, 'the member cap holds');
+  assert.deepEqual(groups.filterBots(bots, ' B2 ').map((bot) => bot.id), [2]);
+  assert.equal(groups.filterBots(bots, '').length, 4);
+});
+
+test('every group action sends the message the core reads', async () => {
+  const groups = await import('../js/groups.js');
+  const form = { name: ' Crew ', instructions: ' work ', members: [1, 2], lead: 2 };
+  assert.deepEqual(groups.groupsMessage(), { type: 'groups' });
+  assert.deepEqual(groups.groupMessage(3), { type: 'group', id: 3, limit: 50 });
+  assert.deepEqual(groups.saveGroupMessage(form), { type: 'saveGroup', group: { name: 'Crew', instructions: 'work', members: [1, 2], lead: 2 } });
+  assert.deepEqual(groups.saveGroupMessage({ ...form, lead: null }), { type: 'saveGroup', group: { name: 'Crew', instructions: 'work', members: [1, 2] } });
+  assert.deepEqual(groups.updateGroupMessage(3, form), { type: 'updateGroup', id: 3, group: { name: 'Crew', instructions: 'work', members: [1, 2], clearLead: false, lead: 2 } });
+  assert.deepEqual(groups.updateGroupMessage(3, { ...form, lead: null }), { type: 'updateGroup', id: 3, group: { name: 'Crew', instructions: 'work', members: [1, 2], clearLead: true } });
+  assert.deepEqual(groups.deleteGroupMessage(3), { type: 'deleteGroup', id: 3 });
+  assert.deepEqual(groups.archiveGroupMessage(3), { type: 'archiveGroup', id: 3 });
+  assert.deepEqual(groups.restoreGroupMessage(3), { type: 'restoreGroup', id: 3 });
+  assert.deepEqual(groups.groupSayMessage(3, '  @everyone hi  '), { type: 'groupSay', id: 3, text: '@everyone hi' });
+  assert.deepEqual(groups.groupChatClearMessage(3), { type: 'groupChatClear', id: 3 });
+  const protocol = rust('src/pwa/protocol.rs');
+  for (const kind of ['Groups', 'Group', 'SaveGroup', 'UpdateGroup', 'DeleteGroup', 'ArchiveGroup', 'RestoreGroup', 'GroupSay', 'GroupChatClear']) assert.match(protocol, new RegExp(`${kind}[ {,]`), kind);
+  assert.deepEqual(groups.groupFormOf(groupView({ lead: null })), { name: 'Content team', instructions: '', members: [1, 2, 3], lead: null });
+});
+
+test('the mention picker filters members and everyone as you type, and inserts the pick', async () => {
+  const groups = await import('../js/groups.js');
+  const members = [botView({ id: 1, name: 'Researcher' }), botView({ id: 2, name: 'Writer' }), botView({ id: 3, name: 'Dependency watch' })];
+  assert.deepEqual(groups.mentionOptions('hello', members), []);
+  assert.deepEqual(groups.mentionOptions('hello @', members).map((option) => option.name), ['everyone', 'Researcher', 'Writer', 'Dependency watch']);
+  assert.deepEqual(groups.mentionOptions('@w', members).map((option) => option.key), ['bot-2']);
+  assert.deepEqual(groups.mentionOptions('@EVE', members).map((option) => option.key), ['everyone']);
+  assert.deepEqual(groups.mentionOptions('@tod', members).map((option) => option.key), ['everyone'], 'todos reaches all too');
+  assert.deepEqual(groups.mentionOptions('@dependency w', members).map((option) => option.key), ['bot-3'], 'names with spaces');
+  assert.deepEqual(groups.mentionOptions('@zzz', members), []);
+  assert.deepEqual(groups.mentionOptions('mail@w', members), [], 'an @ inside a word is not a mention');
+  assert.equal(groups.insertMention('hi @wr', 'Writer'), 'hi @Writer ');
+  assert.equal(groups.insertMention('@', 'everyone'), '@everyone ');
+  assert.deepEqual(groups.mentionSegments('@everyone draft, @Writer please mail@x', members).map((part) => [part.text, part.mention]), [['@everyone', true], [' draft, ', false], ['@Writer', true], [' please mail@x', false]]);
+  assert.equal(groups.mentionSegments('@Dependency watch go', members)[0].bot.id, 3);
+  assert.deepEqual(groups.mentionSegments('@Writers', members).map((part) => part.mention), [false], 'the name must end at a word boundary');
+});
+
+test('the group avatar shows up to three faces in a row, then a grid with the rest counted', async () => {
+  const groups = await import('../js/groups.js');
+  assert.deepEqual(groups.groupFace([1, 2]), { layout: 'row', ids: [1, 2], more: 0 });
+  assert.deepEqual(groups.groupFace([1, 2, 3]), { layout: 'row', ids: [1, 2, 3], more: 0 });
+  assert.deepEqual(groups.groupFace([1, 2, 3, 4, 5, 6]), { layout: 'grid', ids: [1, 2, 3], more: 3 });
+  const bots = [botView({ id: 1 }), botView({ id: 3 })];
+  assert.deepEqual(groups.membersOf(groupView(), bots).map((bot) => bot.id), [1, 3], 'removed bots are skipped');
+});
+
+test('a group message shows the mood of its bot, and the chat locks while sending or archived', async () => {
+  const groups = await import('../js/groups.js');
+  const base = { id: 1, at: NOW, author: 'bot', text: 'x', status: 'done' };
+  assert.equal(groups.messageMood({ ...base, status: 'thinking' }, NOW), 'working');
+  assert.equal(groups.messageMood({ ...base, status: 'failed' }, NOW), 'failed');
+  assert.equal(groups.messageMood({ ...base, status: 'queued' }, NOW), 'idle');
+  assert.equal(groups.messageMood(base, NOW + 1_000), 'responded');
+  assert.equal(groups.messageMood(base, NOW + 60_000), 'idle');
+  assert.equal(groups.groupChatBlocked(groupView(), false), false);
+  assert.equal(groups.groupChatBlocked(groupView(), true), true);
+  assert.equal(groups.groupChatBlocked(groupView({ archived: true }), false), true);
+  assert.ok(groups.groupChatHint(groupView({ archived: true })));
+  assert.equal(groups.groupChatHint(groupView()), '');
+  assert.ok(groups.validateGroupSay('  '));
+  assert.ok(groups.validateGroupSay('x'.repeat(8_001)));
+  assert.equal(groups.validateGroupSay('@everyone hi'), '');
+  assert.equal(groups.groupLine(groupView(), [botView({ id: 3, name: 'Editor' })]), '3 members · lead: Editor · @everyone reaches all');
+  assert.equal(groups.groupLine(groupView({ members: [1], lead: null }), []), '1 member · @everyone reaches all');
+});
+
+test('a chat broadcast only counts for the open group, and the sidebar hides archived groups', async () => {
+  const groups = await import('../js/groups.js');
+  assert.equal(groups.groupChatApplies(3, { id: 3, messages: [] }), true);
+  assert.equal(groups.groupChatApplies(3, { id: 4, messages: [] }), false);
+  assert.equal(groups.groupChatApplies(null, { id: 3, messages: [] }), false);
+  const list = [groupView({ id: 1 }), groupView({ id: 2, archived: true }), groupView({ id: 3, working: [2] }), groupView({ id: 4, queued: 1 })];
+  assert.deepEqual(groups.visibleGroups(list).map((group) => group.id), [1, 3, 4]);
+  assert.deepEqual(groups.archivedGroups(list).map((group) => group.id), [2]);
+  assert.deepEqual(list.map(groups.groupWorking), [false, false, true, true]);
+  assert.deepEqual(groups.groupsOf({ groups: [null, groupView()] }).length, 1);
+  assert.deepEqual(groups.groupsOf({}), []);
+});
+
+test('the Groups sub-list, editor and chat are wired into the Bots page and speak Portuguese', async () => {
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  const groupsView = readFileSync(join(REPO, 'desktop/ui/js/groupsview.js'), 'utf8');
+  assert.match(main, /case 'groups':\n\s*onGroups\(message\);/);
+  assert.match(main, /case 'group':\n\s*onGroup\(message\);/);
+  assert.match(main, /case 'groupChat':\n\s*if \(onGroupChat\(message\)\) renderBots\(\);/);
+  assert.match(view, /nav\.replaceChildren\(\.\.\.rows, \.\.\.create, \.\.\.groupsNav\(\)\);/);
+  assert.match(view, /askGroups\(\);/, 'the groups are fetched with the bots');
+  assert.match(groupsView, /chat\.input\.disabled = blocked;/, 'the composer is disabled while sending');
+  assert.match(groupsView, /role: 'combobox'/);
+  assert.match(groupsView, /role: 'listbox'/);
+  assert.match(groupsView, /'aria-activedescendant'/);
+  const { PT, HUB, translateHub } = await import('../js/i18n.js');
+  for (const text of ['Groups', 'New group', 'Create group', 'Archive', 'Restore', 'Search bots', '{name} is busy with another run and will answer next', 'Give the group a name', 'The lead must be one of the members']) assert.ok(Object.hasOwn(PT, text), text);
+  for (const message of ['give the group a name', 'there is already a group with that name', 'this group is archived; restore it to talk to it', 'that group no longer exists', 'hand-off limit reached: the bots stop passing work to each other for this request', 'the group has too many answers in progress; wait for some to finish']) {
+    assert.ok(HUB.some(([pattern]) => pattern.test(message)), message);
+    assert.notEqual(translateHub('pt-BR', message), message, message);
+  }
+});
+
+const connectorCatalog = () => JSON.parse(rust('src/connectors/catalog.json'));
+
+test('every app of the catalog has a bundled official mark, or is listed as one without', async () => {
+  const { CONNECTOR_ICONS, NO_OFFICIAL_MARK, connectorIcon, hasConnectorIcon, iconTone } = await import('../js/connectoricons.js');
+  const ids = connectorCatalog().map((entry) => entry.id);
+  assert.equal(ids.length, 39);
+  for (const id of ids) assert.ok(hasConnectorIcon(id) || NO_OFFICIAL_MARK.includes(id), `no icon and not listed as without one: ${id}`);
+  for (const id of NO_OFFICIAL_MARK) assert.ok(ids.includes(id) && !hasConnectorIcon(id), `${id} is listed but has an icon or is not in the catalog`);
+  for (const id of Object.keys(CONNECTOR_ICONS)) assert.ok(ids.includes(id), `an icon for an app that is not in the catalog: ${id}`);
+  assert.equal(connectorIcon('custom-1'), null);
+  for (const key of ['__proto__', 'constructor', 'toString', '', null, undefined]) assert.equal(connectorIcon(key), null, String(key));
+  assert.equal(iconTone('#000000'), 'dark');
+  assert.equal(iconTone('#FFFFFF'), 'light');
+  assert.equal(iconTone('#F24E1E'), 'mid');
+  assert.equal(iconTone('not a color'), 'mid');
+});
+
+test('the bundled marks are plain path data: nothing from the network, nothing that can run', async () => {
+  const { CONNECTOR_ICONS, connectorIcon } = await import('../js/connectoricons.js');
+  for (const [id, icon] of Object.entries(CONNECTOR_ICONS)) {
+    assert.match(icon.box, /^[\d. ]+$/, `${id} view box`);
+    assert.ok(icon.paths.length > 0, id);
+    const paints = icon.color ? [icon.color] : icon.paths.map((path) => path[1]);
+    for (const paint of paints) assert.match(paint, /^#[0-9A-F]{6}$/, `${id} color`);
+    for (const path of icon.paths) assert.match(typeof path === 'string' ? path : path[0], /^[MmLlHhVvCcSsQqTtAaZzeE0-9.,\s-]+$/, `${id} path data`);
+    const marked = connectorIcon(id);
+    assert.match(marked.markup, /^<svg class="connector-glyph" aria-hidden="true" [^<>]*>(<path d="[^"<>]+" fill="[^"<>]+"\/>)+<\/svg>$/, id);
+    assert.doesNotMatch(marked.markup, /script|onload|onerror|href|<image|<use/i, id);
+  }
+  const mono = connectorIcon('github');
+  assert.equal(mono.color, '#181717');
+  assert.equal(mono.tone, 'dark');
+  const colored = connectorIcon('slack');
+  assert.equal(colored.color, null, 'a mark with several colors keeps each of them');
+  assert.match(colored.markup, /fill="#E3066A"/);
+});
+
+test('the sources note lists every app, the license and that the marks are trademarks', () => {
+  const note = readFileSync(join(REPO, 'desktop/ui/vendor/connectoricons/SOURCES.md'), 'utf8');
+  for (const entry of connectorCatalog()) assert.ok(note.includes(`| ${entry.id} |`), entry.id);
+  assert.match(note, /CC0 1\.0/);
+  assert.match(note, /trademark of its owner/);
+});
+
+test('the catalog is searched by name, id and category, and filtered by category chip', async () => {
+  const { ALL_CATEGORIES, categoriesOf, filterCatalog } = await import('../js/connectors.js');
+  const catalog = connectorCatalog();
+  assert.equal(filterCatalog(catalog, '', ALL_CATEGORIES).length, 39);
+  assert.deepEqual(filterCatalog(catalog, 'git', ALL_CATEGORIES).map((entry) => entry.id), ['github', 'gitlab']);
+  assert.deepEqual(filterCatalog(catalog, '  GITHUB ', ALL_CATEGORIES).map((entry) => entry.id), ['github']);
+  assert.deepEqual(filterCatalog(catalog, 'jira', ALL_CATEGORIES).map((entry) => entry.id), ['atlassian'].filter((id) => catalog.find((entry) => entry.id === id).name.toLowerCase().includes('jira')));
+  assert.deepEqual(filterCatalog(catalog, '', 'search').map((entry) => entry.id), ['exa', 'firecrawl', 'apify']);
+  assert.deepEqual(filterCatalog(catalog, 'fire', 'search').map((entry) => entry.id), ['firecrawl']);
+  assert.deepEqual(filterCatalog(catalog, 'fire', 'payments'), []);
+  assert.ok(filterCatalog(catalog, 'project management', ALL_CATEGORIES).every((entry) => entry.category === 'project_management'));
+  const categories = categoriesOf(catalog);
+  assert.equal(categories.length, 15);
+  assert.deepEqual(categories.slice(0, 3), ['developer', 'project_management', 'productivity']);
+  const known = new Set(rust('src/connectors.rs').match(/pub enum Category \{([\s\S]*?)\n\}/)[1].match(/\w+/g).map((name) => name.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase()));
+  for (const category of categories) assert.ok(known.has(category), category);
+});
+
+test('a connection decides the state of its card, and only connected ones count as working', async () => {
+  const { connectorState, isWorking, needsLoginCount, workingCount } = await import('../js/connectors.js');
+  const make = (id, status) => ({ id, name: id, status });
+  const all = [make('a', 'connected'), make('b', 'needs_login'), make('c', 'disabled'), make('d', 'connected')];
+  assert.equal(connectorState(null), 'available');
+  assert.deepEqual(all.map(connectorState), ['working', 'needsLogin', 'off', 'working']);
+  assert.equal(workingCount(all), 2, 'needs login and turned off ones are not counted');
+  assert.equal(needsLoginCount(all), 1);
+  assert.equal(workingCount([]), 0);
+  assert.equal(isWorking(all[1]), false);
+  assert.match(rust('src/connectors/connections.rs'), /#\[serde\(rename_all = "snake_case"\)\]\npub enum Status \{\n    Connected,\n    NeedsLogin,\n    Disabled,/);
+});
+
+test('every connector action sends the message of the phone protocol, and nothing else', async () => {
+  const { connectMessage, connectorsMessage, disconnectMessage, enabledMessage, testMessage } = await import('../js/connectors.js');
+  const protocol = rust('src/pwa/protocol.rs');
+  const literals = [
+    [connectorsMessage(), '{"type":"connectors"}'],
+    [connectMessage({ id: 'github' }), '{"type":"connectConnector","id":"github"}'],
+    [connectMessage({ url: 'https://x.example.com/mcp', name: 'Mine', auth: 'api_key', apiKey: 'k', header: 'X-Key' }), '{"type":"connectConnector","url":"https://x.example.com/mcp","name":"Mine","auth":"api_key","apiKey":"k","header":"X-Key"}'],
+    [disconnectMessage('github'), '{"type":"disconnectConnector","id":"github"}'],
+    [enabledMessage('github', false), '{"type":"setConnectorEnabled","id":"github","enabled":false}'],
+    [testMessage('github'), '{"type":"testConnector","id":"github"}'],
+  ];
+  for (const [message, text] of literals) {
+    assert.equal(JSON.stringify(message), text);
+    assert.ok(protocol.includes(`r#"${text}"#`), `the core does not parse ${text}`);
+  }
+  assert.deepEqual(connectMessage({ id: 'exa', apiKey: '', header: '', name: '' }), { type: 'connectConnector', id: 'exa' }, 'empty fields are not sent');
+});
+
+test('only computers with the connectors are asked, and an older remote computer is sent nothing', async (context) => {
+  const { connectorsCapable, CONNECTORS_SINCE } = await import('../js/connectors.js');
+  assert.equal(connectorsCapable('0.2.50', false), true, 'this computer always has them');
+  assert.equal(connectorsCapable('0.2.50', true), false);
+  assert.equal(connectorsCapable('', true), false);
+  assert.equal(connectorsCapable(CONNECTORS_SINCE, true), true);
+  assert.equal(connectorsCapable('0.3.0', true), true);
+  const { asked, connectors } = await paintConnectors(context);
+  connectors.initConnectors({ capable: () => false });
+  connectors.askConnectors();
+  assert.deepEqual(asked, [], 'nothing is sent to an older computer');
+  connectors.initConnectors({ capable: () => true });
+  connectors.askConnectors();
+  assert.deepEqual(asked, [{ type: 'connectors' }]);
+});
+
+test('the used-by text, the clocks and the sign-in check follow what the core says', async () => {
+  const { agoText, botsUsing, clockText, loginBaseline, loginDone, loginLeft, usedByText, LOGIN_WAIT_MS } = await import('../js/connectors.js');
+  const bots = [{ id: 1, name: 'Triage', connectors: ['github', 'linear'] }, { id: 2, name: 'Watch', connectors: ['github'] }, { id: 3, name: 'Docs', connectors: ['github'] }, { id: 4, name: 'Idle' }];
+  assert.equal(botsUsing(bots, 'github').length, 3);
+  assert.deepEqual(usedByText(bots, 'github'), { main: '3 bots', names: 'Triage, Watch +1' });
+  assert.deepEqual(usedByText(bots, 'linear'), { main: '1 bot', names: 'Triage' });
+  assert.deepEqual(usedByText(bots, 'sentry'), { main: 'No bots yet', names: 'turn it on in a bot' });
+  assert.equal(agoText(30_000), 'just now');
+  assert.equal(agoText(5 * 60_000), '5 min ago');
+  assert.equal(agoText(3 * 3_600_000), '3 h ago');
+  assert.equal(agoText(50 * 3_600_000), '2 d ago');
+  assert.equal(clockText(292_000), '4:52');
+  assert.equal(clockText(5_000), '0:05');
+  assert.equal(loginLeft(1000, 1000), LOGIN_WAIT_MS);
+  assert.equal(loginLeft(1000, 1000 + LOGIN_WAIT_MS + 9), 0);
+  const known = { id: 'linear', status: 'needs_login', updatedAt: 5 };
+  assert.equal(loginDone([], 'linear', null), false);
+  assert.equal(loginDone([{ ...known, status: 'connected' }], 'linear', null), true);
+  assert.equal(loginDone([known], 'linear', loginBaseline([known], 'linear')), false, 'still needs login');
+  assert.equal(loginDone([{ ...known, status: 'connected', updatedAt: 9 }], 'linear', loginBaseline([known], 'linear')), true);
+  assert.equal(loginDone([{ ...known, status: 'connected' }], 'linear', { status: 'connected', updatedAt: 5 }), false, 'the old connection is not a new login');
+});
+
+test('the toggles of the bot editor change only the connectors of the bot and save through updateBot', async () => {
+  const { MAX_BOT_CONNECTORS, botCanUseConnectors, botConnectorRows, botConnectorsCount, toggleBotConnector, BOT_CONNECTOR_KINDS } = await import('../js/connectors.js');
+  const { formOf, updateBotMessage } = await import('../js/bots.js');
+  assert.equal(MAX_BOT_CONNECTORS, Number(rust('src/bots.rs').match(/pub const MAX_CONNECTORS: usize = (\d+);/)[1]), 'the limit of the core');
+  assert.deepEqual(BOT_CONNECTOR_KINDS, ['claude', 'codex', 'opencode', 'kilo']);
+  const delivers = rust('src/connectors/deliver.rs').match(/pub fn supports\(kind: AgentKind\) -> bool \{\n    matches!\(kind, ([^)]*)\)/)[1].match(/AgentKind::(\w+)/g).map((name) => name.slice(11).toLowerCase());
+  assert.deepEqual(BOT_CONNECTOR_KINDS, delivers, 'the kinds that get connectors');
+  for (const kind of ['claude', 'codex', 'opencode', 'kilo']) assert.equal(botCanUseConnectors(kind), true, kind);
+  for (const kind of ['grok', 'qwen', 'kimi', 'pi', 'cursor', 'kiro', 'antigravity', 'terminal', '']) assert.equal(botCanUseConnectors(kind), false, kind);
+  const form = formOf(botView({ id: 7, connectors: ['github'] }));
+  form.connectors = toggleBotConnector(form.connectors, 'linear', true);
+  assert.deepEqual(updateBotMessage(7, form).bot.connectors, ['github', 'linear']);
+  form.connectors = toggleBotConnector(form.connectors, 'github', false);
+  assert.deepEqual(updateBotMessage(7, form).bot.connectors, ['linear']);
+  assert.deepEqual(toggleBotConnector(['linear'], 'linear', true), ['linear'], 'no duplicates');
+  assert.deepEqual(toggleBotConnector(['linear'], 'gone', false), ['linear']);
+  const full = Array.from({ length: MAX_BOT_CONNECTORS }, (_, at) => `c${at}`);
+  assert.equal(toggleBotConnector(full, 'extra', true).length, MAX_BOT_CONNECTORS, 'never over the limit of the core');
+  const connections = [
+    { id: 'github', name: 'GitHub', status: 'connected' },
+    { id: 'sentry', name: 'Sentry', status: 'needs_login' },
+    { id: 'notion', name: 'Notion', status: 'disabled' },
+  ];
+  const rows = botConnectorRows(connections, ['github', 'removed']);
+  assert.deepEqual(rows.map((row) => [row.id, row.state, row.on]), [['github', 'working', true], ['sentry', 'needsLogin', false], ['notion', 'off', false], ['removed', 'gone', true]]);
+  assert.deepEqual(botConnectorsCount(rows), { on: 1, of: 1 });
+});
+
+test('the bot editor shows toggles for the connectors, a way to connect more and a note for kinds that cannot use them', () => {
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.doesNotMatch(view, /Coming soon|bots-soon/);
+  assert.match(view, /if \(!botCanUseConnectors\(form\.agent\)\) \{/);
+  assert.match(view, /cannot use connectors yet\. Choose Claude, Codex, OpenCode or Kilo/);
+  assert.match(view, /form\.connectors = toggleBotConnector\(form\.connectors, row\.id, on\)/);
+  assert.match(view, /actions\.openPage\(CONNECTORS_TAB\)/);
+  assert.match(view, /askConnectors\(\);\n\s*painted = '';/, 'the connectors are fetched when the editor opens');
+  assert.match(view, /export function onBotsConnectors\(\) \{\n\s*if \(editor && screen\.name === 'edit'/);
+  assert.doesNotMatch(css, /\.bots-connectors \{[^}]*opacity/);
+  assert.match(css, /\.bots-connector \{/);
+});
+
+class ConnectorElement extends FakeElement {
+  constructor(tag) {
+    super(tag);
+    this.value = '';
+    this.type = '';
+    this.names = new Set();
+    this.classList = {
+      add: (name) => this.names.add(name),
+      remove: (...names) => names.forEach((name) => this.names.delete(name)),
+      toggle: () => {},
+      contains: (name) => this.names.has(name),
+    };
+  }
+
+  focus() {}
+
+  select() {}
+
+  remove() {}
+
+  removeEventListener(name) {
+    this.listeners.delete(name);
+  }
+
+  closest() {
+    return null;
+  }
+
+  querySelector(selector) {
+    const [found] = this.all((node) => (selector.startsWith('.') ? node.className.split(' ').includes(selector.slice(1)) : selector === '[data-clock]' ? node.attributes.has('data-clock') : false));
+    return found || null;
+  }
+
+  get open() {
+    return this.opened === true;
+  }
+
+  showModal() {
+    this.opened = true;
+  }
+
+  close() {
+    this.opened = false;
+    const listener = this.listeners.get('close');
+    this.listeners.delete('close');
+    if (listener) listener();
+  }
+}
+
+async function paintConnectors(context) {
+  context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const view = new ConnectorElement('section');
+  const line = new ConnectorElement('button');
+  const dialog = new ConnectorElement('dialog');
+  const asked = [];
+  const copied = [];
+  globalThis.Node = FakeNode;
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '0ms' });
+  globalThis.window = {
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    __TAURI__: { core: { invoke: (_, args) => (asked.push(args.message), Promise.resolve()) } },
+    matchMedia: () => ({ matches: false }),
+  };
+  globalThis.document = {
+    activeElement: null,
+    createElement: (tag) => {
+      const created = new ConnectorElement(tag);
+      if (tag === 'template') Object.defineProperty(created, 'innerHTML', { set: (markup) => (created.content = { firstElementChild: new ConnectorElement(markup.slice(1, markup.indexOf(' '))) }) });
+      return created;
+    },
+    createTextNode: (text) => new FakeText(text),
+    getElementById: (id) => ({ 'connectors-view': view, 'open-connectors': line, dialog, toasts: Object.assign(new ConnectorElement('div'), { querySelectorAll: () => [] }) })[id],
+  };
+  Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: (text) => (copied.push(text), Promise.resolve()) } }, configurable: true });
+  const connectors = await import('../js/connectorsview.js');
+  const { state } = await import('../js/state.js');
+  const pages = await import('../js/connectors.js');
+  state.active = pages.CONNECTORS_TAB;
+  connectors.forgetConnectors();
+  connectors.initConnectors({ capable: () => true, bots: () => [], openPage: () => {} });
+  context.after(() => {
+    dialog.close();
+    state.active = null;
+    connectors.forgetConnectors();
+    delete globalThis.Node;
+    delete globalThis.getComputedStyle;
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.navigator;
+  });
+  const byClass = (name, root = view) => root.all((node) => node.className.split(' ').includes(name));
+  const press = (root, text) => {
+    const [button] = root.all((node) => node.tag === 'button' && node.text.trim() === text);
+    assert.ok(button, `no button "${text}"`);
+    button.listeners.get('click')({ currentTarget: button, target: button });
+  };
+  return { connectors, view, line, dialog, asked, copied, byClass, press, state };
+}
+
+const connectionOf = (id, status, extra = {}) => ({ id, name: id, url: `https://${id}.example.com/mcp`, transport: 'streamable_http', auth: 'oauth', status, scopes: [], expiresAt: null, createdAt: 1, updatedAt: 10, ...extra });
+const listing = (connections) => ({ type: 'connectors', catalog: connectorCatalog(), connections });
+const badgeOf = (card) => card.all((node) => node.className.split(' ').includes('connector-badge'))[0].text;
+const tileOf = (card) => card.all((node) => node.className.includes('connector-tile'))[0];
+
+test('the Connectors page draws a card per app with the real icon, the auth badge and the state of its connection', async (context) => {
+  const { connectors, asked, byClass } = await paintConnectors(context);
+  connectors.showConnectors();
+  assert.deepEqual(asked, [{ type: 'connectors' }], 'the page asks for the list when it opens');
+  assert.equal(byClass('bots-note').length, 1, 'waiting for the answer');
+  connectors.onConnectors(listing([connectionOf('github', 'connected', { name: 'GitHub' }), connectionOf('supabase', 'needs_login'), connectionOf('notion', 'disabled')]));
+  connectors.renderConnectors();
+  assert.equal(byClass('spend-title')[0].text, 'Connectors');
+  assert.match(byClass('spend-subtitle')[0].text, /1 connected · 1 needs login/);
+  const cards = byClass('connector-card');
+  assert.equal(cards.length, 39);
+  const card = (id) => cards.find((one) => one.dataset.id === id);
+  assert.equal(card('github').dataset.state, 'working');
+  assert.equal(card('supabase').dataset.state, 'needsLogin');
+  assert.equal(card('notion').dataset.state, 'off');
+  assert.equal(card('linear').dataset.state, 'available');
+  assert.equal(badgeOf(card('github')), 'OAuth');
+  assert.equal(badgeOf(card('exa')), 'No login');
+  assert.equal(badgeOf(card('context7')), 'API key');
+  const github = tileOf(card('github'));
+  assert.match(github.className, /branded/);
+  assert.equal(github.attributes.get('data-tone'), 'dark', 'a black mark is drawn in the light text color');
+  assert.equal(github.style.cssText, '--brand:#181717');
+  assert.doesNotMatch(tileOf(card('slack')).className, /branded/, 'a mark with its own colors is not tinted');
+  assert.match(card('supabase').text, /!Needs loginSign in/);
+  assert.match(card('github').text, /ConnectedManage/);
+  assert.match(card('linear').text, /Not connectedConnect/);
+});
+
+test('the sidebar line counts the connectors that work, and leaves out the ones that need login or are off', async (context) => {
+  const { connectors, line, state } = await paintConnectors(context);
+  connectors.renderConnectorsLine();
+  assert.equal(line.children[2].text, '–', 'nothing is known yet');
+  connectors.onConnectors(listing([connectionOf('github', 'connected'), connectionOf('linear', 'connected'), connectionOf('sentry', 'needs_login'), connectionOf('notion', 'disabled')]));
+  connectors.renderConnectorsLine();
+  assert.equal(line.children[1].text, 'Connectors');
+  assert.equal(line.children[2].text, '2 on');
+  assert.equal(line.attributes.get('aria-label'), 'Connectors · 2 connected');
+  assert.equal(line.attributes.get('aria-current'), 'true');
+  state.active = null;
+  connectors.onConnectors(listing([connectionOf('sentry', 'needs_login')]));
+  connectors.renderConnectorsLine();
+  assert.equal(line.children[2].text, '–', 'no connector works');
+  connectors.initConnectors({ capable: () => false });
+  connectors.renderConnectorsLine();
+  assert.equal(line.hidden, true, 'hidden for a computer that is too old');
+});
+
+test('the page of an older remote computer says so and the catalog is not drawn', async (context) => {
+  const { connectors, view, byClass } = await paintConnectors(context);
+  connectors.initConnectors({ capable: () => false });
+  connectors.renderConnectors();
+  assert.equal(byClass('connector-card').length, 0);
+  assert.match(view.text, /This computer runs an older Octo/);
+});
+
+test('the OAuth dialog goes from start to waiting with a link to copy, and ends when the connection shows up', async (context) => {
+  const { connectors, dialog, asked, copied, byClass, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([connectionOf('linear', 'needs_login', { updatedAt: 5 })]));
+  connectors.connectEntry('linear');
+  assert.equal(dialog.open, true);
+  assert.ok(dialog.names.has('connector-dialog'));
+  assert.match(dialog.text, /You sign in on mcp\.linear\.app\. Octo never sees your password/);
+  assert.deepEqual(asked, [], 'nothing is sent before the user continues');
+  press(dialog, 'Continue in your browser');
+  assert.deepEqual(asked.at(-1), { type: 'connectConnector', id: 'linear' });
+  assert.match(dialog.text, /Finish signing in on mcp\.linear\.app/);
+  assert.equal(byClass('connector-link', dialog).length, 0, 'the link comes when the core gives it');
+  connectors.onConnectorLogin({ type: 'connectorLogin', id: 'linear', url: 'https://linear.app/oauth/authorize?state=1' });
+  const link = byClass('connector-link-url', dialog)[0];
+  assert.equal(link.attributes.get('value'), 'https://linear.app/oauth/authorize?state=1');
+  assert.equal(link.attributes.get('readonly'), '');
+  press(dialog, 'Copy');
+  assert.deepEqual(copied, ['https://linear.app/oauth/authorize?state=1']);
+  context.mock.timers.tick(2000);
+  assert.deepEqual(asked.at(-1), { type: 'connectors' }, 'the list is polled while it waits');
+  connectors.onConnectors(listing([connectionOf('linear', 'needs_login', { updatedAt: 5 })]));
+  assert.match(dialog.text, /Finish signing in/, 'an old connection is not the new login');
+  connectors.onConnectors(listing([connectionOf('linear', 'connected', { updatedAt: 99 })]));
+  assert.match(dialog.text, /Connected/);
+  assert.deepEqual(asked.at(-1), { type: 'testConnector', id: 'linear' }, 'its tools are counted');
+  connectors.onConnectorTest({ type: 'connectorTest', id: 'linear', tools: 23 });
+  assert.match(dialog.text, /23 tools available to your bots/);
+  press(dialog, 'Close');
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.names.has('connector-dialog'), false);
+});
+
+test('the OAuth dialog fails when the core refuses, when the link expires, and can be tried again', async (context) => {
+  const { connectors, dialog, asked, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([]));
+  connectors.connectEntry('github');
+  press(dialog, 'Continue in your browser');
+  assert.equal(connectors.connectorNotice({ type: 'notice', tone: 'warn', text: 'could not find how to sign in to api.githubcopilot.com' }), true, 'the notice is shown in the dialog');
+  assert.match(dialog.text, /could not find how to sign in/);
+  press(dialog, 'Try again');
+  assert.equal(asked.filter((message) => message.type === 'connectConnector').length, 2);
+  connectors.onConnectorLogin({ type: 'connectorLogin', id: 'github', url: 'https://github.com/login/oauth' });
+  assert.equal(connectors.connectorNotice({ type: 'notice', tone: 'warn', text: 'unrelated' }), false, 'once the browser is open an unrelated notice is not ours');
+  const { LOGIN_WAIT_MS } = await import('../js/connectors.js');
+  const realNow = Date.now;
+  Date.now = () => realNow() + LOGIN_WAIT_MS + 1000;
+  context.after(() => {
+    Date.now = realNow;
+  });
+  context.mock.timers.tick(1000);
+  assert.match(dialog.text, /The sign-in link expired/);
+});
+
+const textInputs = (dialog) => dialog.all((node) => node.tag === 'input' && node.attributes.get('type') === 'text');
+
+test('the API key dialog validates, sends the key once, clears it, tests the server and shows the tools', async (context) => {
+  const { connectors, dialog, asked, byClass, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([]));
+  connectors.openPasteUrl();
+  assert.match(dialog.text, /Paste an MCP URL/);
+  assert.match(dialog.text, /Stored in your system keychain\. Never written to a bot folder or to logs\./);
+  const [name, url, header] = textInputs(dialog);
+  const key = byClass('connector-key', dialog)[0];
+  assert.equal(key.attributes.get('type'), 'password', 'the key is masked');
+  press(dialog, 'Test & save');
+  assert.match(byClass('connector-problem', dialog)[0].text, /Paste the address of the MCP server/);
+  url.value = 'http://127.0.0.1:8931';
+  url.listeners.get('input')({ target: url });
+  name.value = 'Fake wiki';
+  name.listeners.get('input')({ target: name });
+  press(dialog, 'Test & save');
+  assert.match(byClass('connector-problem', dialog)[0].text, /Give the API key/);
+  assert.deepEqual(asked, [], 'nothing is sent while the form is not valid');
+  key.value = 'sk-fake-key-123456';
+  header.value = 'X-Api-Key';
+  header.listeners.get('input')({ target: header });
+  press(dialog, 'Test & save');
+  assert.deepEqual(asked, [{ type: 'connectConnector', url: 'http://127.0.0.1:8931', name: 'Fake wiki', auth: 'api_key', apiKey: 'sk-fake-key-123456', header: 'X-Api-Key' }]);
+  assert.equal(key.value, '', 'the key is gone from the field as soon as it is sent');
+  const everything = JSON.stringify([dialog.all((node) => node.tag === 'input').map((node) => [node.value, [...node.attributes]]), dialog.text]);
+  assert.doesNotMatch(everything, /sk-fake-key-123456/, 'the key is not on the page anywhere');
+  assert.match(dialog.text, /Saving…/);
+  connectors.onConnectors(listing([connectionOf('custom-1', 'connected', { url: 'http://127.0.0.1:8931', name: 'Fake wiki', auth: 'api_key', header: 'X-Api-Key' })]));
+  assert.deepEqual(asked.at(-1), { type: 'testConnector', id: 'custom-1' });
+  assert.match(dialog.text, /Testing the server…/);
+  connectors.onConnectorTest({ type: 'connectorTest', id: 'custom-1', tools: 12 });
+  assert.match(byClass('connector-result', dialog)[0].text, /Connected · 12 tools/);
+  assert.equal(JSON.stringify(asked).split('sk-fake-key-123456').length - 1, 1, 'the key travels in exactly one message');
+  press(dialog, 'Done');
+  assert.equal(dialog.open, false);
+});
+
+test('a key that the core or the server refuses is shown in the dialog and the connector it created is removed again', async (context) => {
+  const { connectors, dialog, asked, byClass, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([]));
+  connectors.openPasteUrl();
+  const [, url] = textInputs(dialog);
+  url.value = 'https://wiki.example.com/mcp';
+  url.listeners.get('input')({ target: url });
+  byClass('connector-key', dialog)[0].value = 'wrong';
+  press(dialog, 'Test & save');
+  assert.equal(connectors.connectorNotice({ type: 'notice', tone: 'warn', text: 'the URL must use https (http is accepted only for localhost)' }), true);
+  assert.match(byClass('connector-problem', dialog)[0].text, /the URL must use https/, 'the message of the core is shown under the form');
+  assert.deepEqual(asked.filter((message) => message.type === 'disconnectConnector'), [], 'nothing was saved yet');
+  assert.equal(byClass('connector-key', dialog)[0].value, '', 'the key has to be typed again');
+  byClass('connector-key', dialog)[0].value = 'wrong';
+  press(dialog, 'Test & save');
+  connectors.onConnectors(listing([connectionOf('custom-2', 'connected', { url: 'https://wiki.example.com/mcp', auth: 'api_key' })]));
+  assert.deepEqual(asked.at(-1), { type: 'testConnector', id: 'custom-2' });
+  assert.equal(connectors.connectorNotice({ type: 'notice', tone: 'warn', text: 'custom-2 did not accept the saved login' }), true);
+  assert.deepEqual(asked.at(-1), { type: 'disconnectConnector', id: 'custom-2' }, 'a connector that failed its test is not kept');
+  assert.match(byClass('connector-problem', dialog)[0].text, /did not accept the saved login/);
+});
+
+test('a catalog app with an API key opens the key dialog with its address fixed', async (context) => {
+  const { connectors, dialog, asked, byClass, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([]));
+  connectors.connectEntry('context7');
+  assert.match(dialog.text, /Context7/);
+  assert.match(dialog.text, /https:\/\/mcp\.context7\.com\/mcp/);
+  assert.equal(textInputs(dialog).length, 1, 'only the header field is typed, the address is text');
+  byClass('connector-key', dialog)[0].value = 'ctx-key';
+  press(dialog, 'Test & save');
+  assert.deepEqual(asked, [{ type: 'connectConnector', id: 'context7', auth: 'api_key', apiKey: 'ctx-key' }]);
+});
+
+test('an app without login connects at once, with no dialog', async (context) => {
+  const { connectors, dialog, asked } = await paintConnectors(context);
+  connectors.onConnectors(listing([]));
+  connectors.connectEntry('exa');
+  assert.deepEqual(asked, [{ type: 'connectConnector', id: 'exa' }]);
+  assert.equal(dialog.open, false);
+});
+
+test('the connected list shows the status, tools, bots, last check, and tests, turns off and disconnects through the core', async (context) => {
+  const { connectors, asked, byClass, press } = await paintConnectors(context);
+  connectors.initConnectors({ bots: () => [{ id: 1, name: 'Triage', connectors: ['github'] }, { id: 2, name: 'Watch', connectors: ['github'] }] });
+  connectors.onConnectors(listing([connectionOf('github', 'connected', { name: 'GitHub' }), connectionOf('supabase', 'needs_login', { name: 'Supabase' }), connectionOf('notion', 'disabled', { name: 'Notion' })]));
+  connectors.renderConnectors();
+  const [, connectedTab] = byClass('segmented')[0].all((node) => node.tag === 'button');
+  assert.match(connectedTab.text, /Connected3/);
+  const manage = byClass('connector-card').find((card) => card.dataset.id === 'github').all((node) => node.tag === 'button')[0];
+  manage.listeners.get('click')();
+  const rowOf = (id) => byClass('connector-row').find((row) => row.dataset.id === id);
+  assert.deepEqual(byClass('connector-row').filter((row) => row.dataset.id).map((row) => [row.dataset.id, row.dataset.state]), [['github', 'working'], ['supabase', 'needsLogin'], ['notion', 'off']]);
+  assert.match(rowOf('github').text, /2 bots/);
+  assert.match(rowOf('github').text, /Triage, Watch/);
+  press(rowOf('github'), 'Test');
+  assert.deepEqual(asked.at(-1), { type: 'testConnector', id: 'github' });
+  assert.match(rowOf('github').text, /Testing…/);
+  connectors.onConnectorTest({ type: 'connectorTest', id: 'github', tools: 41 });
+  connectors.renderConnectors();
+  assert.match(rowOf('github').text, /41/);
+  assert.match(rowOf('github').text, /just now/);
+  const flip = rowOf('github').all((node) => node.attributes.get('role') === 'switch')[0];
+  assert.equal(flip.attributes.get('aria-checked'), 'true');
+  flip.listeners.get('click')({ currentTarget: flip });
+  context.mock.timers.tick(500);
+  assert.deepEqual(asked.at(-1), { type: 'setConnectorEnabled', id: 'github', enabled: false });
+  assert.equal(rowOf('supabase').all((node) => node.attributes.get('role') === 'switch').length, 0, 'a connector that needs login cannot be switched on');
+  assert.match(rowOf('supabase').text, /Sign in again/);
+  const idle = rowOf('notion').all((node) => node.tag === 'button' && node.text === 'Test')[0];
+  assert.equal(idle.attributes.get('disabled'), '', 'a connector that is off cannot be tested');
+  assert.equal(rowOf('notion').all((node) => node.attributes.get('role') === 'switch')[0].attributes.get('aria-checked'), 'false');
+});
+
+test('a test that fails is marked on its row', async (context) => {
+  const { connectors, byClass, press } = await paintConnectors(context);
+  connectors.onConnectors(listing([connectionOf('github', 'connected', { name: 'GitHub' })]));
+  connectors.renderConnectors();
+  const card = byClass('connector-card').find((one) => one.dataset.id === 'github');
+  if (card) card.all((node) => node.tag === 'button')[0].listeners.get('click')();
+  press(byClass('connector-row').find((row) => row.dataset.id === 'github'), 'Test');
+  assert.equal(connectors.connectorNotice({ type: 'notice', tone: 'warn', text: 'the server answered 500' }), false, 'the toast still shows it');
+  connectors.renderConnectors();
+  assert.match(byClass('connector-row').find((row) => row.dataset.id === 'github').text, /failed just now/);
+});
+
+test('the Connectors page is wired as a tab, a sidebar line above Spend, and the messages of the core', () => {
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  const html = readFileSync(join(REPO, 'desktop/ui/index.html'), 'utf8');
+  assert.match(main, /connectors: \{ label: t\('Connectors'\), icon: ICON_PLUG, render: showConnectors \}/);
+  assert.match(main, /const VIEWS = \[[^\]]*'connectors-view'[^\]]*\]/);
+  assert.match(main, /case 'connectors':\n\s*onConnectors\(message\);/);
+  assert.match(main, /case 'connectorLogin':\n\s*onConnectorLogin\(message\);/);
+  assert.match(main, /case 'connectorTest':\n\s*onConnectorTest\(message\);/);
+  assert.match(main, /if \(!connectorNotice\(message\) && !channelNotice\(message\) && !onDraftNotice\(message\)\) toast\(hubText\(message\.text\), message\.tone\);/);
+  assert.match(main, /\$\('open-connectors'\)\.addEventListener\('click', \(\) => openPage\(CONNECTORS_TAB\)\);/);
+  assert.match(main, /refreshSpendLine\(\);\n\s*askConnectors\(\);/, 'the count is asked for as soon as the core says hello');
+  assert.match(main, /setInterval\(\(\) => state\.overview && askConnectors\(\), CONNECTORS_REFRESH_MS\)/);
+  assert.match(main, /initConnectors\(\{ bots: botsList, openPage, capable: \(\) => connectorsCapable\(state\.version, REMOTE\) \}\)/);
+  assert.match(main, /onBotsConnectors\(\);/);
+  assert.match(html, /<button id="open-connectors" class="session-row spend-line connectors-line"[^>]*><\/button>\s*<button id="open-spend"/, 'the line sits right above Spend');
+  assert.match(html, /<section id="connectors-view" class="spend connectors" hidden><\/section>/);
+  const protocol = rust('src/pwa/protocol.rs');
+  for (const type of ['connectors', 'connectorLogin', 'connectorTest']) assert.ok(protocol.includes(`"type":"${type}"`) || protocol.includes(`"${type}"`), type);
+});
+
+test('the Connectors page never logs or keeps a key, and puts nothing but bundled data into markup', () => {
+  const view = readFileSync(join(REPO, 'desktop/ui/js/connectorsview.js'), 'utf8');
+  assert.doesNotMatch(view, /console\./);
+  assert.doesNotMatch(view, /localStorage|sessionStorage|storage\./);
+  assert.doesNotMatch(view, /innerHTML|html:/, 'no markup is built from text');
+  assert.match(view, /refs\.key\.value = '';/);
+  assert.doesNotMatch(view, /values\.(key|apiKey)/, 'the key is never kept in the state of the dialog');
+  assert.match(view, /svg\(icon\.markup\)/, 'the only markup is the bundled mark');
+  assert.doesNotMatch(readFileSync(join(REPO, 'desktop/ui/js/connectoricons.js'), 'utf8'), /fetch\(|XMLHttpRequest|import\(/);
+});
+
+test('the Connectors page is in Portuguese, including the messages of the core', async () => {
+  const { PT, HUB, translateHub } = await import('../js/i18n.js');
+  for (const file of ['connectors.js', 'connectorsview.js']) {
+    const source = readFileSync(join(REPO, `desktop/ui/js/${file}`), 'utf8');
+    for (const [, key] of source.matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)) assert.ok(Object.hasOwn(PT, key), `no Portuguese for: ${key}`);
+  }
+  const bots = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8').split('function connectorsControl() {')[1].split('function editorScreen() {')[0];
+  for (const [, key] of bots.matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)) assert.ok(Object.hasOwn(PT, key), `no Portuguese for: ${key}`);
+  assert.equal(PT['Test & save'], 'Testar e salvar');
+  assert.equal(PT.Connectors, 'Conectores');
+  for (const message of [
+    'the URL is empty',
+    'the URL must start with https://',
+    'the URL must use https (http is accepted only for localhost)',
+    'the URL must not contain credentials',
+    'the URL must not have a fragment',
+    '"localhost2" is not a public host name',
+    'give the API key',
+    'the header name can only have letters, digits and dashes',
+    'that connector is disabled',
+    'that connector is not connected',
+    'too many connectors; remove some first',
+    '"foo" is not in the catalog; add it with its URL',
+    'custom-1 did not accept the saved login',
+    'a bot can have up to 20 connectors',
+  ]) {
+    assert.ok(HUB.some(([pattern]) => pattern.test(message)), message);
+    assert.notEqual(translateHub('pt-BR', message), message, message);
+  }
+});
+
+test('the check of a bot keeps the limits of the core, is empty for no check and is validated before saving', async () => {
+  const bots = await import('../js/bots.js');
+  const core = rust('src/botcheck.rs');
+  const number = (name) => Number(core.match(new RegExp(`pub const ${name}: (?:u64|usize) = ([0-9_]+);`))[1].replace(/_/g, ''));
+  assert.equal(bots.DEFAULT_CHECK_TIMEOUT, number('DEFAULT_TIMEOUT_SECS'));
+  assert.equal(bots.MAX_CHECK_TIMEOUT, number('MAX_TIMEOUT_SECS'));
+  assert.equal(bots.MAX_CHECK_COMMAND, number('MAX_COMMAND_CHARS'));
+  const ok = { ...bots.emptyForm('claude', '/w'), name: 'Triage', instructions: 'go' };
+  assert.equal(bots.draftOf(ok).check, null, 'an empty command is no check');
+  assert.equal(bots.draftOf({ ...ok, checkCommand: '   ', checkTimeout: '9999' }).check, null, 'the timeout of an empty command is not read');
+  assert.equal(bots.validateForm({ ...ok, checkTimeout: '9999' }, []), null);
+  const checked = { ...ok, checkCommand: ' ./watch.sh ', checkTimeout: '90' };
+  assert.deepEqual(bots.draftOf(checked).check, { command: './watch.sh', timeoutSecs: 90 });
+  assert.equal(bots.validateForm(checked, []), null);
+  for (const bad of ['0', '601', '-5', '1.5', '', 'abc']) assert.equal(bots.validateForm({ ...checked, checkTimeout: bad }, []).field, 'check-timeout', bad);
+  for (const good of ['1', '600']) assert.equal(bots.validateForm({ ...checked, checkTimeout: good }, []), null, good);
+  assert.equal(bots.validateForm({ ...checked, checkCommand: 'x'.repeat(1_025) }, []).field, 'check');
+  assert.equal(bots.validateForm({ ...checked, checkCommand: 'x'.repeat(1_024) }, []), null);
+  const form = bots.formOf(botView({ check: { command: './watch.sh', timeoutSecs: 30 } }));
+  assert.deepEqual([form.checkCommand, form.checkTimeout], ['./watch.sh', '30']);
+  assert.deepEqual(bots.updateBotMessage(1, form).bot.check, { command: './watch.sh', timeoutSecs: 30 });
+  const bare = bots.formOf(botView());
+  assert.deepEqual([bare.checkCommand, bare.checkTimeout], ['', '60']);
+  assert.equal(bots.saveBotMessage(bare).bot.check, null);
+});
+
+test('a run names what started it, and the webhook is one message per action', async () => {
+  const bots = await import('../js/bots.js');
+  assert.deepEqual(['manual', 'schedule', 'webhook', 'telegram'].map(bots.triggerText), ['Manual', 'Schedule', 'Webhook', 'Telegram']);
+  assert.equal(bots.triggerText(undefined), '', 'a run from before the field has no label');
+  assert.equal(bots.triggerText('carrier-pigeon'), '');
+  assert.equal(bots.triggerText('constructor'), '', 'not read from the prototype');
+  const protocol = rust('src/routines.rs').match(/pub enum RunTrigger \{([^}]*)\}/)[1].match(/\w+/g).map((name) => name.toLowerCase());
+  assert.deepEqual(protocol, ['manual', 'schedule', 'webhook', 'telegram'], 'every trigger of the core has a label');
+  assert.equal(bots.runText({ result: 'skippedCheck' }), 'Skipped: nothing new');
+  assert.equal(bots.runGlyph('skippedCheck'), '!');
+  assert.equal(bots.runTotals(botView({ history: [{ at: NOW, result: 'skippedCheck' }, { at: NOW, result: 'done' }] }), NOW).skipped, 1);
+  for (const action of ['on', 'off', 'rotate']) assert.deepEqual(bots.webhookMessage(4, action), { type: 'setBotWebhook', id: 4, action });
+  assert.match(rust('src/pwa/protocol.rs'), /pub enum WebhookAction \{\s*On,\s*Off,\s*Rotate,\s*\}/);
+});
+
+test('every Telegram action is one message of the protocol and a change carries only what changed', async () => {
+  const channels = await import('../js/channels.js');
+  assert.deepEqual(channels.telegramMessage(), { type: 'telegram' });
+  assert.deepEqual(channels.setTelegramTokenMessage('1:abc'), { type: 'setTelegramToken', token: '1:abc' });
+  assert.deepEqual(channels.telegramLinkMessage(), { type: 'telegramLink' });
+  assert.deepEqual(channels.setTelegramMessage({ enabled: true }), { type: 'setTelegram', enabled: true });
+  assert.deepEqual(channels.setTelegramMessage({ enabled: false }), { type: 'setTelegram', enabled: false });
+  assert.deepEqual(channels.setTelegramMessage({ defaultBot: 3 }), { type: 'setTelegram', defaultBot: 3 });
+  assert.deepEqual(channels.setTelegramMessage({ approvals: false }), { type: 'setTelegram', approvals: false });
+  assert.deepEqual(channels.removeTelegramContactMessage(-4), { type: 'removeTelegramContact', id: -4 });
+  assert.deepEqual(channels.removeTelegramMessage(), { type: 'removeTelegram' });
+  const protocol = rust('src/pwa/protocol.rs');
+  for (const type of ['telegram', 'setTelegramToken', 'telegramLink', 'setTelegram', 'removeTelegramContact', 'removeTelegram']) assert.ok(protocol.includes(`"type":"${type}"`), type);
+});
+
+test('the Telegram state is read from the view of the core, with no state of its own', async () => {
+  const channels = await import('../js/channels.js');
+  assert.equal(channels.telegramOf(null), null);
+  assert.equal(channels.telegramOf({ type: 'telegram' }), null);
+  const view = (extra) => channels.telegramOf({ type: 'telegram', configured: true, enabled: true, username: 'octo_bot', defaultBot: 2, approvals: true, contacts: [{ id: 5, name: 'Ana' }], linkingUntil: null, ...extra });
+  assert.deepEqual(view(), { configured: true, enabled: true, username: 'octo_bot', defaultBot: 2, approvals: true, contacts: [{ id: 5, name: 'Ana' }], problem: '' });
+  assert.deepEqual(channels.telegramOf({ configured: false, enabled: false, contacts: [], approvals: false }).contacts, []);
+  assert.deepEqual(['none', 'off', 'on', 'problem'], [channels.telegramState(null), channels.telegramState(view({ enabled: false })), channels.telegramState(view()), channels.telegramState(view({ problem: 'unreachable' }))]);
+  assert.equal(channels.telegramState(channels.telegramOf({ configured: false, enabled: false })), 'none');
+  assert.equal(channels.telegramStatusText(null), 'Not set up');
+  assert.equal(channels.telegramStatusText(view()), '@octo_bot · On');
+  assert.equal(channels.telegramStatusText(view({ enabled: false })), '@octo_bot · Off');
+  assert.equal(channels.telegramStatusText(view({ problem: 'x' })), '@octo_bot · problem');
+  assert.equal(channels.linkInstruction('012345', 'octo_bot'), 'Send /link 012345 to @octo_bot in Telegram');
+  assert.equal(channels.linkLeft(1_000, 400), 600);
+  assert.equal(channels.linkLeft(1_000, 5_000), 0);
+  assert.deepEqual(channels.defaultBotChoices([{ id: 1, name: 'A' }, { id: 2, name: 'B' }], 2), [['1', 'A'], ['2', 'B']]);
+  assert.deepEqual(channels.defaultBotChoices([{ id: 1, name: 'A' }], 9), [['9', 'Removed bot'], ['1', 'A']]);
+  assert.equal(channels.tokenProblem('  '), 'Paste the token from @BotFather.');
+  assert.equal(channels.tokenProblem(' 1:abc '), '');
+});
+
+const holdsText = (root, secret) => root.all(() => true).some((node) => node.text.includes(secret) || [...node.attributes.values()].some((value) => String(value).includes(secret)) || node.value === secret);
+
+const settled = async () => {
+  for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+};
+
+const botList = [{ id: 1, name: 'Triage' }, { id: 2, name: 'Watch' }];
+const telegramView = (extra) => ({ type: 'telegram', configured: true, enabled: true, username: 'octo_bot', defaultBot: 2, approvals: true, contacts: [{ id: 5, name: 'Ana' }], linkingUntil: null, ...extra });
+
+async function paintChannels(context) {
+  const painted = await paintConnectors(context);
+  const channels = await import('../js/channelsview.js');
+  channels.onTelegram({ type: 'telegram', configured: false, enabled: false, contacts: [] });
+  context.after(() => channels.onTelegram({ type: 'telegram', configured: false, enabled: false, contacts: [] }));
+  const panel = () => channels.channelsPanel(botList);
+  const flip = (root, label) => {
+    const [control] = root.all((node) => node.attributes.get('role') === 'switch' && node.attributes.get('aria-label') === label);
+    assert.ok(control, `no switch "${label}"`);
+    control.listeners.get('click')({ currentTarget: control });
+    context.mock.timers.tick(500);
+  };
+  return { ...painted, channels, panel, flip };
+}
+
+test('the Telegram panel offers the token first, then the status, the switches, the default bot and the contacts', async (context) => {
+  const { channels, panel, flip, asked, press, dialog } = await paintChannels(context);
+  assert.match(panel().text, /Telegram.*Not set up/);
+  assert.match(panel().text, /Set token/);
+  channels.onTelegram(telegramView({ enabled: false }));
+  let root = panel();
+  assert.match(root.text, /Telegram@octo_bot · Off/);
+  assert.match(root.text, /Linked contacts/);
+  assert.match(root.text, /Ana/);
+  const choose = root.all((node) => node.tag === 'select')[0];
+  assert.deepEqual(choose.all((node) => node.tag === 'option').map((node) => [node.attributes.get('value'), node.attributes.has('selected')]), [['1', false], ['2', true]]);
+  assert.equal(root.all((node) => node.tag === 'button' && node.text === 'Link a contact')[0].attributes.get('disabled'), '', 'no link code while Telegram is off');
+  flip(root, 'Listening');
+  assert.deepEqual(asked.at(-1), { type: 'setTelegram', enabled: true });
+  flip(root, 'Approvals in Telegram');
+  assert.deepEqual(asked.at(-1), { type: 'setTelegram', approvals: false });
+  choose.listeners.get('change')({ target: { value: '1' } });
+  assert.deepEqual(asked.at(-1), { type: 'setTelegram', defaultBot: 1 });
+  const before = asked.length;
+  choose.listeners.get('change')({ target: { value: '' } });
+  assert.equal(asked.length, before, 'an empty choice sends nothing');
+  channels.onTelegram(telegramView({ problem: 'Telegram is unreachable', defaultBot: null }));
+  root = panel();
+  assert.match(root.text, /@octo_bot · problem/);
+  assert.match(root.text, /Telegram is unreachable/);
+  assert.equal(root.all((node) => node.tag === 'select')[0].all((node) => node.tag === 'option')[0].text, 'Choose a bot');
+  press(root, 'Remove Telegram');
+  assert.equal(dialog.open, true);
+  assert.match(dialog.text, /Remove Telegram\?/);
+  press(dialog, 'Remove');
+  await settled();
+  assert.deepEqual(asked.at(-1), { type: 'removeTelegram' });
+  const trash = panel().all((node) => node.attributes.get('aria-label') === 'Remove Ana?')[0];
+  trash.listeners.get('click')();
+  assert.match(dialog.text, /Remove Ana\?/);
+  press(dialog, 'Remove');
+  await settled();
+  assert.deepEqual(asked.at(-1), { type: 'removeTelegramContact', id: 5 });
+});
+
+test('the token goes to the core once, the field is cleared at once, and a refusal is shown in the dialog', async (context) => {
+  const { channels, panel, asked, press, dialog, byClass } = await paintChannels(context);
+  press(panel(), 'Set token');
+  assert.equal(dialog.open, true);
+  const [key] = dialog.all((node) => node.tag === 'input');
+  assert.equal(key.attributes.get('type'), 'password', 'never echoed');
+  assert.equal(key.attributes.get('autocomplete'), 'off');
+  press(dialog, 'Save token');
+  assert.match(dialog.text, /Paste the token from @BotFather\./);
+  assert.equal(asked.filter((message) => message.type === 'setTelegramToken').length, 0, 'an empty token is not sent');
+  key.value = '  123456:secret-token  ';
+  press(dialog, 'Save token');
+  assert.deepEqual(asked.at(-1), { type: 'setTelegramToken', token: '123456:secret-token' });
+  assert.equal(key.value, '', 'cleared right after the send');
+  assert.equal(key.disabled, true);
+  assert.match(dialog.text, /Checking the token…/);
+  assert.equal(holdsText(dialog, 'secret-token'), false, 'the token is nowhere in the dialog');
+  assert.equal(channels.channelNotice({ type: 'notice', tone: 'warn', text: 'that does not look like a bot token; copy it from @BotFather' }), true, 'the dialog shows it, no second toast');
+  assert.match(dialog.text, /that does not look like a bot token/);
+  assert.equal(key.disabled, false, 'it can be tried again');
+  assert.equal(channels.channelNotice({ type: 'notice', tone: 'info', text: 'fine' }), false);
+  key.value = '123456:other-token';
+  press(dialog, 'Save token');
+  channels.onTelegram(telegramView());
+  assert.equal(dialog.open, false, 'the dialog closes when the core answers with the new state');
+  assert.equal(channels.channelNotice({ type: 'notice', tone: 'warn', text: 'late' }), false, 'no dialog, so the toast shows it');
+  assert.equal(byClass('bots-note').length, 0);
+});
+
+test('a link code is shown with its instruction, counts down, asks again while open and closes when the contact appears', async (context) => {
+  const { channels, panel, asked, press, dialog } = await paintChannels(context);
+  channels.onTelegram(telegramView({ contacts: [] }));
+  press(panel(), 'Link a contact');
+  assert.deepEqual(asked.at(-1), { type: 'telegramLink' });
+  assert.equal(dialog.open, false, 'the dialog waits for the code');
+  channels.onTelegramLink({ type: 'telegramLink', code: '012345', expiresAt: Date.now() + 600_000 });
+  assert.equal(dialog.open, true);
+  assert.match(dialog.text, /Send \/link 012345 to @octo_bot in Telegram/);
+  assert.match(dialog.text, /The code works for (9:5\d|10:00)/);
+  const asks = () => asked.filter((message) => message.type === 'telegram').length;
+  const before = asks();
+  context.mock.timers.tick(3_000);
+  assert.equal(asks(), before + 1, 'it looks for the new contact while the code is open');
+  channels.onTelegram(telegramView({ contacts: [{ id: 9, name: 'Bia' }] }));
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.children.length, 0, 'the code is not kept in the closed dialog');
+  context.mock.timers.tick(9_000);
+  assert.equal(asks(), before + 1, 'the polling ends with the dialog');
+  channels.onTelegramLink({ type: 'telegramLink', code: '999999', expiresAt: Date.now() + 1 });
+  assert.equal(dialog.open, false, 'a code nobody asked for is ignored');
+});
+
+test('an expired link code says so and stops asking', async (context) => {
+  const { channels, panel, asked, press, dialog } = await paintChannels(context);
+  channels.onTelegram(telegramView({ contacts: [] }));
+  press(panel(), 'Link a contact');
+  channels.onTelegramLink({ type: 'telegramLink', code: '012345', expiresAt: Date.now() - 1 });
+  assert.match(dialog.text, /The code expired\. Close this and make a new one\./);
+  const before = asked.length;
+  context.mock.timers.tick(3_000);
+  assert.equal(asked.length, before, 'no more asks');
+  press(dialog, 'Close');
+  assert.equal(dialog.open, false);
+});
+
+test('the webhook of a bot is off, on with an address to copy, or on without remote access', async (context) => {
+  const { asked, copied, press, dialog } = await paintConnectors(context);
+  const { webhookControl } = await import('../js/webhookview.js');
+  let changes = 0;
+  const changed = () => { changes += 1; };
+  const flip = (root) => {
+    const control = root.all((node) => node.attributes.get('role') === 'switch')[0];
+    control.listeners.get('click')({ currentTarget: control });
+    context.mock.timers.tick(500);
+    return control;
+  };
+  assert.match(webhookControl(null, changed).text, /Save the bot first/);
+  const off = webhookControl(botView({ webhook: null }), changed);
+  assert.equal(off.all((node) => node.tag === 'input').length, 0);
+  assert.equal(flip(off).attributes.get('aria-checked'), 'true');
+  assert.deepEqual(asked.at(-1), { type: 'setBotWebhook', id: 1, action: 'on' });
+  assert.equal(changes, 1, 'the bot is read again to see the address');
+  const on = webhookControl(botView({ webhook: { path: '/hook/abc', url: 'https://x.octo.marujo.dev/hook/abc' } }), changed);
+  const [address] = on.all((node) => node.tag === 'input');
+  assert.equal(address.attributes.get('value'), 'https://x.octo.marujo.dev/hook/abc');
+  assert.equal(address.attributes.has('readonly'), true);
+  press(on, 'Copy');
+  assert.deepEqual(copied, ['https://x.octo.marujo.dev/hook/abc']);
+  flip(on);
+  assert.deepEqual(asked.at(-1), { type: 'setBotWebhook', id: 1, action: 'off' });
+  press(on, 'Rotate token');
+  assert.equal(dialog.open, true);
+  assert.match(dialog.text, /Rotate the webhook token\?/);
+  const before = asked.length;
+  press(dialog, 'Rotate');
+  await settled();
+  assert.deepEqual(asked.at(-1), { type: 'setBotWebhook', id: 1, action: 'rotate' });
+  assert.equal(asked.length, before + 1);
+  const offline = webhookControl(botView({ webhook: { path: '/hook/abc', url: null } }), changed);
+  assert.equal(offline.all((node) => node.tag === 'input').length, 0);
+  assert.match(offline.text, /Start remote access to use webhooks/);
+  const hook = { path: '/hook/abc', url: null };
+  assert.doesNotMatch(webhookControl(botView({ webhook: hook, autonomy: 'folderOnly' }), changed).text, /come from outside/);
+  for (const autonomy of ['askBefore', 'fullAccess']) {
+    assert.match(webhookControl(botView({ webhook: hook, autonomy }), changed).text, /Webhook payloads come from outside\. This bot can act without asking/, autonomy);
+  }
+  assert.doesNotMatch(webhookControl(botView({ webhook: null, autonomy: 'fullAccess' }), changed).text, /come from outside/);
+});
+
+test('turning a webhook on or rotating it shows the token once, with a copy button, and nothing keeps it after the dialog closes', async (context) => {
+  const { dialog, copied, press } = await paintConnectors(context);
+  const { onBotWebhook } = await import('../js/webhookview.js');
+  const holds = (secret) => holdsText(dialog, secret);
+  onBotWebhook({ type: 'botWebhook', id: 1 });
+  onBotWebhook({ type: 'botWebhook', id: 1, token: '' });
+  assert.equal(dialog.open, false, 'no token, no dialog');
+  onBotWebhook({ type: 'botWebhook', id: 1, token: 'tok-1234-secret' });
+  assert.equal(dialog.open, true);
+  assert.match(dialog.text, /Webhook token/);
+  assert.match(dialog.text, /Paste it as the secret in GitHub, or send it as `Authorization: Bearer <token>`\. It is not shown again\./);
+  assert.equal(holds('tok-1234-secret'), true);
+  press(dialog, 'Copy');
+  assert.deepEqual(copied, ['tok-1234-secret']);
+  press(dialog, 'Done');
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.children.length, 0, 'the dialog is emptied');
+  assert.equal(holds('tok-1234-secret'), false);
+});
+
+test('the bot editor has a Triggers section with the schedule, the webhook and the check, and the Channels panel sits under the bot list', () => {
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.match(view, /group\(t\('Triggers'\), triggerControl\(\), source && !editor\.turnOn \? t\('off until you turn it on'\) : null\)/);
+  assert.match(view, /webhookControl\(editor\.bot, \(\) => ask\(editor\.id\)\)/);
+  assert.match(view, /checkControl\(\)\);\n\s*return h\('div', \{ class: 'bots-trigger' \}/);
+  assert.match(view, /form\.checkCommand = event\.target\.value/);
+  assert.match(view, /form\.checkTimeout = event\.target\.value/);
+  assert.match(view, /'data-field': 'check'/);
+  assert.match(view, /'data-field': 'check-timeout'/);
+  assert.match(view, /Exit 0 runs the bot, exit 1 with no error output skips it with no cost, anything else fails\. Runs only in a repository trusted with `octo trust`\./);
+  assert.match(view, /h\('div', \{ class: 'bots-channels' \}, h\('span', \{ class: 'caps' \}, t\('Channels'\)\), channelsPanel\(bots\)\)/);
+  assert.match(view, /send\(botsMessage\(\)\);\n\s*askTelegram\(\);/, 'the Telegram state is asked for with the bots');
+  assert.match(view, /run\.trigger \? h\('span', \{ class: 'bots-run-trigger' \}, triggerText\(run\.trigger\)\) : null/);
+  assert.match(view, /editor\.bot = \{ \.\.\.editor\.bot, webhook: view\.webhook \|\| null \};\n\s*redrawEditor\(\);/, 'the editor shows the address as soon as the core makes it');
+  assert.match(view, /channelsSignature\(\)\]\);/, 'the list repaints when Telegram changes');
+  assert.match(css, /\.bots-channels \{/);
+  assert.match(css, /\.bots-run-trigger \{/);
+  assert.match(css, /\.bots-check-timeout \{/);
+});
+
+test('the triggers and channels are wired to the messages of the core, and a remote computer never shows them', () => {
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  assert.match(main, /case 'botWebhook':\n\s*onBotWebhook\(message\);/);
+  assert.match(main, /case 'telegram':\n\s*onTelegram\(message\);\n\s*renderBots\(\);/);
+  assert.match(main, /case 'telegramLink':\n\s*onTelegramLink\(message\);/);
+  assert.match(view, /if \(remote\(\)\) \{\n\s*if \(painted !== 'remote'\) \{[\s\S]*?Bots belong to each computer/, 'a remote computer shows a note instead of the editor, so no remote change of a check or webhook is possible');
+  assert.match(view, /function ask\(id = null\) \{\n\s*if \(remote\(\)/);
+  const protocol = rust('src/pwa/protocol.rs');
+  for (const type of ['botWebhook', 'telegramLink']) assert.match(protocol, new RegExp(`"type":\\s*"${type}"`), type);
+});
+
+test('the token of Telegram and the token of a webhook are never logged, stored or put into markup', () => {
+  for (const file of ['channelsview.js', 'webhookview.js']) {
+    const source = readFileSync(join(REPO, `desktop/ui/js/${file}`), 'utf8');
+    assert.doesNotMatch(source, /console\./, file);
+    assert.doesNotMatch(source, /localStorage|sessionStorage|storage\./, file);
+    assert.doesNotMatch(source, /innerHTML|html:/, file);
+  }
+  const channels = readFileSync(join(REPO, 'desktop/ui/js/channelsview.js'), 'utf8');
+  assert.match(channels, /send\(setTelegramTokenMessage\(refs\.key\.value\.trim\(\)\)\);\n\s*refs\.key\.value = '';/);
+  assert.match(channels, /type: 'password'/);
+  assert.doesNotMatch(channels, /flow\.(token|key|secret)\b|store\.(token|key)/, 'the token is not kept in the state');
+  const webhook = readFileSync(join(REPO, 'desktop/ui/js/webhookview.js'), 'utf8');
+  assert.match(webhook, /dialog\.addEventListener\('close', \(\) => dialog\.replaceChildren\(\), \{ once: true \}\);/);
+  assert.doesNotMatch(webhook, /store|window\.|globalThis/, 'no module state holds the token');
+});
+
+test('the triggers and the Telegram panel are in Portuguese, including the messages of the core', async () => {
+  const { PT, HUB, translateHub } = await import('../js/i18n.js');
+  for (const file of ['channels.js', 'channelsview.js', 'webhookview.js', 'bots.js']) {
+    const source = readFileSync(join(REPO, `desktop/ui/js/${file}`), 'utf8');
+    for (const [, key] of source.matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)) assert.ok(Object.hasOwn(PT, key), `no Portuguese for: ${key}`);
+  }
+  const bots = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8').split('function triggerControl() {')[1].split('function capControl() {')[0];
+  for (const [, key] of bots.matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)) assert.ok(Object.hasOwn(PT, key), `no Portuguese for: ${key}`);
+  assert.equal(PT.Triggers, 'Gatilhos');
+  assert.equal(PT['Check script'], 'Script de verificação');
+  assert.equal(PT['Rotate the webhook token?'], 'Trocar o token do webhook?');
+  for (const message of [
+    'the check of a bot can only be set or changed on this computer, not from a phone or another device',
+    'the command of the check can have up to 1024 characters',
+    'the timeout of the check is between 1 and 600 seconds',
+    'write the command of the check',
+    'Check found nothing new',
+    'that does not look like a bot token; copy it from @BotFather',
+    'set the bot token first: octo channel telegram set-token',
+    'that contact is not linked',
+    'too many linked contacts; remove one first',
+    'turn the Telegram channel on first: octo channel telegram on',
+    'the webhook of that bot is already on; rotate it to get a new token',
+    'turn a webhook on or rotate its token on the computer; a phone can only turn it off',
+    'set the Telegram token and make link codes on the computer; a phone cannot do it',
+  ]) {
+    assert.ok(HUB.some(([pattern]) => pattern.test(message)), message);
+    assert.notEqual(translateHub('pt-BR', message), message, message);
+  }
+  const core = rust('src/botcheck.rs') + rust('src/channels.rs') + rust('src/telegram.rs') + rust('src/pwa/actions.rs') + rust('src/bots.rs');
+  for (const text of ['that contact is not linked', 'too many linked contacts; remove one first', 'the check of a bot can only be set or changed on this computer', 'the webhook of that bot is already on; rotate it to get a new token']) assert.ok(core.includes(text), `the core no longer says: ${text}`);
+});
+
+test('the desktop and the site copy of the app stay identical for the triggers and channels', () => {
+  const same = (path) => assert.equal(readFileSync(join(REPO, 'desktop/ui', path), 'utf8'), readFileSync(join(REPO, 'site-next/app/ui', path), 'utf8'), path);
+  for (const path of ['js/bots.js', 'js/botsview.js', 'js/channels.js', 'js/channelsview.js', 'js/webhookview.js', 'js/main.js', 'js/i18n.js', 'styles.css']) same(path);
+});
+
+const TEMPLATES = [
+  { id: 'pr', name: 'PR review digest', category: 'engineering', description: 'Lists the open pull requests.', instructions: 'Do the digest.', schedule: { kind: 'weekdays', days: [1, 2, 3, 4, 5], at: 540 }, autonomy: 'askBefore', connectors: ['github'], avatarSeed: 'pr-digest', avatarColor: '#3b93f0' },
+  { id: 'logs', name: 'Log watcher', category: 'ops', description: 'Reads the logs.', instructions: 'Watch.', schedule: null, autonomy: 'folderOnly', connectors: [], avatarSeed: 'logs', avatarColor: '#f0a53b' },
+  { id: 'papers', name: 'Paper reader', category: 'research', description: 'Reads papers.', instructions: 'Read.', schedule: { kind: 'every', hours: 6 }, autonomy: 'fullAccess', connectors: [], avatarSeed: 'papers', avatarColor: '#8b5cf6' },
+];
+
+test('the template messages have the shape of the core and the sentence is bounded', async () => {
+  const bots = await import('../js/bots.js');
+  assert.deepEqual(bots.botTemplatesMessage(), { type: 'botTemplates' });
+  assert.deepEqual(bots.draftFromSentenceMessage(' watch my PRs ', ' /w ', 'claude'), { type: 'draftFromSentence', sentence: 'watch my PRs', folder: '/w', agent: 'claude' });
+  assert.equal(bots.MAX_SENTENCE, 1000);
+  assert.equal(bots.validateSentence('', '/w').field, 'sentence');
+  assert.equal(bots.validateSentence('x'.repeat(1001), '/w').field, 'sentence');
+  assert.equal(bots.validateSentence('x'.repeat(1000), '/w'), null);
+  assert.equal(bots.validateSentence('watch', '  ').field, 'folder');
+  assert.deepEqual(bots.templatesOf({ templates: [TEMPLATES[0], null] }), [TEMPLATES[0]]);
+  assert.deepEqual(bots.templatesOf(null), []);
+});
+
+test('the gallery filters by category and by search, and counts each category', async () => {
+  const bots = await import('../js/bots.js');
+  assert.deepEqual(bots.categoryCounts(TEMPLATES).map((entry) => [entry.category, entry.count]), [['all', 3], ['engineering', 1], ['ops', 1], ['research', 1]]);
+  assert.equal(bots.filterTemplates(TEMPLATES, 'all', '').length, 3);
+  assert.deepEqual(bots.filterTemplates(TEMPLATES, 'ops', '').map((one) => one.id), ['logs']);
+  assert.deepEqual(bots.filterTemplates(TEMPLATES, 'all', ' PAPER ').map((one) => one.id), ['papers']);
+  assert.deepEqual(bots.filterTemplates(TEMPLATES, 'ops', 'paper'), []);
+  assert.equal(bots.templateWhen(TEMPLATES[0].schedule), 'Weekdays 9:00');
+  assert.equal(bots.templateWhen(null), 'Manual');
+  assert.equal(bots.templateWhen(TEMPLATES[2].schedule), 'Every 6h');
+  assert.equal(bots.templateAutonomy('askBefore'), 'Asks before acting');
+});
+
+test('a template opens the review form with the folder empty and the schedule filled in', async () => {
+  const bots = await import('../js/bots.js');
+  const form = bots.formFromTemplate(TEMPLATES[0], 'claude');
+  assert.deepEqual([form.name, form.folder, form.autonomy, form.connectors, form.scheduled], ['PR review digest', '', 'askBefore', ['github'], true]);
+  assert.equal(bots.validateForm(form, []).field, 'folder');
+  assert.equal(bots.formFromTemplate(TEMPLATES[1], 'claude').scheduled, false);
+});
+
+test('a bot saved from a template or a sentence starts off unless it is turned on after saving', async () => {
+  const bots = await import('../js/bots.js');
+  const avatar = { seed: 'pr-digest', color: '#3b93f0', style: 'flat' };
+  const off = bots.afterSaveMessages(9, { pause: true, avatar });
+  assert.deepEqual(off.map((message) => message.type), ['pauseBot', 'setBotAvatar']);
+  assert.equal(off[0].id, 9);
+  const on = bots.afterSaveMessages(9, { pause: false, avatar });
+  assert.deepEqual(on.map((message) => message.type), ['setBotAvatar']);
+  assert.equal(on[0].seed, 'pr-digest');
+});
+
+test('a bot saved off is one saveBot with off, and an older remote computer still gets the pause after', async () => {
+  const bots = await import('../js/bots.js');
+  const form = bots.formOf(botView());
+  assert.equal(bots.saveBotMessage(form, true).off, true);
+  assert.equal(bots.saveBotMessage(form).off, false);
+  assert.equal(bots.saveOffCapable('0.2.50', false), true, 'this computer always answers');
+  assert.equal(bots.saveOffCapable('0.2.63', true), true);
+  assert.equal(bots.saveOffCapable('0.2.62', true), false);
+  assert.equal(bots.saveOffCapable(undefined, true), false);
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  assert.match(view, /const off = Boolean\(editor\.source\) && !editor\.turnOn;\n\s*const atomic = saveOffCapable\(state\.version, remote\(\)\);/);
+  assert.match(view, /pause: off && !atomic/);
+  assert.match(view, /saveBotMessage\(form, off && atomic\)/);
+});
+
+test('the describe dialog goes from input to thinking to a draft or an error', async () => {
+  const bots = await import('../js/bots.js');
+  const start = bots.newDescribe('/w', 'claude');
+  assert.equal(start.status, 'input');
+  assert.equal(bots.describeReply(start, { type: 'botDraft', draft: {}, notes: [] }), start);
+  const thinking = bots.describeAsk({ ...start, sentence: 'watch my PRs' });
+  assert.equal(thinking.status, 'thinking');
+  const draft = bots.describeReply(thinking, { type: 'botDraft', draft: { name: 'PRs' }, notes: ['Check the schedule'] });
+  assert.deepEqual([draft.status, draft.draft.name, draft.notes], ['draft', 'PRs', ['Check the schedule']]);
+  const failed = bots.describeReply(thinking, { type: 'notice', tone: 'error', text: 'claude: the engine failed' });
+  assert.deepEqual([failed.status, failed.problem, failed.sentence], ['error', 'claude: the engine failed', 'watch my PRs']);
+  for (const text of ['the agent did not answer with a bot description', 'Another draft is still being written. Try again in a moment.', 'describe the bot you want in a sentence', 'claude did not answer within 60 s']) {
+    assert.equal(bots.describeReply(thinking, { type: 'notice', tone: 'warn', text }).status, 'error', text);
+  }
+  for (const text of ['that session no longer exists', 'there is already a bot with that name']) {
+    assert.equal(bots.describeReply(thinking, { type: 'notice', tone: 'warn', text }), thinking, text);
+  }
+  assert.equal(bots.describeReply(thinking, { type: 'notice', tone: 'info', text: 'x' }), thinking);
+  assert.equal(bots.describeTimeout(thinking).status, 'error');
+  assert.equal(bots.describeTimeout(draft), draft);
+  assert.equal(bots.DRAFT_WAIT_MS, 90_000);
+});
+
+test('the templates, the describe dialog and the New bot menu are wired and say what a draft costs', () => {
+  const view = readFileSync(join(REPO, 'desktop/ui/js/botsview.js'), 'utf8');
+  const main = readFileSync(join(REPO, 'desktop/ui/js/main.js'), 'utf8');
+  const css = readFileSync(join(REPO, 'desktop/ui/styles.css'), 'utf8');
+  assert.match(main, /case 'botTemplates':\n\s*onBotTemplates\(message\);/);
+  assert.match(main, /case 'botDraft':\n\s*onBotDraft\(message\);/);
+  assert.match(view, /Each draft uses one call to the chosen agent\./);
+  assert.match(view, /afterSaveMessages\(view\.id, done\)/);
+  assert.match(view, /send\(botTemplatesMessage\(\)\)/);
+  assert.match(view, /openMenu\(anchor, newBotItems\(\), false/);
+  for (const rule of ['\\.tpl-grid', '\\.tpl-card', '\\.describe-dialog::backdrop', '\\.describe-error', '\\.menu\\.bots-new-menu', '\\.bots-source']) assert.match(css, new RegExp(rule));
+  assert.match(css, /\.tpl-grid \{[^}]*repeat\(3, minmax\(0, 1fr\)\)/);
+  assert.equal(describeEngineCalls(view), 3, 'the input, thinking and error states carry the note');
+});
+
+function describeEngineCalls(view) {
+  return (view.match(/engineNote\(\)/g) || []).length;
+}
+
+test('the new strings have Portuguese and the engine note is translated', async () => {
+  const { PT } = await import('../js/i18n.js');
+  assert.equal(PT['Each draft uses one call to the chosen agent.'], 'Cada rascunho usa uma chamada ao agente escolhido.');
+  for (const text of ['Use template', 'Describe it', 'Draft it', 'Edit and save', 'Turn on after saving', 'No apps needed', 'Could not draft the bot. Nothing was created.']) assert.ok(Object.hasOwn(PT, text), text);
 });
 
 test('diff positions follow colored hunks, no-index new files and patch boundaries', async () => {

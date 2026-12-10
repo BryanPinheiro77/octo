@@ -469,6 +469,17 @@ orkai sessions · orkai home
 orkai trust [-C folder]          lets agents in the repository's worktrees run its .orkai.json test
 orkai update                     downloads and installs the newest build
 orkai spend [--today|--days N|--from D --to D|--all] [--json]   what the agents spent, priced at API rates
+orkai bot list|show <id>         the bots (agents with memory that run by hand or on a schedule), with their history
+orkai bot add <name> -C <folder> -i <text> [--daily HH:MM|--weekdays mon,fri --at HH:MM|--every H] [--autonomy folder|ask|full] [--cap USD]   creates a bot
+orkai bot edit <id> [flags]      changes only what is given · orkai bot rm <id> deletes it with its memory
+orkai bot run|pause|resume <id>  runs it now · stops its schedules · lets it run again (also after its daily cap)
+orkai bot approve|deny <id>      answers a bot that waits for permission (autonomy ask)
+orkai bot chat <id> <message>    talks to a bot: prints its reply (it keeps its memory, autonomy, cap and the same agent session)
+orkai bot chat <id> --history [--limit N]|--clear   reads or forgets the conversation
+orkai bot avatar <id> [--seed S] [--color #hex|--no-color] [--style flat|plush]   changes the mascot of a bot
+orkai group add <name> -b <bot ids> [--lead <id>] [-i text]   groups bots · orkai group list|show|edit|rm|archive|restore <id>
+orkai group say <id> <message>   `@name` sends to one bot, `@everyone` (or `@todos`) to all; with no mention the lead picks who answers and a coordinator line shows the choice
+orkai group history <id> [--limit N] · orkai group clear <id>   reads or forgets the conversation (2 bots work at once, up to 8 hand-offs per request)
 orkai mcp                        serves orkai to an agent over MCP (see below)
 orkai serve                      runs the server until stopped, with no desktop (see Run Octo on a server)
 orkai pwa [--tunnel cloudflare|tailscale]   turns on the orkai PWA and prints the QR code
@@ -480,7 +491,7 @@ not run) or the array of replies that holds a warning or error notice (it ran an
 
 ### Running a command on another Octo (`--device`)
 
-Any command that works on agents, sessions, routines, profiles, views, the trash, search or folders takes
+Any command that works on agents, sessions, routines, bots, profiles, views, the trash, search or folders takes
 `--device <name or id>` and runs on that device instead of this computer: another computer's Octo added by link or a
 Linux server added over ssh (see `octo device list`). It uses the same encrypted link as the Devices screen and prints
 the reply exactly like a local run, including `--json` and the exit code. An offline device fails after 5 seconds; give
