@@ -409,6 +409,13 @@ fn start_launches_an_agent_that_agent_stop_then_stops() {
     assert_eq!((record.kind, record.session.as_str()), (AgentKind::Terminal, "default"));
     let named = started.iter().find(|reply| reply["type"] == "started").expect("--json names the new agent");
     assert_eq!(named["agent"], record.id);
+    // Start records the agent before its detached holder publishes the runtime.
+    // Wait for that readiness signal instead of racing Stop against cold startup.
+    let until = Instant::now() + Duration::from_secs(30);
+    while fx.store.read_runtime(record.id).unwrap().is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(fx.store.read_runtime(record.id).unwrap().is_some(), "the holder did not become ready");
     let stopped = succeeds(&fx, &["agent", "stop", &record.id.to_string()]);
     assert!(stopped.iter().all(|reply| reply["tone"] != "error"), "{stopped:?}");
 }
