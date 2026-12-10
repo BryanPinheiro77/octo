@@ -7420,3 +7420,66 @@ test('diff positions distinguish header-like code and decode deleted paths', asy
     null, null, null, null, { path: 'olá.txt', line: 1, old: true },
   ]);
 });
+
+test('review calls finish, expire, reject on link loss and ignore late replies', async () => {
+  const source = rust('desktop/ui/js/transport.js').replace(/^import .*;\n/gm, '').replace(/export /g, '');
+  const timers = new Map();
+  const sent = [];
+  let nextTimer = 0;
+  let sendError = null;
+  const api = runInNewContext(`${source}\n({ call, receiveCall, connect });`, {
+    t: (text) => text,
+    window: { __TAURI__: { core: {
+      invoke: (command, args) => {
+        if (sendError) throw new Error(sendError);
+        sent.push({ command, args });
+        return Promise.resolve();
+      },
+      Channel: class {},
+    } } },
+    setTimeout: (fn, ms) => { assert.equal(ms, 120_000); timers.set(++nextTimer, fn); return nextTimer; },
+    clearTimeout: (id) => timers.delete(id),
+  });
+  let pending = api.call({ type: 'reviewNotes' });
+  let id = sent.at(-1).args.message.id;
+  assert.equal(api.receiveCall({ type: 'link', url: 'https://example.test/code' }), false);
+  assert.equal(timers.size, 1, 'a LinkAt URL is not a connection-state change');
+  assert.equal(api.receiveCall({ type: 'link', phase: 'live' }), false);
+  assert.equal(timers.size, 1);
+  api.receiveCall({ type: 'reply', id, message: { type: 'notice', tone: 'success' } });
+  api.receiveCall({ type: 'done', id });
+  assert.equal((await pending)[0].tone, 'success');
+  assert.equal(timers.size, 0);
+
+  pending = api.call({ type: 'reviewNotes' });
+  id = sent.at(-1).args.message.id;
+  let rejected = assert.rejects(pending, /timed out.*check the agent/);
+  timers.values().next().value();
+  await rejected;
+  assert.equal(timers.size, 0);
+  assert.equal(api.receiveCall({ type: 'done', id }), false);
+
+  const first = api.call({ type: 'reviewNotes' });
+  const second = api.call({ type: 'reviewNotes' });
+  const failures = [first, second].map((promise) => assert.rejects(promise, /connection changed/));
+  assert.equal(api.receiveCall({ type: 'link', phase: 'offline' }), false);
+  await Promise.all(failures);
+  assert.equal(timers.size, 0);
+
+  pending = api.call({ type: 'reviewNotes' });
+  rejected = assert.rejects(pending, /connection changed/);
+  await api.connect(() => {}, 'another-device');
+  await rejected;
+  assert.equal(timers.size, 0);
+
+  sendError = 'send failed';
+  await assert.rejects(api.call({ type: 'reviewNotes' }), /send failed/);
+  assert.equal(timers.size, 0);
+});
+
+test('the demo review warning is translated into Portuguese', async () => {
+  const { translateHub } = await import('../js/i18n.js');
+  const text = 'This demo does not send review notes. Use the desktop app to send them to an agent.';
+  assert.equal(translateHub('pt-BR', text), 'Esta demonstração não envia notas de revisão. Use o app desktop para enviá-las a um agente.');
+  assert.equal(translateHub('en', text), text);
+});

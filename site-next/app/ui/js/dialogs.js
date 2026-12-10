@@ -7,6 +7,7 @@ import { call } from './transport.js';
 
 let menuClosing = null;
 let menuOnClose = null;
+let diffReviewOpen = false;
 
 function open(title, body, actions) {
   const dialog = $('dialog');
@@ -146,14 +147,18 @@ function diffLine(line, style) {
 
 export function showDiff(message) {
   const dialog = $('dialog');
+  // Diff requests can finish out of order; never replace an open review draft.
+  if (diffReviewOpen && dialog.open) return;
   const lines = message.text.split('\n').slice(0, DIFF_LINES);
   const positions = diffPositions(lines);
   const style = { color: null, bold: false, dim: false };
+  let focusedLine = positions.findIndex(Boolean);
+  const addressable = positions.flatMap((position, index) => position ? [index] : []);
   const shown = lines.map((line, index) => {
     const node = diffLine(line, style);
     if (positions[index]) {
       node.dataset.index = index;
-      node.tabIndex = 0;
+      node.tabIndex = index === focusedLine ? 0 : -1;
       node.setAttribute('role', 'button');
       node.setAttribute('aria-label', t('Add a note on {path}:{line}', positions[index]));
     }
@@ -179,7 +184,7 @@ export function showDiff(message) {
       if (!reply.some((item) => item.type === 'notice' && item.tone === 'success')) throw new Error(t('The agent did not accept the review notes.'));
       notes.clear();
       summary.value = '';
-      close();
+      if (dialog.contains(summary)) close();
     } catch (err) {
       error.textContent = String(err);
     } finally {
@@ -188,15 +193,22 @@ export function showDiff(message) {
     }
   } }, '');
   function update() {
-    submit.textContent = t('Send {count} notes to the agent', { count: notes.size });
+    submit.textContent = notes.size ? t('Send {count} notes to the agent', { count: notes.size }) : t('Send observation');
     summary.disabled = sending;
     submit.disabled = sending || !!editor || (!notes.size && !summary.value.trim());
+  }
+  function focusLine(index) {
+    if (focusedLine >= 0) shown[focusedLine].tabIndex = -1;
+    focusedLine = index;
+    shown[index].tabIndex = 0;
+    shown[index].focus();
   }
   function cancelEditor() {
     if (!editor) return;
     const index = editor.index;
     editor.node.remove();
     editor = null;
+    focusLine(index);
     if (notes.has(index)) notes.get(index).node.hidden = false;
     update();
   }
@@ -206,6 +218,7 @@ export function showDiff(message) {
       editor.field.focus();
       return;
     }
+    focusLine(index);
     const saved = notes.get(index);
     if (saved) saved.node.hidden = true;
     const field = h('textarea', { class: 'field', rows: '3', 'aria-label': t('Line note'), placeholder: t('Line note') });
@@ -260,9 +273,16 @@ export function showDiff(message) {
     if (line) edit(Number(line.dataset.index));
   });
   body.addEventListener('keydown', (event) => {
-    if (event.target.matches('.diff-line[data-index]') && (event.key === 'Enter' || event.key === ' ')) {
+    if (!event.target.matches('.diff-line[data-index]')) return;
+    const index = Number(event.target.dataset.index);
+    const at = addressable.indexOf(index);
+    if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      edit(Number(event.target.dataset.index));
+      edit(index);
+    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      const to = event.key === 'Home' ? 0 : event.key === 'End' ? addressable.length - 1 : Math.max(0, Math.min(addressable.length - 1, at + (event.key === 'ArrowDown' ? 1 : -1)));
+      focusLine(addressable[to]);
     }
   });
   summary.addEventListener('input', update);
@@ -287,8 +307,10 @@ export function showDiff(message) {
     message.truncated || message.text.split('\n').length > DIFF_LINES ? h('span', { class: 'detail-note' }, t('The diff is too long to show whole; the rest is on the branch.')) : null,
     summary, error, discard,
   ], [h('button', { class: 'button', type: 'button', onclick: requestClose }, t('Close')), submit]);
+  diffReviewOpen = true;
   dialog.addEventListener('cancel', cancel);
   dialog.addEventListener('close', () => {
+    diffReviewOpen = false;
     dialog.classList.remove('wide');
     dialog.removeEventListener('cancel', cancel);
   }, { once: true });

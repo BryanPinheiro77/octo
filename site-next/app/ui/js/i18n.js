@@ -9,6 +9,10 @@ export const LANGUAGES = [
 ];
 
 export const PT = {
+  'Send observation': 'Enviar observação',
+  'The connection changed. Review notes were kept; check the agent before retrying.': 'A conexão mudou. As notas foram mantidas; confira o agente antes de tentar novamente.',
+  'The review response timed out. Notes were kept; check the agent before retrying.': 'O tempo de resposta da revisão esgotou. As notas foram mantidas; confira o agente antes de tentar novamente.',
+
   'Add a note on {path}:{line}': 'Adicionar nota em {path}:{line}',
   Discard: 'Descartar',
   'General observation': 'Observação geral',
@@ -1399,6 +1403,8 @@ export const PT = {
 const CONTINUED_ACTIONS = { merge: 'faça o merge', commit: 'faça o commit', 'open the pull request': 'abra o pull request' };
 
 export const HUB = [
+  [/^This demo does not send review notes\. Use the desktop app to send them to an agent\.$/, () => 'Esta demonstração não envia notas de revisão. Use o app desktop para enviá-las a um agente.'],
+
   [/^there are no review notes or general observation to send$/, () => 'não há notas de revisão nem observação geral para enviar'],
   [/^send at most (\d+) review notes$/, ([, n]) => `envie no máximo ${n} notas de revisão`],
   [/^the general observation exceeds (\d+) characters$/, ([, n]) => `a observação geral excede ${n} caracteres`],
