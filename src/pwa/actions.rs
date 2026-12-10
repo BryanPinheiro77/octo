@@ -2044,13 +2044,31 @@ fn review_notes(
         Some(worktree) => Ok(worktree.branch.clone()),
         None => worktree::folder(&record.cwd).map(|folder| folder.branch).map_err(|err| err.to_string()),
     };
-    let result = branch
-        .and_then(|branch| crate::review::notes_task(&branch, &notes, &summary))
-        .and_then(|text| queue::enqueue(hub, reply, agent, &text, true));
-    match result {
-        Ok(()) => notice(reply, Tone::Success, format!("sent {} notes to {}", notes.len(), record.name)),
-        Err(err) => notice(reply, Tone::Warn, err),
-    }
+    let text = match branch.and_then(|branch| crate::review::notes_task(&branch, &notes, &summary)) {
+        Ok(text) => text,
+        Err(err) => return notice(reply, Tone::Warn, err),
+    };
+    let (hub, reply) = (Arc::clone(hub), reply.clone());
+    spawn("octo-review-notes", move || {
+        // enqueue may retain a sender on its delivery thread. Wait for that sender
+        // to close before acknowledging, so a later delivery failure cannot follow
+        // a success that already made the client discard its draft.
+        let (delivery, events) = mpsc::channel();
+        let result = queue::enqueue(&hub, &delivery, agent, &text, true);
+        drop(delivery);
+        let mut failed = result.is_err();
+        for event in events {
+            if matches!(&event, Event::Reply(BridgeMsg::Notice { tone: Tone::Warn | Tone::Error, .. })) {
+                failed = true;
+            }
+            let _ = reply.send(event);
+        }
+        if let Err(err) = result {
+            notice(&reply, Tone::Warn, err);
+        } else if !failed {
+            notice(&reply, Tone::Success, format!("sent {} notes to {}", notes.len(), record.name));
+        }
+    });
 }
 
 fn merge(hub: &Arc<Hub>, agent: AgentId, reply: &Sender<Event>) {

@@ -5265,6 +5265,59 @@ mod tests {
         assert!(wait_until(30, || !fx.hub.inner().watching), "a queue that can never drain does not keep the loop");
     }
 
+    fn review_message(fx: &QueueFixture) -> PhoneMsg {
+        let mut inner = fx.hub.inner();
+        inner.agents.get_mut(&fx.id).unwrap().record.worktree = Some(Worktree {
+            repo: fx.dir.clone(),
+            path: fx.dir.clone(),
+            source: fx.dir.clone(),
+            branch: "review-branch".into(),
+            base: "HEAD".into(),
+            base_branch: None,
+        });
+        PhoneMsg::ReviewNotes { agent: fx.id, notes: Vec::new(), summary: "review the changes".into() }
+    }
+
+    fn review_replies(fx: &QueueFixture) -> Vec<BridgeMsg> {
+        let (reply, replies) = std::sync::mpsc::channel();
+        crate::pwa::actions::handle(&fx.hub, review_message(fx), &reply);
+        drop(reply);
+        let mut result = Vec::new();
+        loop {
+            match replies.recv_timeout(HEARD_WITHIN) {
+                Ok(Event::Reply(message)) => result.push(message),
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return result,
+                Err(err) => panic!("review never completed: {err}"),
+            }
+        }
+    }
+
+    #[test]
+    fn review_notes_acknowledge_delivery_or_storage_and_never_success_after_a_failed_delivery() {
+        let busy = QueueFixture::new("review-busy", AgentKind::Claude);
+        busy.status(AgentState::Working, now_ms() - 60_000, false);
+        assert!(matches!(review_replies(&busy).as_slice(), [BridgeMsg::Notice { tone: Tone::Success, .. }]));
+        assert_eq!(busy.waiting().len(), 3);
+        assert!(busy.waiting()[2].contains("General observation:\nreview the changes"));
+        assert!(busy.quiet());
+
+        let free = QueueFixture::new("review-free", AgentKind::Claude);
+        assert!(matches!(review_replies(&free).as_slice(), [BridgeMsg::Notice { tone: Tone::Success, .. }]));
+        assert!(free.typed()[0].contains("review the changes"));
+        assert_eq!(free.waiting(), ["first", "second"]);
+
+        let failed = QueueFixture::new("review-failed", AgentKind::Claude);
+        let (link, conn, arrived) = closing_link();
+        failed.hub.inner().agents.get_mut(&failed.id).unwrap().link = link;
+        thread::spawn(move || {
+            arrived.recv_timeout(HEARD_WITHIN).unwrap();
+            conn.close();
+        });
+        let replies = review_replies(&failed);
+        assert!(matches!(replies.as_slice(), [BridgeMsg::Notice { tone: Tone::Warn, .. }]), "{replies:?}");
+    }
+
     #[test]
     fn a_free_agent_gets_the_message_now_and_a_busy_one_queues_it_even_if_the_sender_thought_otherwise() {
         let fx = QueueFixture::new("now-state", AgentKind::Claude);

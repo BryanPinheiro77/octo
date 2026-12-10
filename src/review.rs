@@ -35,7 +35,7 @@ pub fn notes_task(branch: &str, notes: &[DiffNote], summary: &str) -> Result<Str
         notes.sort_by_key(|note| note.line);
         task.push_str(&format!("\n{path}\n"));
         for note in notes {
-            let removed = if note.old { " (removida)" } else { "" };
+            let removed = if note.old { " (removed)" } else { "" };
             task.push_str(&format!("{path}:{}{removed}\n", note.line));
             if !note.quote.is_empty() {
                 task.push_str(&format!("> {}\n", note.quote));
@@ -44,9 +44,9 @@ pub fn notes_task(branch: &str, notes: &[DiffNote], summary: &str) -> Result<Str
         }
     }
     if !summary.trim().is_empty() {
-        task.push_str(&format!("\nObservação geral:\n{summary}\n"));
+        task.push_str(&format!("\nGeneral observation:\n{summary}\n"));
     }
-    task.push_str("\nResolva cada nota, rode os testes e me diga o que mudou.");
+    task.push_str("\nResolve each note, run the tests and tell me what changed.");
     if task.chars().count() > MAX_QUEUED_CHARS {
         return Err(format!("the review task exceeds {MAX_QUEUED_CHARS} characters; shorten it or send fewer notes"));
     }
@@ -67,14 +67,14 @@ mod tests {
         assert!(task.find("a.rs:3").unwrap() < task.find("a.rs:8").unwrap());
         assert!(task.find("a.rs:8").unwrap() < task.find("b.rs:2").unwrap());
         assert!(task.contains("> quoted code\nfix this"));
-        assert!(task.contains("Observação geral:\noverall"));
+        assert!(task.contains("General observation:\noverall"));
     }
 
     #[test]
     fn marks_removed_lines_and_accepts_summary_alone() {
         let mut removed = note("a.rs", 4);
         removed.old = true;
-        assert!(notes_task("branch", &[removed], "").unwrap().contains("a.rs:4 (removida)"));
+        assert!(notes_task("branch", &[removed], "").unwrap().contains("a.rs:4 (removed)"));
         assert!(notes_task("branch", &[], "check this").unwrap().contains("check this"));
         assert!(notes_task("branch", &[], " \n").is_err());
     }
