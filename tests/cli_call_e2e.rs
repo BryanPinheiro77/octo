@@ -397,12 +397,21 @@ fn skill_run_race_and_start_refuse_what_cannot_start() {
 #[test]
 fn start_launches_an_agent_that_agent_stop_then_stops() {
     let fx = fixture();
-    let started = succeeds(&fx, &["start", "-C", &fx.work(), "-k", "terminal", "-s", "default", "sleep"]);
+    let mut config = written_config(&fx);
+    config["shell"] = json!(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" });
+    fsutil::write_json_atomic(&fx.store.home().config_file(), &config).unwrap();
+    let task = if cfg!(windows) { "ping -n 60 127.0.0.1 >nul" } else { "sleep 60" };
+    let started = succeeds(&fx, &["start", "-C", &fx.work(), "-k", "terminal", "-s", "default", task]);
     assert!(notice_text(&started).contains("started"), "{started:?}");
     let record = fx.store.list_agents().unwrap().pop().expect("the agent was recorded");
     assert_eq!((record.kind, record.session.as_str()), (AgentKind::Terminal, "default"));
     let named = started.iter().find(|reply| reply["type"] == "started").expect("--json names the new agent");
     assert_eq!(named["agent"], record.id);
+    let until = Instant::now() + Duration::from_secs(20);
+    while fx.store.read_runtime(record.id).unwrap().is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(fx.store.read_runtime(record.id).unwrap().is_some(), "the holder is ready before stopping it");
     let stopped = succeeds(&fx, &["agent", "stop", &record.id.to_string()]);
     assert!(stopped.iter().all(|reply| reply["tone"] != "error"), "{stopped:?}");
 }
