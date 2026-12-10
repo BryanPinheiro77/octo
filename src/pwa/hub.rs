@@ -5272,10 +5272,10 @@ mod tests {
     #[test]
     fn review_comments_are_fetched_on_demand_queued_once_and_sent_to_a_free_agent() {
         let gh = Gh::saying(
-            r#"{"data":{"repository":{"pullRequest":{
-            "reviewThreads":{"nodes":[{"isResolved":false,"isOutdated":false,"path":"a.rs","line":7,
+            r#"{"data":{"repository":{"pullRequest":{"state":"OPEN",
+            "reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[{"isResolved":false,"isOutdated":false,"path":"a.rs","line":7,
                 "comments":{"nodes":[{"author":{"login":"reviewer"},"body":"Fix the missing case"}]}}]},
-            "reviews":{"nodes":[]}
+            "reviews":{"nodes":[],"pageInfo":{"hasNextPage":false}}
         }}}}"#,
         );
         let fx = QueueFixture::with_runner("pr-comments", AgentKind::Claude, gh.clone());
@@ -5339,7 +5339,7 @@ mod tests {
         assert!(matches!(&request()[..], [BridgeMsg::Notice { tone: Tone::Success, .. }]));
         assert_eq!(fx.typed(), [delivered], "a full queue does not block immediate delivery");
         assert_eq!(fx.waiting().len(), queue::MAX_QUEUED);
-        gh.says(r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]},"reviews":{"nodes":[]}}}}}"#);
+        gh.says(r#"{"data":{"repository":{"pullRequest":{"state":"OPEN","reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[]},"reviews":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}"#);
         assert!(
             matches!(&request()[..], [BridgeMsg::Notice { tone: Tone::Info, text }] if text == "no open review comments on PR #42")
         );
