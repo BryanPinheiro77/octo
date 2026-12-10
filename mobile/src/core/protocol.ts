@@ -45,6 +45,7 @@ export type AgentView = {
   lastTurn: number | null;
   branch: string | null;
   exit: string | null;
+  notes?: string[];
   changes?: ChangeCount | null;
   test?: TestState | null;
   subagents?: SubagentView[];
@@ -264,6 +265,125 @@ export type OrchestratorView = {
   problem: string | null;
 };
 
+export type BotAutonomy = 'folderOnly' | 'askBefore' | 'fullAccess';
+export type BotRunResult = 'running' | 'done' | 'passed' | 'testsFailed' | 'failed' | 'skippedRunning' | 'skippedCap' | 'skippedCheck';
+export type BotSchedule = { kind: 'daily'; at: number } | { kind: 'weekdays'; days: number[]; at: number } | { kind: 'every'; hours: number };
+export type BotTriggers = { manual: boolean; schedules: BotSchedule[] };
+export type BotRunTrigger = 'manual' | 'schedule' | 'webhook' | 'telegram';
+export type BotCheck = { command: string; timeoutSecs: number };
+export type BotWebhook = { path: string; url?: string | null };
+
+export type BotRun = {
+  at: number;
+  agent?: number | null;
+  result: BotRunResult;
+  trigger?: BotRunTrigger | null;
+  note: string;
+  ended?: number | null;
+  duration?: number | null;
+  summary: string;
+  cost?: number | null;
+  unpriced: boolean;
+};
+
+export type TemplateCategory = 'engineering' | 'ops' | 'research' | 'personal';
+export type Template = {
+  id: string;
+  name: string;
+  category: TemplateCategory;
+  description: string;
+  instructions: string;
+  schedule?: BotSchedule | null;
+  autonomy: BotAutonomy;
+  connectors: string[];
+  avatarSeed: string;
+  avatarColor: string;
+};
+export type BotDraftBody = {
+  name: string;
+  instructions: string;
+  agent: AgentKind;
+  model?: string | null;
+  effort?: string | null;
+  folder: string;
+  memory?: boolean;
+  autonomy: BotAutonomy;
+  triggers: BotTriggers;
+  connectors?: string[];
+  dailyCap?: number | null;
+  missed?: string;
+  check?: BotCheck | null;
+};
+
+export type BotView = {
+  id: number;
+  name: string;
+  instructions: string;
+  agent: AgentKind;
+  model?: string | null;
+  folder: string;
+  autonomy: BotAutonomy;
+  effectiveAutonomy: BotAutonomy;
+  triggers: BotTriggers;
+  check?: BotCheck | null;
+  webhook?: BotWebhook | null;
+  dailyCap?: number | null;
+  spentToday: number;
+  avatarSeed?: string;
+  avatarColor?: string | null;
+  avatarStyle?: 'flat' | 'plush';
+  pausedUntil?: number | null;
+  enabled: boolean;
+  nextDue?: number | null;
+  lastRun?: number | null;
+  running: boolean;
+  waiting?: number | null;
+  last?: BotRun | null;
+  history: BotRun[];
+};
+
+export type BotAuthor = 'user' | 'bot';
+export type BotMessageStatus = 'done' | 'thinking' | 'failed';
+
+export type BotMessage = {
+  id: number;
+  at: number;
+  author: BotAuthor;
+  text: string;
+  status: BotMessageStatus;
+  cost?: number | null;
+};
+
+export type GroupAuthor = 'user' | 'bot' | 'coordinator';
+export type GroupMessageStatus = 'done' | 'queued' | 'thinking' | 'failed';
+
+export type GroupMessage = {
+  id: number;
+  at: number;
+  author: GroupAuthor;
+  bot?: { id: number; name: string } | null;
+  text: string;
+  status: GroupMessageStatus;
+  cost?: number | null;
+  root?: number | null;
+  replyTo?: number | null;
+  handoff?: boolean;
+};
+
+export type GroupView = {
+  id: number;
+  name: string;
+  instructions: string;
+  members: number[];
+  lead?: number | null;
+  archived: boolean;
+  spentToday: number;
+  working: number[];
+  queued: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
 export type Welcome = { type: 'welcome'; host: string; version: string };
 export type StateMsg = { type: 'state' } & Overview;
 export type UsageMsg = { type: 'usage'; entries: UsageEntry[] };
@@ -278,6 +398,45 @@ export type ChatMsg = { type: 'chat'; agent: number; session: string | null; nex
 export type OrchestratorMsg = { type: 'orchestrator' } & OrchestratorView;
 export type OrchestratorInstructionsMsg = { type: 'orchestratorInstructions'; project: string | null; text: string; path: string };
 export type OrchestratorActivityMsg = { type: 'orchestratorActivity'; items: ActivityEntry[]; next: number | null };
+export type BotsMsg = { type: 'bots'; bots: BotView[] };
+export type BotTemplatesMsg = { type: 'botTemplates'; templates: Template[] };
+export type BotDraftMsg = { type: 'botDraft'; draft: BotDraftBody; notes: string[] };
+export type BotMsg = { type: 'bot' } & BotView;
+export type BotChatMsg = { type: 'botChat'; id: number; messages: BotMessage[] };
+export type GroupsMsg = { type: 'groups'; groups: GroupView[] };
+export type GroupMsg = { type: 'group' } & GroupView;
+export type GroupChatMsg = { type: 'groupChat'; id: number; messages: GroupMessage[] };
+export type ConnectorStatus = 'connected' | 'needs_login' | 'disabled';
+export type ConnectorAuth = 'oauth' | 'api_key' | 'none';
+export type CatalogEntry = { id: string; name: string; category: string; url: string; transport: string; auth: ConnectorAuth; docs: string };
+export type ConnectionView = {
+  id: string;
+  name: string;
+  url: string;
+  transport: string;
+  auth: ConnectorAuth;
+  status: ConnectorStatus;
+  header?: string;
+  scopes: string[];
+  expiresAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+};
+export type TelegramContact = { id: number; name: string };
+export type TelegramMsg = {
+  type: 'telegram';
+  configured: boolean;
+  enabled: boolean;
+  username: string;
+  defaultBot?: number | null;
+  approvals: boolean;
+  contacts: TelegramContact[];
+  linkingUntil?: number | null;
+  problem?: string;
+};
+export type ConnectorsMsg = { type: 'connectors'; catalog: CatalogEntry[]; connections: ConnectionView[] };
+export type ConnectorLoginMsg = { type: 'connectorLogin'; id: string; url: string };
+export type ConnectorTestMsg = { type: 'connectorTest'; id: string; tools: number };
 export type AttachedMsg = { type: 'attached'; seq: number; path: string | null; problem: string | null };
 
 export type BridgeMsg =
@@ -295,6 +454,18 @@ export type BridgeMsg =
   | OrchestratorMsg
   | OrchestratorInstructionsMsg
   | OrchestratorActivityMsg
+  | BotsMsg
+  | BotTemplatesMsg
+  | BotDraftMsg
+  | BotMsg
+  | BotChatMsg
+  | GroupsMsg
+  | GroupMsg
+  | GroupChatMsg
+  | ConnectorsMsg
+  | ConnectorLoginMsg
+  | ConnectorTestMsg
+  | TelegramMsg
   | AttachedMsg;
 
 export type PushTo = { token: string; device: string };
@@ -353,4 +524,24 @@ export type PhoneMsg =
   | { type: 'orchestratorClearChat' }
   | OrchestratorAskInstructionsMsg
   | OrchestratorSaveInstructionsMsg
-  | OrchestratorAskActivityMsg;
+  | OrchestratorAskActivityMsg
+  | { type: 'bots' }
+  | { type: 'botTemplates' }
+  | { type: 'draftFromTemplate'; template: string; folder: string; agent: AgentKind }
+  | { type: 'draftFromSentence'; sentence: string; folder: string; agent: AgentKind }
+  | { type: 'saveBot'; bot: BotDraftBody; off?: boolean }
+  | { type: 'setBotAvatar'; id: number; seed?: string | null; color?: string | null }
+  | { type: 'bot'; id: number }
+  | { type: 'runBot' | 'pauseBot' | 'resumeBot' | 'approveBot' | 'denyBot' | 'botChatClear'; id: number }
+  | { type: 'botChat'; id: number; limit?: number }
+  | { type: 'botSay'; id: number; text: string }
+  | { type: 'groups' }
+  | { type: 'group'; id: number; limit?: number }
+  | { type: 'archiveGroup' | 'restoreGroup' | 'deleteGroup' | 'groupChatClear'; id: number }
+  | { type: 'groupSay'; id: number; text: string }
+  | { type: 'connectors' }
+  | { type: 'connectConnector' | 'disconnectConnector' | 'testConnector'; id: string }
+  | { type: 'setConnectorEnabled'; id: string; enabled: boolean }
+  | { type: 'setBotWebhook'; id: number; action: 'off' }
+  | { type: 'telegram' }
+  | { type: 'setTelegram'; enabled?: boolean; defaultBot?: number; approvals?: boolean };

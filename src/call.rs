@@ -6,13 +6,23 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::botchat::{Author, Message, Status};
+use crate::bots::{self, Autonomy};
+use crate::channels::TelegramView;
 use crate::chat::ChatItem;
 use crate::cli::print_json;
+use crate::commands::manage::describe;
+use crate::connectors::connections::ConnectionView;
+use crate::groupchat;
 use crate::prices::format_usd;
 use crate::pwa::actions;
 use crate::pwa::hub::{Event, Hub};
-use crate::pwa::protocol::{BridgeMsg, PhoneMsg, Tone, UsageEntry};
+use crate::pwa::protocol::{BotView, BridgeMsg, GroupView, PhoneMsg, RunView, Tone, UsageEntry};
+use crate::routines::{RunResult, RunTrigger};
 use crate::spendreport::{DayRow, SpendReport, Use};
+use crate::templates::Template;
+use crate::tui::format::duration_short;
+use crate::util::now_ms;
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -152,8 +162,295 @@ fn print_spend(report: &SpendReport) {
     }
 }
 
+fn autonomy_label(level: Autonomy) -> &'static str {
+    match level {
+        Autonomy::FolderOnly => "folder",
+        Autonomy::AskBefore => "ask",
+        Autonomy::FullAccess => "full",
+    }
+}
+
+pub(crate) fn result_label(result: RunResult) -> &'static str {
+    match result {
+        RunResult::Running => "running",
+        RunResult::Done => "done",
+        RunResult::Passed => "passed",
+        RunResult::TestsFailed => "tests failed",
+        RunResult::Failed => "failed",
+        RunResult::SkippedRunning => "skipped, still running",
+        RunResult::SkippedCap => "skipped, over the daily cap",
+        RunResult::SkippedCheck => "skipped, nothing new",
+    }
+}
+
+fn describe_run(run: &RunView, now: u64) -> String {
+    let mut parts = vec![format!("{} {} ago", result_label(run.result), duration_short(now.saturating_sub(run.at)))];
+    if let Some(duration) = run.duration {
+        parts.push(duration_short(duration));
+    }
+    if run.unpriced {
+        parts.push("unpriced".to_string());
+    } else if let Some(cost) = run.cost {
+        parts.push(format_usd(cost));
+    }
+    match run.trigger {
+        Some(RunTrigger::Webhook) => parts.push("webhook".to_string()),
+        Some(RunTrigger::Telegram) => parts.push("telegram".to_string()),
+        _ => {}
+    }
+    if let Some(agent) = run.agent {
+        parts.push(format!("agent #{agent}"));
+    }
+    let said = if run.summary.is_empty() { &run.note } else { &run.summary };
+    let line = parts.join(", ");
+    if said.is_empty() { line } else { format!("{line}: {said}") }
+}
+
+fn describe_message(message: &Message) {
+    match (message.author, message.status) {
+        (Author::User, _) => println!("> {}", message.text),
+        (Author::Bot, Status::Done) => match message.cost {
+            Some(cost) => println!("{} ({})", message.text, format_usd(cost)),
+            None => println!("{}", message.text),
+        },
+        (Author::Bot, Status::Thinking) => println!("..."),
+        (Author::Bot, Status::Failed) => println!("failed: {}", message.text),
+    }
+}
+
+fn describe_group_message(message: &groupchat::Message) {
+    let who = message.bot.as_ref().map_or("bot", |bot| bot.name.as_str());
+    match (message.author, message.status) {
+        (groupchat::Author::User, _) => println!("> {}", message.text),
+        (groupchat::Author::Coordinator, _) => println!("[coordinator] {}", message.text),
+        (groupchat::Author::Bot, groupchat::Status::Done) => match message.cost {
+            Some(cost) => println!("{who}: {} ({})", message.text, format_usd(cost)),
+            None => println!("{who}: {}", message.text),
+        },
+        (groupchat::Author::Bot, groupchat::Status::Queued) => println!("{who}: waiting for its turn"),
+        (groupchat::Author::Bot, groupchat::Status::Thinking) => println!("{who}: ..."),
+        (groupchat::Author::Bot, groupchat::Status::Failed) => println!("{who} failed: {}", message.text),
+    }
+}
+
+fn describe_group(group: &GroupView) -> String {
+    let members: Vec<String> = group.members.iter().map(|member| format!("#{member}")).collect();
+    let mut line = format!("#{} {} ({})", group.id, group.name, members.join(", "));
+    if let Some(lead) = group.lead {
+        line.push_str(&format!(", lead #{lead}"));
+    }
+    if group.archived {
+        line.push_str(", archived");
+    }
+    if group.spent_today > 0 {
+        line.push_str(&format!("; today {}", format_usd(group.spent_today)));
+    }
+    if !group.working.is_empty() || group.queued > 0 {
+        line.push_str(&format!("; {} working, {} waiting", group.working.len(), group.queued));
+    }
+    line
+}
+
+fn describe_bot(bot: &BotView, now: u64) -> String {
+    let state = if !bot.enabled {
+        "paused"
+    } else if bot.paused_until.is_some() {
+        "over its cap"
+    } else {
+        "on"
+    };
+    let mut when: Vec<String> = bot.triggers.schedules.iter().map(describe).collect();
+    if bot.triggers.manual {
+        when.push("manual".to_string());
+    }
+    let mut line = format!(
+        "#{} {} ({}, {}, {}): {}",
+        bot.id,
+        bot.name,
+        bot.agent.label(),
+        state,
+        autonomy_label(bot.effective_autonomy),
+        when.join(", ")
+    );
+    if let Some(last) = &bot.last {
+        line.push_str(&format!("; last {}", describe_run(last, now)));
+    }
+    match bot.daily_cap {
+        Some(cap) => line.push_str(&format!("; today {} of {}", format_usd(bot.spent_today), format_usd(cap))),
+        None if bot.spent_today > 0 => line.push_str(&format!("; today {}", format_usd(bot.spent_today))),
+        None => {}
+    }
+    if bot.unpriced_today {
+        line.push_str(&format!("; {}", bots::UNPRICED));
+    }
+    match (bot.waiting, bot.running) {
+        (Some(agent), _) => line.push_str(&format!("; waiting for approval in agent #{agent}")),
+        (None, true) => line.push_str("; running"),
+        (None, false) => {}
+    }
+    line
+}
+
+fn print_bot(bot: &BotView, now: u64) {
+    println!("{}", describe_bot(bot, now));
+    println!(
+        "folder {}, model {}, effort {}, memory {}",
+        bot.folder,
+        bot.model.as_deref().unwrap_or("default"),
+        bot.effort.as_deref().unwrap_or("default"),
+        if bot.memory { "on" } else { "off" }
+    );
+    if let Some(due) = bot.next_due {
+        println!("next run in {}", duration_short(due.saturating_sub(now)));
+    }
+    if let Some(check) = &bot.check {
+        println!("check (up to {}s): {}", check.timeout_secs, check.command);
+    }
+    match &bot.webhook {
+        Some(webhook) => match &webhook.url {
+            Some(url) => println!("webhook on: {url}"),
+            None => println!("webhook on: start remote access to use webhooks (local path {})", webhook.path),
+        },
+        None => println!("webhook off"),
+    }
+    println!("instructions:");
+    bot.instructions.lines().for_each(|line| println!("  {line}"));
+    println!("history:");
+    if bot.history.is_empty() {
+        println!("  no runs yet");
+    }
+    bot.history.iter().for_each(|run| println!("  {}", describe_run(run, now)));
+}
+
+fn print_draft(draft: &bots::Draft, notes: &[String]) {
+    let mut when: Vec<String> = draft.triggers.schedules.iter().map(describe).collect();
+    if draft.triggers.manual {
+        when.push("manual".to_string());
+    }
+    println!("draft {} ({}, {}): {}", draft.name, draft.agent.label(), autonomy_label(draft.autonomy), when.join(", "));
+    println!("folder {}, memory {}", draft.folder, if draft.memory { "on" } else { "off" });
+    if !draft.connectors.is_empty() {
+        println!("connectors: {}", draft.connectors.join(", "));
+    }
+    println!("instructions:");
+    draft.instructions.lines().for_each(|line| println!("  {line}"));
+    notes.iter().for_each(|note| println!("note: {note}"));
+}
+
+fn describe_template(template: &Template) -> String {
+    let when = template.schedule.as_ref().map_or_else(|| "manual".to_string(), describe);
+    format!(
+        "{:<24} {:<12} {:<6} {:<18} {}",
+        template.id,
+        template.category.label(),
+        autonomy_label(template.autonomy),
+        when,
+        template.description
+    )
+}
+
+fn describe_connection(connection: &ConnectionView) -> String {
+    format!(
+        "{:<14} {:<12} {:<8} {} {}",
+        connection.id,
+        connection.status.label(),
+        connection.auth.label(),
+        connection.name,
+        connection.url
+    )
+}
+
+fn print_telegram(view: &TelegramView, now: u64) {
+    let state = match (view.configured, view.enabled) {
+        (false, _) => "no bot token",
+        (true, false) => "off",
+        (true, true) => "on",
+    };
+    let bot = if view.username.is_empty() { String::new() } else { format!(" (@{})", view.username) };
+    println!("telegram{bot}: {state}");
+    match view.default_bot {
+        Some(id) => println!("default bot: #{id}"),
+        None => println!("default bot: none"),
+    }
+    println!("send approvals for every bot: {}", if view.approvals { "on" } else { "off" });
+    if let Some(until) = view.linking_until {
+        println!("a link code is waiting, for {} more", duration_short(until.saturating_sub(now)));
+    }
+    if view.problem.is_empty() {
+        println!("problem: none");
+    } else {
+        println!("problem: {}", view.problem);
+    }
+    if view.contacts.is_empty() {
+        println!("no linked contacts");
+    }
+    view.contacts.iter().for_each(|contact| println!("contact {}: {}", contact.id, contact.name));
+}
+
 fn print_readable(reply: &BridgeMsg) -> bool {
     match reply {
+        BridgeMsg::Bots { bots } => {
+            if bots.is_empty() {
+                println!("no bots");
+            }
+            let now = now_ms();
+            bots.iter().for_each(|bot| println!("{}", describe_bot(bot, now)));
+        }
+        BridgeMsg::Bot(bot) => print_bot(bot, now_ms()),
+        BridgeMsg::BotTemplates { templates } => {
+            templates.iter().for_each(|template| println!("{}", describe_template(template)))
+        }
+        BridgeMsg::BotDraft { draft, notes } => print_draft(draft, notes),
+        BridgeMsg::Groups { groups } => {
+            if groups.is_empty() {
+                println!("no groups");
+            }
+            groups.iter().for_each(|group| println!("{}", describe_group(group)));
+        }
+        BridgeMsg::Group(group) => {
+            println!("{}", describe_group(group));
+            if !group.instructions.is_empty() {
+                println!("instructions:");
+                group.instructions.lines().for_each(|line| println!("  {line}"));
+            }
+        }
+        BridgeMsg::GroupChat { messages, .. } => {
+            if messages.is_empty() {
+                println!("no messages yet");
+            }
+            messages.iter().for_each(describe_group_message);
+        }
+        BridgeMsg::BotChat { messages, .. } => {
+            if messages.is_empty() {
+                println!("no messages yet");
+            }
+            messages.iter().for_each(describe_message);
+        }
+        BridgeMsg::Connectors { connections, .. } => {
+            if connections.is_empty() {
+                println!("no connectors are connected");
+            }
+            connections.iter().for_each(|connection| println!("{}", describe_connection(connection)));
+        }
+        BridgeMsg::ConnectorLogin { url, .. } => println!(
+            "sign in at this address:
+{url}"
+        ),
+        BridgeMsg::ConnectorTest { id, tools } => println!("{id}: {tools} tools"),
+        BridgeMsg::Telegram(view) => print_telegram(view, now_ms()),
+        BridgeMsg::TelegramLink { code, expires_at } => println!(
+            "send this to your bot on Telegram within {}:
+/link {code}",
+            duration_short(expires_at.saturating_sub(now_ms()))
+        ),
+        BridgeMsg::BotWebhook { token, warnings, .. } => {
+            println!(
+                "webhook token, shown only now; paste it as the bearer token or as the webhook secret:
+{}",
+                token.expose()
+            );
+            warnings.iter().for_each(|warning| eprintln!("warning: {warning}"));
+        }
         BridgeMsg::Usage { entries } => {
             if entries.is_empty() {
                 println!("no provider is signed in");
@@ -213,9 +510,31 @@ fn print_readable(reply: &BridgeMsg) -> bool {
     true
 }
 
+fn failures_shown(reply: &BridgeMsg) -> Vec<&str> {
+    match reply {
+        BridgeMsg::GroupChat { messages, .. } => messages
+            .iter()
+            .filter(|message| message.status == groupchat::Status::Failed)
+            .map(|message| message.text.as_str())
+            .collect(),
+        BridgeMsg::BotChat { messages, .. } => messages
+            .iter()
+            .filter(|message| message.status == Status::Failed)
+            .map(|message| message.text.as_str())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn already_shown(shown: &[&str], text: &str) -> bool {
+    shown.iter().any(|failed| text == *failed || text.ends_with(&format!(": {failed}")))
+}
+
 fn print_replies(replies: &[BridgeMsg], readable: bool) -> io::Result<()> {
+    let shown: Vec<&str> = if readable { replies.iter().flat_map(failures_shown).collect() } else { Vec::new() };
     for reply in replies {
         match reply {
+            BridgeMsg::Notice { text, tone: Tone::Error | Tone::Warn } if already_shown(&shown, text) => {}
             BridgeMsg::Notice { text, tone: Tone::Error | Tone::Warn } => eprintln!("{text}"),
             BridgeMsg::Notice { text, .. } => println!("{text}"),
             other if readable && print_readable(other) => {}
@@ -236,6 +555,11 @@ pub fn report_raw(replies: &[BridgeMsg], json: bool) -> io::Result<()> {
 fn show(replies: &[BridgeMsg], json: bool, readable: bool) -> io::Result<()> {
     if json {
         print_json(&replies)?;
+        for reply in replies {
+            if let BridgeMsg::Notice { text, tone: Tone::Error | Tone::Warn } = reply {
+                eprintln!("{text}");
+            }
+        }
     } else {
         print_replies(replies, readable)?;
     }
@@ -308,17 +632,43 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_already_printed_with_the_chat_is_not_printed_again_as_a_notice() {
+        let chat = |status| BridgeMsg::GroupChat {
+            id: 1,
+            messages: vec![groupchat::Message {
+                id: 1,
+                at: 1,
+                author: groupchat::Author::Bot,
+                bot: None,
+                text: "the bot is over its cap".into(),
+                status,
+                cost: None,
+                root: None,
+                reply_to: None,
+                handoff: false,
+            }],
+        };
+        assert_eq!(failures_shown(&chat(groupchat::Status::Failed)), ["the bot is over its cap"]);
+        assert!(failures_shown(&chat(groupchat::Status::Done)).is_empty());
+        let shown = ["the bot is over its cap"];
+        assert!(already_shown(&shown, "the bot is over its cap"));
+        assert!(already_shown(&shown, "Ana: the bot is over its cap"));
+        assert!(!already_shown(&shown, "the group is still answering"));
+        assert!(!already_shown(&[], "the bot is over its cap"));
+    }
+
+    #[test]
     fn a_wrapped_request_answers_and_then_says_it_is_done() {
         let (hub, dir) = hub("wrapped");
         let (reply, replies) = mpsc::channel();
         let running = Arc::default();
-        actions::call(&hub, 3, PhoneMsg::Session { name: "team".into() }, &reply, &running);
+        actions::call(&hub, 3, PhoneMsg::Session { name: "team".into() }, &reply, &running, actions::Origin::Local);
         let seen = until_done(&replies);
         let [BridgeMsg::Reply { id: 3, message }, BridgeMsg::Done { id: 3, tagged: true }] = seen.as_slice() else {
             panic!("{seen:?}")
         };
         assert!(matches!(**message, BridgeMsg::Notice { tone: Tone::Success, .. }));
-        actions::call(&hub, 4, PhoneMsg::Seen { agent: 999 }, &reply, &running);
+        actions::call(&hub, 4, PhoneMsg::Seen { agent: 999 }, &reply, &running, actions::Origin::Local);
         assert_eq!(
             until_done(&replies),
             vec![BridgeMsg::Done { id: 4, tagged: true }],
@@ -333,7 +683,7 @@ mod tests {
         let (reply, replies) = mpsc::channel();
         let running = Arc::default();
         let nested = PhoneMsg::Call { id: 9, message: Box::new(PhoneMsg::Sync) };
-        actions::call(&hub, 5, nested, &reply, &running);
+        actions::call(&hub, 5, nested, &reply, &running, actions::Origin::Local);
         let seen = until_done(&replies);
         let [BridgeMsg::Reply { id: 5, message }, BridgeMsg::Done { id: 5, tagged: true }] = seen.as_slice() else {
             panic!("{seen:?}")
@@ -341,7 +691,7 @@ mod tests {
         assert!(matches!(**message, BridgeMsg::Notice { tone: Tone::Warn, .. }));
 
         running.store(actions::MAX_CALLS, std::sync::atomic::Ordering::SeqCst);
-        actions::call(&hub, 6, PhoneMsg::Sync, &reply, &running);
+        actions::call(&hub, 6, PhoneMsg::Sync, &reply, &running, actions::Origin::Local);
         let seen = until_done(&replies);
         let [BridgeMsg::Reply { message, .. }, BridgeMsg::Done { id: 6, .. }] = seen.as_slice() else {
             panic!("{seen:?}")

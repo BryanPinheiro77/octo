@@ -264,11 +264,10 @@ fn main() -> ExitCode {
     match run(cli.command, cli.json, cli.device, cli.wait) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) if call::is_reported(&err) => ExitCode::FAILURE,
-        Err(err) if cli.json => {
-            cli::print_json_error(&err.to_string());
-            ExitCode::FAILURE
-        }
         Err(err) => {
+            if cli.json {
+                cli::print_json_error(&err.to_string());
+            }
             let exe = std::env::current_exe().unwrap_or_default();
             eprintln!("{}: {err}", cli::program_name(&exe));
             ExitCode::FAILURE

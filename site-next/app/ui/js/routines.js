@@ -139,6 +139,7 @@ export function resultText(result, waiting = false) {
     case 'failed': return t('Failed');
     case 'skippedRunning': return t('Skipped: still running');
     case 'skippedCap': return t('Skipped: over the daily cap');
+    case 'skippedCheck': return t('Skipped: nothing new');
     default: return '';
   }
 }

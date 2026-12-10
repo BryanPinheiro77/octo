@@ -44,6 +44,9 @@ LEVEL_EVERY = 0.05
 LEVEL_GAIN = 4.0
 METER_MAX_SECONDS = 600
 SILENCE_RMS = 0.002
+MODIFIER_KEYS = frozenset(
+    f"<{name}{side}>" for name in ("ctrl", "shift", "alt", "cmd") for side in ("", "_l", "_r")
+) | {"<alt_gr>"}
 
 _EMIT_LOCK = threading.Lock()
 
@@ -317,6 +320,16 @@ class Session:
             emit(error=str(error))
         emit(status="ready")
 
+    def cancel(self):
+        if not self._listening:
+            return
+        self._listening = False
+        try:
+            self._recorder.stop()
+        except Exception as error:  # noqa: BLE001
+            log("cancel failed:", repr(error))
+        emit(status="ready")
+
     def toggle(self):
         if self._listening:
             self.stop()
@@ -337,35 +350,54 @@ class Gesture:
     A press starts dictation at once. Releasing after a hold stops it. A quick
     tap waits a moment: if a second press comes in that moment the two taps
     latch dictation on, and it keeps going until the next press; if not, the tap
-    ends like a short hold. Pure timing, no keyboard, so it can be tested."""
+    ends like a short hold. A delayed gesture, used for a shortcut that is a
+    single modifier, starts only when the key has been held for ARM seconds
+    with no other key: a tap never starts it, and another key pressed first
+    means the modifier was part of a typed combination. Pure timing, no
+    keyboard, so it can be tested."""
 
     TAP = 0.35
     DOUBLE = 0.45
+    ARM = 0.15
 
-    def __init__(self, send, clock=time.monotonic, timer=threading.Timer):
+    def __init__(self, send, clock=time.monotonic, timer=threading.Timer, delayed=False):
         self._send = send
         self._clock = clock
         self._timer = timer
+        self._delayed = delayed
         self._pressed_at = 0.0
         self._latched = False
         self._ending = False
+        self._started = False
+        self._arming = None
         self._pending = None
         self._lock = threading.Lock()
+
+    def _emit(self, word):
+        self._started = word == "start"
+        self._send(word)
 
     def press(self):
         with self._lock:
             if self._latched:
                 self._latched = False
                 self._ending = True
-                self._send("stop")
+                self._emit("stop")
                 return
             if self._pending is not None:
                 self._pending.cancel()
                 self._pending = None
                 self._latched = True
+                if not self._started:
+                    self._emit("start")
                 return
             self._pressed_at = self._clock()
-            self._send("start")
+            if self._delayed:
+                self._arming = self._timer(self.ARM, self._arm)
+                self._arming.daemon = True
+                self._arming.start()
+                return
+            self._emit("start")
 
     def release(self):
         with self._lock:
@@ -374,20 +406,46 @@ class Gesture:
                 return
             if self._latched or self._pending is not None:
                 return
-            if self._clock() - self._pressed_at >= self.TAP:
-                self._send("stop")
+            if self._arming is not None:
+                self._arming.cancel()
+                self._arming = None
+            elif self._clock() - self._pressed_at >= self.TAP:
+                self._emit("stop")
                 return
             self._pending = self._timer(self.DOUBLE, self._lapse)
             self._pending.daemon = True
             self._pending.start()
+
+    def cancel(self):
+        with self._lock:
+            if self._ending:
+                return
+            if self._arming is not None:
+                self._arming.cancel()
+                self._arming = None
+                self._ending = True
+                return
+            if self._pending is not None:
+                self._pending.cancel()
+                self._pending = None
+            self._latched = False
+            self._ending = True
+            self._emit("cancel")
+
+    def _arm(self):
+        with self._lock:
+            if self._arming is None:
+                return
+            self._arming = None
+            self._emit("start")
 
     def _lapse(self):
         with self._lock:
             if self._pending is None:
                 return
             self._pending = None
-            if not self._latched:
-                self._send("stop")
+            if not self._latched and self._started:
+                self._emit("stop")
 
 
 class Shortcut:
@@ -412,7 +470,11 @@ class Shortcut:
 
     def _on_press(self, key):
         key = self._listener.canonical(key)
-        if key not in self._keys or self._paused.is_set():
+        if self._paused.is_set():
+            return
+        if key not in self._keys:
+            if self._held and len(self._keys) == 1:
+                self._gesture.cancel()
             return
         self._down.add(key)
         if not self._held and self._down >= self._keys:
@@ -429,11 +491,16 @@ class Shortcut:
             self._gesture.release()
 
 
+def is_single_modifier(spec):
+    parts = normalize_shortcut(spec).split("+")
+    return len(parts) == 1 and parts[0] in MODIFIER_KEYS
+
+
 def listen_for_shortcut(spec, work, paused):
     if not spec:
         return
     try:
-        Shortcut(spec, Gesture(work.put), paused).start()
+        Shortcut(spec, Gesture(work.put, delayed=is_single_modifier(spec)), paused).start()
     except Exception as error:  # noqa: BLE001 - a bad shortcut should not take the process down
         log("shortcut failed:", repr(error))
         emit(error=str(error))
@@ -466,6 +533,8 @@ def serve(args):
                 session.start()
             elif word == "stop":
                 session.stop()
+            elif word == "cancel":
+                session.cancel()
 
     threading.Thread(target=drain, name="octo-transcribe-worker", daemon=True).start()
     emit(status="ready")

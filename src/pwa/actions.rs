@@ -1,15 +1,23 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::botchat::{self, Status};
+use crate::botcheck;
 use crate::bots::{self, Autonomy, Bot};
+use crate::browser;
+use crate::channels;
 use crate::chat::{self, ChatPage};
 use crate::cli::DEFAULT_SIZE;
 use crate::client;
+use crate::connectors::service;
+use crate::connectors::{self, ApiKey, Auth};
+use crate::groupchat;
+use crate::groups;
 use crate::handoff::{self, Handoff};
 use crate::holder::term::HOLDER_SCROLLBACK;
 use crate::launch;
@@ -25,10 +33,11 @@ use crate::profiles::{self, Profile, Racer, parse_racers};
 use crate::project;
 use crate::protocol::{ClientMsg, Snapshot};
 use crate::pullrequest::{self, Problem, Request};
+use crate::pwa::hook;
 use crate::pwa::hub::{Event, Hub};
 use crate::pwa::protocol::{
     BridgeMsg, CommitView, Details, Dir, EffortView, FileView, FolderHit, ModelView, OverlapView, PhoneMsg, PlaceView,
-    Preview, Run, SkillView, StartRequest, SubagentView, TestView, Tone,
+    Preview, Run, SkillView, StartRequest, SubagentView, TestView, Tone, WebhookAction,
 };
 use crate::pwa::screen;
 use crate::queue;
@@ -39,6 +48,8 @@ use crate::spend;
 use crate::spendreport;
 use crate::store::Store;
 use crate::subagents::{self, SubagentWatcher};
+use crate::telegram;
+use crate::templates;
 use crate::termfmt;
 use crate::tokens;
 use crate::trash;
@@ -57,9 +68,20 @@ pub const MAX_SEARCH_AGENTS: usize = 60;
 const SEARCH_DEADLINE: Duration = Duration::from_secs(2);
 const SEARCH_SCREENS_AT_ONCE: usize = 8;
 const ATTACHMENTS_HEADING: &str = "Attached files:";
+pub const BOT_SAY_WAIT: Duration = Duration::from_secs(100);
+const BOT_SAY_PAGE: usize = 2;
+pub const GROUP_SAY_WAIT: Duration = Duration::from_secs(100);
+const GROUP_STILL_ANSWERING: &str = "the group is still answering; the replies will show in its chat";
+const BOT_STILL_ANSWERING: &str = "the bot is still answering; its reply will show in the chat";
 pub const MAX_CALLS: usize = 4;
 pub const TOO_MANY_CALLS: &str = "too many calls at once on this connection; wait for one to finish";
+const LOGIN_COOLDOWN: Duration = Duration::from_secs(10);
+const LOGIN_PENDING: &str = "a sign-in to this connector is already waiting; finish it or wait for it to end";
+const LOGIN_COOLING: &str = "this connector was signed in to a moment ago; wait a few seconds";
 const NESTED_CALL: &str = "a call cannot hold another call";
+const REMOTE_WEBHOOK: &str = "turn a webhook on or rotate its token on the computer; a phone can only turn it off";
+const REMOTE_TELEGRAM: &str = "set the Telegram token and make link codes on the computer; a phone cannot do it";
+const TELEGRAM_OFF: &str = "turn the Telegram channel on first: octo channel telegram on";
 const MAX_ALERTED_CHARS: usize = 1_000;
 const DISCARD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const DISCARD_POLL: std::time::Duration = std::time::Duration::from_millis(100);
@@ -78,7 +100,25 @@ fn reported(done: Result<(), String>, reply: &Sender<Event>) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Local,
+    Remote,
+}
+
+fn bot_check(hub: &Hub, id: Option<u64>, bot: &mut bots::Draft, origin: Origin) -> Result<(), String> {
+    if origin == Origin::Local {
+        return Ok(());
+    }
+    let current = id.and_then(|id| hub.bots().find(id).and_then(|known| known.check.clone()));
+    botcheck::refuse_remote(current.as_ref(), &mut bot.check)
+}
+
 pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
+    handle_from(hub, message, reply, Origin::Local);
+}
+
+pub fn handle_from(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>, origin: Origin) {
     match message {
         PhoneMsg::Call { .. } => notice(reply, Tone::Warn, NESTED_CALL),
         PhoneMsg::Stop { agent } => stop(hub, agent, reply),
@@ -167,6 +207,194 @@ pub fn handle(hub: &Arc<Hub>, message: PhoneMsg, reply: &Sender<Event>) {
             None => notice(reply, Tone::Error, "that routine no longer exists"),
         },
         PhoneMsg::RunRoutine { id } => reported(hub.run_routine_now(id), reply),
+        PhoneMsg::Bots => {
+            let _ = reply.send(Event::Reply(BridgeMsg::Bots { bots: hub.bot_views() }));
+        }
+        PhoneMsg::Bot { id } => send_bot(hub, id, reply),
+        PhoneMsg::SaveBot { mut bot, off } => {
+            match bot_check(hub, None, &mut bot, origin).and_then(|()| hub.save_bot(&bot, off)) {
+                Ok(id) => send_bot(hub, id, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::UpdateBot { id, mut bot } => {
+            match bot_check(hub, Some(id), &mut bot, origin).and_then(|()| hub.update_bot(id, &bot)) {
+                Ok(()) => send_bot(hub, id, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::DeleteBot { id } => reported(hub.delete_routine(id), reply),
+        PhoneMsg::RunBot { id, skip_check } => {
+            if let Err(problem) = hub.run_bot_now(id, skip_check, Some(reply.clone())) {
+                notice(reply, Tone::Warn, problem);
+            }
+        }
+        PhoneMsg::PauseBot { id } => reported(hub.toggle_routine(id, false), reply),
+        PhoneMsg::ResumeBot { id } => reported(hub.resume_bot(id), reply),
+        PhoneMsg::ApproveBot { id } => reported(hub.answer_bot(id, true), reply),
+        PhoneMsg::DenyBot { id } => reported(hub.answer_bot(id, false), reply),
+        PhoneMsg::SetBotWebhook { action, .. } if origin == Origin::Remote && action != WebhookAction::Off => {
+            notice(reply, Tone::Warn, REMOTE_WEBHOOK)
+        }
+        PhoneMsg::SetBotWebhook { id, action } => match hub.set_bot_webhook(id, action) {
+            Ok(token) => {
+                if let Some(token) = token {
+                    let warnings = hub.bots().find(id).map(|bot| hook::warnings(bot, action)).unwrap_or_default();
+                    let token = ApiKey::new(token);
+                    let _ = reply.send(Event::Reply(BridgeMsg::BotWebhook { id, token, warnings }));
+                }
+                send_bot(hub, id, reply)
+            }
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::SetBotAvatar { id, seed, color, style } => {
+            match hub.set_bot_avatar(id, seed.as_deref(), color.as_deref(), style) {
+                Ok(()) => send_bot(hub, id, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::BotChat { id, limit } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-bot-chat", move || send_bot_chat(&hub, id, limit, &reply));
+        }
+        PhoneMsg::BotSay { id, text } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-bot-say", move || say_to_bot(&hub, id, &text, &reply));
+        }
+        PhoneMsg::BotChatClear { id } => match hub.clear_bot_chat(id) {
+            Ok(()) => send_bot_chat(hub, id, None, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::BotTemplates => match templates::load() {
+            Ok(templates) => {
+                let _ = reply.send(Event::Reply(BridgeMsg::BotTemplates { templates }));
+            }
+            Err(problem) => notice(reply, Tone::Error, problem),
+        },
+        PhoneMsg::DraftFromTemplate { template, folder, agent } => {
+            send_draft(templates::install(&template, &folder, agent), reply)
+        }
+        PhoneMsg::DraftFromSentence { sentence, folder, agent } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-bot-draft", move || send_draft(hub.draft_from_sentence(&sentence, &folder, agent), &reply));
+        }
+        PhoneMsg::Connectors => send_connectors(hub, reply),
+        PhoneMsg::ConnectConnector { id, url, name, auth, api_key, header } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            let target = ConnectTarget { id, url, name, auth, api_key, header };
+            spawn("orkai-connector-add", move || connect_connector(&hub, target, reply));
+        }
+        PhoneMsg::DisconnectConnector { id } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-connector-rm", move || {
+                let home = hub.store().home();
+                match service::open_vault(home).and_then(|vault| service::disconnect(home, &vault, &id)) {
+                    Ok(()) => send_connectors(&hub, &reply),
+                    Err(problem) => notice(&reply, Tone::Warn, problem),
+                }
+            });
+        }
+        PhoneMsg::SetConnectorEnabled { id, enabled } => {
+            let home = hub.store().home();
+            match service::open_vault(home).and_then(|vault| service::set_enabled(home, &vault, &id, enabled)) {
+                Ok(_) => send_connectors(hub, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::TestConnector { id } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-connector-test", move || {
+                let home = hub.store().home();
+                match service::open_vault(home).and_then(|vault| service::test(home, &vault, &id)) {
+                    Ok(tools) => {
+                        let _ = reply.send(Event::Reply(BridgeMsg::ConnectorTest { id, tools }));
+                    }
+                    Err(problem) => notice(&reply, Tone::Warn, problem),
+                }
+            });
+        }
+        PhoneMsg::SetTelegramToken { .. } | PhoneMsg::TelegramLink if origin == Origin::Remote => {
+            notice(reply, Tone::Warn, REMOTE_TELEGRAM)
+        }
+        PhoneMsg::Telegram => send_telegram(hub, reply),
+        PhoneMsg::SetTelegramToken { token } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("octo-telegram-token", move || {
+                let home = hub.store().home();
+                let stored = service::open_vault(home)
+                    .and_then(|vault| telegram::set_token(home, &vault, &telegram::api_base(), token.expose()));
+                match stored {
+                    Ok(()) => send_telegram(&hub, &reply),
+                    Err(problem) => notice(&reply, Tone::Warn, problem),
+                }
+            });
+        }
+        PhoneMsg::TelegramLink => {
+            let home = hub.store().home();
+            let view = telegram::view(home);
+            let made = if !view.configured {
+                Err(channels::NO_TOKEN.to_string())
+            } else if !view.enabled {
+                Err(TELEGRAM_OFF.to_string())
+            } else {
+                let now = now_ms();
+                channels::edit(home, |channels| channels.telegram.begin_link(now)).map(|(_, made)| made)
+            };
+            match made {
+                Ok((code, expires_at)) => {
+                    let _ = reply.send(Event::Reply(BridgeMsg::TelegramLink { code, expires_at }));
+                }
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::SetTelegram { enabled, default_bot, approvals } => {
+            match set_telegram(hub, enabled, default_bot, approvals) {
+                Ok(()) => send_telegram(hub, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::RemoveTelegramContact { id } => {
+            match channels::edit(hub.store().home(), |channels| channels.telegram.remove_contact(id)) {
+                Ok(_) => send_telegram(hub, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::RemoveTelegram => {
+            let home = hub.store().home();
+            match service::open_vault(home).and_then(|vault| telegram::remove(home, &vault)) {
+                Ok(()) => send_telegram(hub, reply),
+                Err(problem) => notice(reply, Tone::Warn, problem),
+            }
+        }
+        PhoneMsg::Groups => {
+            let _ = reply.send(Event::Reply(BridgeMsg::Groups { groups: hub.group_views() }));
+        }
+        PhoneMsg::Group { id, limit } => send_group(hub, id, limit, reply),
+        PhoneMsg::SaveGroup { group } => match hub.save_group(&group) {
+            Ok(id) => send_group_view(hub, id, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::UpdateGroup { id, group } => match hub.update_group(id, &group) {
+            Ok(()) => send_group_view(hub, id, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::DeleteGroup { id } => reported(hub.delete_group(id), reply),
+        PhoneMsg::ArchiveGroup { id } => match hub.set_group_archived(id, true) {
+            Ok(()) => send_group_view(hub, id, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::RestoreGroup { id } => match hub.set_group_archived(id, false) {
+            Ok(()) => send_group_view(hub, id, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
+        PhoneMsg::GroupSay { id, text } => {
+            let (hub, reply) = (Arc::clone(hub), reply.clone());
+            spawn("orkai-group-say", move || say_to_group(&hub, id, &text, &reply));
+        }
+        PhoneMsg::GroupChatClear { id } => match hub.clear_group_chat(id) {
+            Ok(()) => send_group_chat(hub, id, None, reply),
+            Err(problem) => notice(reply, Tone::Warn, problem),
+        },
         PhoneMsg::SaveProfile { profile } => reported(hub.save_profile(&profile), reply),
         PhoneMsg::UpdateProfile { id, profile } => reported(hub.update_profile(id, &profile), reply),
         PhoneMsg::DeleteProfile { id } => reported(hub.delete_profile(id), reply),
@@ -231,7 +459,14 @@ fn answer(reply: &Sender<Event>, id: u64, event: Event) -> bool {
     reply.send(event).is_ok()
 }
 
-pub fn call(hub: &Arc<Hub>, id: u64, message: PhoneMsg, reply: &Sender<Event>, running: &Arc<AtomicUsize>) {
+pub fn call(
+    hub: &Arc<Hub>,
+    id: u64,
+    message: PhoneMsg,
+    reply: &Sender<Event>,
+    running: &Arc<AtomicUsize>,
+    origin: Origin,
+) {
     if running.fetch_add(1, Ordering::SeqCst) >= MAX_CALLS {
         running.fetch_sub(1, Ordering::SeqCst);
         let busy = Event::Reply(BridgeMsg::Notice { text: TOO_MANY_CALLS.into(), tone: Tone::Warn });
@@ -241,17 +476,205 @@ pub fn call(hub: &Arc<Hub>, id: u64, message: PhoneMsg, reply: &Sender<Event>, r
     }
     let (hub, reply, running) = (Arc::clone(hub), reply.clone(), Running(Arc::clone(running)));
     spawn("orkai-pwa-call", move || {
-        let _running = running;
         let (answers, answered) = mpsc::channel();
-        handle(&hub, message, &answers);
+        handle_from(&hub, message, &answers, origin);
         drop(answers);
         for event in answered {
             if !answer(&reply, id, event) {
                 return;
             }
         }
+        drop(running);
         let _ = reply.send(Event::Reply(BridgeMsg::Done { id, tagged: true }));
     });
+}
+
+fn send_telegram(hub: &Hub, reply: &Sender<Event>) {
+    let _ = reply.send(Event::Reply(BridgeMsg::Telegram(telegram::view(hub.store().home()))));
+}
+
+fn set_telegram(
+    hub: &Hub,
+    enabled: Option<bool>,
+    default_bot: Option<u64>,
+    approvals: Option<bool>,
+) -> Result<(), String> {
+    let home = hub.store().home();
+    if default_bot.is_some_and(|id| hub.bots().find(id).is_none()) {
+        return Err(bots::UNKNOWN.to_string());
+    }
+    if enabled == Some(true) && !telegram::view(home).configured {
+        return Err(channels::NO_TOKEN.to_string());
+    }
+    channels::edit(home, |channels| {
+        let telegram = &mut channels.telegram;
+        telegram.enabled = enabled.unwrap_or(telegram.enabled);
+        telegram.default_bot = default_bot.or(telegram.default_bot);
+        telegram.approvals = approvals.unwrap_or(telegram.approvals);
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+fn send_connectors(hub: &Hub, reply: &Sender<Event>) {
+    let catalog = connectors::load().unwrap_or_default();
+    let connections = service::views(hub.store().home());
+    let _ = reply.send(Event::Reply(BridgeMsg::Connectors { catalog, connections }));
+}
+
+static LOGINS: LazyLock<Mutex<HashMap<String, Option<Instant>>>> = LazyLock::new(Mutex::default);
+
+struct LoginSlot(String);
+
+impl Drop for LoginSlot {
+    fn drop(&mut self) {
+        let mut logins = LOGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        logins.insert(std::mem::take(&mut self.0), Some(Instant::now()));
+    }
+}
+
+fn claim_login(id: &str, now: Instant) -> Result<LoginSlot, &'static str> {
+    let mut logins = LOGINS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match logins.get(id) {
+        Some(None) => return Err(LOGIN_PENDING),
+        Some(Some(ended)) if now.saturating_duration_since(*ended) < LOGIN_COOLDOWN => return Err(LOGIN_COOLING),
+        _ => {}
+    }
+    logins.insert(id.to_string(), None);
+    Ok(LoginSlot(id.to_string()))
+}
+
+struct ConnectTarget {
+    id: Option<String>,
+    url: Option<String>,
+    name: Option<String>,
+    auth: Option<Auth>,
+    api_key: Option<ApiKey>,
+    header: Option<String>,
+}
+
+fn connect_connector(hub: &Hub, target: ConnectTarget, reply: Sender<Event>) {
+    let home = hub.store().home();
+    let resolved = service::resolve(home, target.id.as_deref(), target.url.as_deref(), target.name.as_deref());
+    let outcome = resolved.and_then(|resolved| {
+        let auth = target.auth.unwrap_or(if target.api_key.is_some() { Auth::ApiKey } else { resolved.auth });
+        if auth == Auth::Oauth {
+            let slot = claim_login(&resolved.id, Instant::now())?;
+            return service::begin_login(resolved).map(|pending| Some((pending, slot)));
+        }
+        let vault = service::open_vault(home)?;
+        service::connect_without_login(home, &vault, &resolved, auth, target.api_key.as_ref(), target.header.as_deref())
+            .map(|_| None)
+    });
+    match outcome {
+        Ok(None) => send_connectors(hub, &reply),
+        Ok(Some((pending, _slot))) => {
+            let url = pending.url().to_string();
+            let _ =
+                reply.send(Event::Reply(BridgeMsg::ConnectorLogin { id: pending.id().to_string(), url: url.clone() }));
+            drop(reply);
+            browser::open(url);
+            if let Ok(vault) = service::open_vault(home) {
+                let _ = service::finish_login(home, &vault, pending, None, service::LOGIN_TIMEOUT);
+            }
+        }
+        Err(problem) => notice(&reply, Tone::Warn, problem),
+    }
+}
+
+fn send_bot(hub: &Hub, id: u64, reply: &Sender<Event>) {
+    match hub.bot_view(id) {
+        Some(bot) => {
+            let _ = reply.send(Event::Reply(BridgeMsg::Bot(Box::new(bot))));
+        }
+        None => notice(reply, Tone::Error, bots::UNKNOWN),
+    }
+}
+
+fn send_draft(drafted: Result<(bots::Draft, Vec<String>), String>, reply: &Sender<Event>) {
+    match drafted {
+        Ok((draft, notes)) => {
+            let _ = reply.send(Event::Reply(BridgeMsg::BotDraft { draft, notes }));
+        }
+        Err(problem) => notice(reply, Tone::Warn, problem),
+    }
+}
+
+fn send_bot_chat(hub: &Arc<Hub>, id: u64, limit: Option<usize>, reply: &Sender<Event>) {
+    match hub.bot_chat(id, limit) {
+        Ok(messages) => {
+            let _ = reply.send(Event::Reply(BridgeMsg::BotChat { id, messages }));
+        }
+        Err(problem) => notice(reply, Tone::Warn, problem),
+    }
+}
+
+fn say_to_bot(hub: &Arc<Hub>, id: u64, text: &str, reply: &Sender<Event>) {
+    if let Err(problem) = hub.say_to_bot(id, text) {
+        return notice(reply, Tone::Warn, problem);
+    }
+    let answered = hub.await_bot_turn(id, BOT_SAY_WAIT);
+    let messages = match hub.bot_chat(id, Some(BOT_SAY_PAGE)) {
+        Ok(messages) => messages,
+        Err(problem) => return notice(reply, Tone::Warn, problem),
+    };
+    let last = messages.last().cloned();
+    let _ = reply.send(Event::Reply(BridgeMsg::BotChat { id, messages }));
+    match last {
+        Some(message) if message.status == Status::Failed => notice(reply, Tone::Error, message.text),
+        _ if !answered => notice(reply, Tone::Info, BOT_STILL_ANSWERING),
+        _ => {}
+    }
+}
+
+fn send_group_view(hub: &Hub, id: u64, reply: &Sender<Event>) {
+    match hub.group_view(id) {
+        Some(group) => {
+            let _ = reply.send(Event::Reply(BridgeMsg::Group(Box::new(group))));
+        }
+        None => notice(reply, Tone::Error, groups::UNKNOWN),
+    }
+}
+
+fn send_group(hub: &Arc<Hub>, id: u64, limit: Option<usize>, reply: &Sender<Event>) {
+    send_group_view(hub, id, reply);
+    send_group_chat(hub, id, limit, reply);
+}
+
+fn send_group_chat(hub: &Arc<Hub>, id: u64, limit: Option<usize>, reply: &Sender<Event>) {
+    match hub.group_chat(id, limit) {
+        Ok(messages) => {
+            let _ = reply.send(Event::Reply(BridgeMsg::GroupChat { id, messages }));
+        }
+        Err(problem) => notice(reply, Tone::Warn, problem),
+    }
+}
+
+fn say_to_group(hub: &Arc<Hub>, id: u64, text: &str, reply: &Sender<Event>) {
+    let first = match hub.say_to_group(id, text) {
+        Ok(first) => first,
+        Err(problem) => return notice(reply, Tone::Warn, problem),
+    };
+    let answered = hub.await_group(id, GROUP_SAY_WAIT);
+    let messages = match hub.group_chat_since(id, first) {
+        Ok(messages) => messages,
+        Err(problem) => return notice(reply, Tone::Warn, problem),
+    };
+    let failed: Vec<String> = messages
+        .iter()
+        .filter(|message| message.status == groupchat::Status::Failed)
+        .map(|message| match &message.bot {
+            Some(bot) => format!("{}: {}", bot.name, message.text),
+            None => message.text.clone(),
+        })
+        .collect();
+    let _ = reply.send(Event::Reply(BridgeMsg::GroupChat { id, messages }));
+    for problem in failed {
+        notice(reply, Tone::Warn, problem);
+    }
+    if !answered {
+        notice(reply, Tone::Info, GROUP_STILL_ANSWERING);
+    }
 }
 
 fn orchestrate(hub: &Arc<Hub>, command: PhoneMsg, reply: &Sender<Event>) {
@@ -641,14 +1064,24 @@ fn prepare_named(hub: &Hub, request: StartRequest, named: Option<String>) -> Res
 }
 
 pub(crate) fn start_bot(hub: &Hub, bot: &Bot, at: u64) -> Result<AgentRecord, String> {
-    let level = bot.effective_autonomy();
     let session = hub.routine_session();
     let name = routines::agent_name(&bot.name, at, local_offset_ms(at), |name| hub.name_taken(&session, name));
+    launch_bot(hub, bot, session, name, bots::task(hub.store().home(), bot))
+}
+
+pub(crate) fn start_bot_chat(hub: &Hub, bot: &Bot, task: String) -> Result<AgentRecord, String> {
+    let session = hub.routine_session();
+    let name = botchat::agent_name(&bot.name, |name| hub.name_taken(&session, name));
+    launch_bot(hub, bot, session, name, task)
+}
+
+fn launch_bot(hub: &Hub, bot: &Bot, session: String, name: String, task: String) -> Result<AgentRecord, String> {
+    let level = bot.effective_autonomy();
     let request = StartRequest {
         kind: bot.agent,
         session,
         cwd: bot.folder.clone(),
-        task: bots::task(hub.store().home(), bot),
+        task,
         worktree: true,
         bypass: level == Autonomy::FullAccess,
         remote_control: false,
@@ -658,7 +1091,12 @@ pub(crate) fn start_bot(hub: &Hub, bot: &Bot, at: u64) -> Result<AgentRecord, St
         profile: None,
     };
     let mut launch = prepare_named(hub, request, Some(name))?;
-    launch.choice.access = Some(BotAccess { level, memory: bot.memory.then(|| bot.memory_dir(hub.store().home())) });
+    launch.choice.access = Some(BotAccess {
+        level,
+        memory: bot.memory.then(|| bot.memory_dir(hub.store().home())),
+        connectors: bot.connectors.clone(),
+        notes: Vec::new(),
+    });
     launch.run(hub).map_err(|err| format!("could not start the agent: {err}"))
 }
 
@@ -1491,7 +1929,7 @@ pub fn tail(screen: &vt100::Screen, rows: u16) -> Vec<Vec<Run>> {
     lines[end.saturating_sub(usize::from(rows))..end].to_vec()
 }
 
-fn preview(store: &Store, agent: AgentId, rows: u16) -> Option<Preview> {
+pub(crate) fn preview(store: &Store, agent: AgentId, rows: u16) -> Option<Preview> {
     let runtime = store.read_runtime(agent).ok().flatten()?;
     let snapshot = client::peek(&runtime).ok()?;
     let mut parser = vt100::Parser::new(snapshot.size.rows, snapshot.size.cols, 0);
@@ -1701,6 +2139,27 @@ fn merge_then(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_telegram_token_and_the_link_code_are_taken_from_this_computer_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "octo-actions-telegram-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        let hub = Hub::open(&crate::paths::Home::at(dir.join("home"))).unwrap();
+        for message in [PhoneMsg::SetTelegramToken { token: ApiKey::new("1:abc") }, PhoneMsg::TelegramLink] {
+            let (reply, replies) = mpsc::channel();
+            handle_from(&hub, message, &reply, Origin::Remote);
+            drop(reply);
+            let seen: Vec<Event> = replies.iter().collect();
+            assert!(
+                matches!(seen.as_slice(), [Event::Reply(BridgeMsg::Notice { tone: Tone::Warn, text })] if text == REMOTE_TELEGRAM)
+            );
+        }
+        assert!(!crate::channels::path(hub.store().home()).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn texts(lines: &[Vec<Run>]) -> Vec<String> {
         lines.iter().map(|runs| runs.iter().map(|run| run.0.as_str()).collect()).collect()
@@ -1942,5 +2401,17 @@ rm -rf",
         assert_eq!(problem, Some(crate::folders::MakeProblem::Invalid));
         assert!(!dir.parent().unwrap().join("escape").exists(), "a name never climbs out of the folder");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_connector_has_one_sign_in_waiting_at_a_time_and_a_short_rest_after_it() {
+        let now = Instant::now();
+        let first = claim_login("guarded", now).unwrap();
+        assert_eq!(claim_login("guarded", now).err(), Some(LOGIN_PENDING));
+        assert!(claim_login("another", now).is_ok(), "other connectors are not held back");
+        drop(first);
+        assert_eq!(claim_login("guarded", now).err(), Some(LOGIN_COOLING));
+        let later = now + LOGIN_COOLDOWN + Duration::from_secs(1);
+        assert!(claim_login("guarded", later).is_ok());
     }
 }

@@ -78,6 +78,14 @@ impl Home {
         self.root.join("bots").join(id.to_string()).join("memory")
     }
 
+    pub fn bot_chat_dir(&self, id: u64) -> PathBuf {
+        self.root.join("bots").join(id.to_string()).join("chat")
+    }
+
+    pub fn group_dir(&self, id: u64) -> PathBuf {
+        self.root.join("groups").join(id.to_string())
+    }
+
     pub fn trash_dir(&self) -> PathBuf {
         self.root.join("trash")
     }
@@ -148,6 +156,14 @@ impl Home {
 
     pub fn qwen_settings_file(&self, id: AgentId) -> PathBuf {
         self.agent_dir(id).join("qwen-settings.json")
+    }
+
+    pub fn mcp_file(&self, id: AgentId) -> PathBuf {
+        self.agent_dir(id).join("mcp.json")
+    }
+
+    pub fn mcp_env_file(&self, id: AgentId) -> PathBuf {
+        self.agent_dir(id).join("mcp-env.json")
     }
 
     pub fn plugin_file(&self, id: AgentId) -> PathBuf {

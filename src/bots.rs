@@ -1,11 +1,14 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::botchat;
+use crate::botcheck::Check;
 use crate::fsutil;
 use crate::launch::{can_confine, takes_effort};
 use crate::model::{AgentId, AgentKind};
@@ -13,9 +16,13 @@ use crate::models;
 use crate::orchestrator::relay;
 use crate::paths::Home;
 use crate::prices::Prices;
-use crate::routines::{self, Failure, LastRun, Missed, Offset, Routine, Run, RunResult, Schedule, Stamp, Summary};
+use crate::routines::{
+    self, Failure, LastRun, Missed, Offset, Routine, Run, RunResult, RunTrigger, Schedule, Stamp, Summary,
+};
 use crate::spend;
-use crate::util::{DAY_MS, civil_date_from_ms, local_offset_ms, now_ms};
+use crate::tokens::Counts;
+use crate::util::{DAY_MS, civil_date_from_ms, local_offset_ms, lock, now_ms, random_bytes, to_hex};
+use crate::vault::{self, Secret, Vault};
 
 pub const FILE: &str = "bots.json";
 const LOCK_FILE: &str = "bots.lock";
@@ -32,6 +39,9 @@ pub const MAX_CONNECTOR_CHARS: usize = 64;
 pub const MAX_SUMMARY_CHARS: usize = 1_000;
 pub const MAX_MEMORY_BYTES: usize = 16 * 1_024;
 pub const MEMORY_FILE: &str = "memory.md";
+pub const MAX_AVATAR_SEED_CHARS: usize = 64;
+pub const HOOK_ID_BYTES: usize = 16;
+const HOOK_TOKEN_BYTES: usize = 32;
 
 const EMPTY_NAME: &str = "give the bot a name";
 const NAME_TOO_LONG: &str = "a bot name can have up to 60 characters";
@@ -52,8 +62,17 @@ const TAKEN: &str = "there is already a bot with that name";
 const TOO_MANY: &str = "too many bots; delete some first";
 pub(crate) const UNKNOWN: &str = "that bot no longer exists";
 const BUSY: &str = "that bot is still running";
+const HOOK_PAUSED: &str = "that bot is paused";
+const HOOK_ON: &str = "the webhook of that bot is already on; rotate it to get a new token";
+const BAD_AVATAR_SEED: &str = "that avatar seed is not valid";
+const BAD_AVATAR_COLOR: &str = "an avatar color is a hex code like #3b93f0";
 const NO_NOTES: &str = "No notes yet.";
+const MEMORY_HEADER: &str = "\n\n## Memory of this bot\n\n";
+const MEMORY_TAIL: &str = "Keep each entry short.";
 pub const OVER_CAP: &str = "over daily cap";
+pub const UNPRICED: &str = "usage without a known price";
+const UNPRICED_TODAY: &str =
+    "this bot used a model without a known price today, so its daily spending cap counts as reached until tomorrow";
 const OVER_CAP_TODAY: &str = "this bot is over its daily spending cap and starts again tomorrow";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,6 +82,14 @@ pub enum Autonomy {
     FolderOnly,
     AskBefore,
     FullAccess,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AvatarStyle {
+    #[default]
+    Flat,
+    Plush,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -78,6 +105,12 @@ impl Default for Triggers {
     fn default() -> Self {
         Triggers { manual: true, schedules: Vec::new() }
     }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Webhook {
+    pub hook_id: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -103,6 +136,8 @@ pub struct Draft {
     pub daily_cap: Option<u64>,
     #[serde(default)]
     pub missed: Missed,
+    #[serde(default)]
+    pub check: Option<Check>,
 }
 
 fn keeps_memory() -> bool {
@@ -129,10 +164,22 @@ pub struct Bot {
     pub triggers: Triggers,
     #[serde(default)]
     pub connectors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<Webhook>,
     #[serde(default)]
     pub daily_cap: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Check>,
+    #[serde(default)]
+    pub avatar_seed: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_color: Option<String>,
+    #[serde(default)]
+    pub avatar_style: AvatarStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_until: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_agent: Option<AgentId>,
     pub enabled: bool,
     #[serde(default)]
     pub missed: Missed,
@@ -151,6 +198,28 @@ pub struct Bot {
 }
 
 impl Draft {
+    pub fn new(name: &str, instructions: &str, agent: AgentKind, folder: &str) -> Self {
+        Draft {
+            name: name.to_string(),
+            instructions: instructions.to_string(),
+            agent,
+            model: None,
+            effort: None,
+            folder: folder.to_string(),
+            memory: keeps_memory(),
+            autonomy: Autonomy::default(),
+            triggers: Triggers::default(),
+            connectors: Vec::new(),
+            daily_cap: None,
+            missed: Missed::default(),
+            check: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        clean(self).map(|_| ())
+    }
+
     pub fn from_routine(routine: &routines::Draft) -> Self {
         Draft {
             name: routine.name.clone(),
@@ -165,6 +234,7 @@ impl Draft {
             connectors: Vec::new(),
             daily_cap: None,
             missed: routine.missed,
+            check: None,
         }
     }
 
@@ -173,7 +243,8 @@ impl Draft {
         let mut schedules = bot.triggers.schedules.clone();
         match schedules.first_mut() {
             Some(first) => *first = routine.schedule.clone(),
-            None => schedules.push(routine.schedule.clone()),
+            None if routine.schedule != bot.legacy_schedule() => schedules.push(routine.schedule.clone()),
+            None => {}
         }
         Draft {
             name: routine.name.clone(),
@@ -188,6 +259,7 @@ impl Draft {
             connectors: bot.connectors.clone(),
             daily_cap: bot.daily_cap,
             missed: routine.missed,
+            check: bot.check.clone(),
         }
     }
 }
@@ -227,8 +299,33 @@ impl Bot {
         self.paused_until.is_some_and(|until| until > now)
     }
 
-    fn over_cap(&self, spent: &HashMap<u64, u64>) -> bool {
-        self.daily_cap.is_some_and(|cap| spent.get(&self.id).copied().unwrap_or(0) >= cap)
+    pub fn chat_allowed(&self, now: u64, spent: &SpentToday) -> Result<(), String> {
+        if !self.enabled {
+            return Err(botchat::PAUSED.to_string());
+        }
+        if self.paused(now) || self.over_cap(spent) {
+            return Err(self.cap_error(spent));
+        }
+        Ok(())
+    }
+
+    fn over_cap(&self, spent: &SpentToday) -> bool {
+        let today = spent.get(&self.id).copied().unwrap_or_default();
+        self.daily_cap.is_some_and(|cap| today.cost >= cap || today.unpriced)
+    }
+
+    fn cap_error(&self, spent: &SpentToday) -> String {
+        match self.cap_note(spent) {
+            UNPRICED => UNPRICED_TODAY.to_string(),
+            _ => OVER_CAP_TODAY.to_string(),
+        }
+    }
+
+    fn cap_note(&self, spent: &SpentToday) -> &'static str {
+        match spent.get(&self.id) {
+            Some(today) if today.unpriced && self.daily_cap.is_some_and(|cap| today.cost < cap) => UNPRICED,
+            _ => OVER_CAP,
+        }
     }
 
     fn pause_for_today(&mut self, now: u64, offset: Offset) {
@@ -265,6 +362,7 @@ impl Bot {
             agent: self.agent,
             enabled: self.enabled,
             schedule: self.legacy_schedule(),
+            manual_only: self.triggers.schedules.is_empty(),
             next_due: self.next_due,
             last: self.history.first().map(|run| LastRun { at: run.at, agent: run.agent, result: run.result }),
             running: self.running(),
@@ -301,8 +399,14 @@ impl Bot {
             autonomy: Autonomy::default(),
             triggers: Triggers { manual: true, schedules: vec![routine.schedule.clone()] },
             connectors: Vec::new(),
+            webhook: None,
             daily_cap: None,
+            check: None,
+            avatar_seed: derived_seed(routine.id),
+            avatar_color: None,
+            avatar_style: AvatarStyle::default(),
             paused_until: None,
+            chat_agent: None,
             enabled: routine.enabled,
             missed: routine.missed,
             next_due: routine.next_due,
@@ -330,6 +434,29 @@ struct Cleaned {
     effort: Option<String>,
     triggers: Triggers,
     connectors: Vec<String>,
+    check: Option<Check>,
+}
+
+fn derived_seed(id: u64) -> String {
+    format!("bot-{id}")
+}
+
+fn fresh_seed(id: u64) -> String {
+    random_bytes::<6>().map(|bytes| to_hex(&bytes)).unwrap_or_else(|_| derived_seed(id))
+}
+
+pub(crate) fn valid_avatar_seed(seed: &str) -> bool {
+    !seed.is_empty()
+        && seed.len() <= MAX_AVATAR_SEED_CHARS
+        && seed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub(crate) fn clean_avatar_color(color: &str) -> Result<String, String> {
+    let digits = color.trim().strip_prefix('#').unwrap_or("");
+    if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(BAD_AVATAR_COLOR.to_string());
+    }
+    Ok(format!("#{}", digits.to_ascii_lowercase()))
 }
 
 fn clean_triggers(triggers: &Triggers) -> Result<Triggers, String> {
@@ -415,6 +542,7 @@ fn clean(draft: &Draft) -> Result<Cleaned, String> {
         effort: effort.map(str::to_string),
         triggers: clean_triggers(&draft.triggers)?,
         connectors: clean_connectors(&draft.connectors)?,
+        check: draft.check.as_ref().map(Check::cleaned).transpose()?,
     })
 }
 
@@ -474,8 +602,14 @@ impl Bots {
             autonomy: draft.autonomy,
             triggers: cleaned.triggers,
             connectors: cleaned.connectors,
+            webhook: None,
             daily_cap: draft.daily_cap,
+            check: cleaned.check,
+            avatar_seed: fresh_seed(id),
+            avatar_color: None,
+            avatar_style: AvatarStyle::default(),
             paused_until: None,
+            chat_agent: None,
             enabled: true,
             missed: draft.missed,
             next_due,
@@ -504,6 +638,7 @@ impl Bots {
         bot.autonomy = draft.autonomy;
         bot.triggers = cleaned.triggers;
         bot.connectors = cleaned.connectors;
+        bot.check = cleaned.check;
         if bot.daily_cap != draft.daily_cap {
             bot.paused_until = None;
         }
@@ -516,6 +651,30 @@ impl Bots {
         Ok(())
     }
 
+    pub fn set_avatar(
+        &mut self,
+        id: u64,
+        seed: Option<&str>,
+        color: Option<&str>,
+        style: AvatarStyle,
+        now: u64,
+    ) -> Result<(), String> {
+        let at = self.position(id)?;
+        let seed = seed.map(str::trim);
+        if seed.is_some_and(|seed| !valid_avatar_seed(seed)) {
+            return Err(BAD_AVATAR_SEED.to_string());
+        }
+        let color = color.map(str::trim).filter(|color| !color.is_empty()).map(clean_avatar_color).transpose()?;
+        let bot = &mut self.bots[at];
+        if let Some(seed) = seed {
+            bot.avatar_seed = seed.to_string();
+        }
+        bot.avatar_color = color;
+        bot.avatar_style = style;
+        bot.updated_at = now;
+        Ok(())
+    }
+
     pub fn set_enabled(&mut self, id: u64, enabled: bool, now: u64, offset: Offset) -> Result<(), String> {
         let at = self.position(id)?;
         let bot = &mut self.bots[at];
@@ -525,6 +684,18 @@ impl Bots {
         bot.enabled = enabled;
         bot.updated_at = now;
         bot.next_due = if enabled { first_due(&bot.triggers, now, offset) } else { None };
+        Ok(())
+    }
+
+    pub fn resume(&mut self, id: u64, now: u64, offset: Offset) -> Result<(), String> {
+        let at = self.position(id)?;
+        self.bots[at].paused_until = None;
+        self.set_enabled(id, true, now, offset)
+    }
+
+    pub fn set_chat_agent(&mut self, id: u64, agent: Option<AgentId>) -> Result<(), String> {
+        let at = self.position(id)?;
+        self.bots[at].chat_agent = agent;
         Ok(())
     }
 
@@ -541,7 +712,10 @@ impl Bots {
     pub fn links(&self) -> HashMap<AgentId, (u64, RunResult)> {
         self.bots
             .iter()
-            .flat_map(|bot| bot.history.iter().filter_map(|run| run.agent.map(|agent| (agent, (bot.id, run.result)))))
+            .flat_map(|bot| {
+                let chat = bot.chat_agent.map(|agent| (agent, (bot.id, RunResult::Running)));
+                bot.history.iter().filter_map(|run| run.agent.map(|agent| (agent, (bot.id, run.result)))).chain(chat)
+            })
             .collect()
     }
 
@@ -554,7 +728,7 @@ impl Bots {
             .collect()
     }
 
-    pub fn claim_due(&mut self, now: u64, offset: Offset, limit: usize, spent: &HashMap<u64, u64>) -> Vec<Bot> {
+    pub fn claim_due(&mut self, now: u64, offset: Offset, limit: usize, spent: &SpentToday) -> Vec<Bot> {
         let mut claimed = Vec::new();
         for bot in self.bots.iter_mut().filter(|bot| bot.due(now)) {
             let Some(due) = bot.next_due else { continue };
@@ -579,7 +753,7 @@ impl Bots {
                 bot.pause_for_today(now, offset);
                 bot.record(Run {
                     result: RunResult::SkippedCap,
-                    note: OVER_CAP.to_string(),
+                    note: bot.cap_note(spent).to_string(),
                     pending_alert: true,
                     ..Run::started(now)
                 });
@@ -594,24 +768,53 @@ impl Bots {
                 continue;
             }
             bot.last_run = Some(now);
-            bot.record(Run::started(now));
+            bot.record(Run { trigger: Some(RunTrigger::Schedule), ..Run::started(now) });
             claimed.push(bot.clone());
         }
         claimed
     }
 
-    pub fn claim_now(&mut self, id: u64, now: u64, spent: &HashMap<u64, u64>) -> Result<Bot, String> {
+    pub fn claim_now(&mut self, id: u64, now: u64, spent: &SpentToday) -> Result<Bot, String> {
+        self.claim(id, now, spent, RunTrigger::Manual)
+    }
+
+    pub fn claim_telegram(&mut self, id: u64, now: u64, spent: &SpentToday) -> Result<Bot, String> {
+        self.claim(id, now, spent, RunTrigger::Telegram)
+    }
+
+    pub fn claim_hook(&mut self, hook_id: &str, now: u64, spent: &SpentToday) -> Result<Bot, String> {
+        let bot = self.find_hook(hook_id).ok_or_else(|| UNKNOWN.to_string())?;
+        if !bot.enabled {
+            return Err(HOOK_PAUSED.to_string());
+        }
+        let id = bot.id;
+        self.claim(id, now, spent, RunTrigger::Webhook)
+    }
+
+    fn claim(&mut self, id: u64, now: u64, spent: &SpentToday, trigger: RunTrigger) -> Result<Bot, String> {
         let at = self.position(id)?;
         let bot = &mut self.bots[at];
         if bot.running() {
             return Err(BUSY.to_string());
         }
         if bot.paused(now) || bot.over_cap(spent) {
-            return Err(OVER_CAP_TODAY.to_string());
+            return Err(bot.cap_error(spent));
         }
         bot.last_run = Some(now);
-        bot.record(Run::started(now));
+        bot.record(Run { trigger: Some(trigger), ..Run::started(now) });
         Ok(bot.clone())
+    }
+
+    pub fn find_hook(&self, hook_id: &str) -> Option<&Bot> {
+        self.bots.iter().find(|bot| bot.webhook.as_ref().is_some_and(|webhook| webhook.hook_id == hook_id))
+    }
+
+    pub fn set_webhook(&mut self, id: u64, webhook: Option<Webhook>, now: u64) -> Result<(), String> {
+        let at = self.position(id)?;
+        let bot = &mut self.bots[at];
+        bot.webhook = webhook;
+        bot.updated_at = now;
+        Ok(())
     }
 
     fn run_mut(&mut self, id: u64, at: u64) -> Option<&mut Run> {
@@ -623,9 +826,10 @@ impl Bots {
             .find(|run| run.at == at && run.result == RunResult::Running)
     }
 
-    pub fn attach(&mut self, id: u64, at: u64, agent: AgentId) {
+    pub fn attach(&mut self, id: u64, at: u64, agent: AgentId, note: &str) {
         if let Some(run) = self.run_mut(id, at) {
             run.agent = Some(agent);
+            run.note = note.chars().take(routines::MAX_NOTE_CHARS).collect();
         }
     }
 
@@ -633,6 +837,12 @@ impl Bots {
         if let Some(run) = self.run_mut(id, at) {
             let note: String = note.chars().take(routines::MAX_NOTE_CHARS).collect();
             finish(run, now, &Outcome::new(RunResult::Failed, note));
+        }
+    }
+
+    pub fn conclude(&mut self, id: u64, at: u64, now: u64, outcome: &Outcome) {
+        if let Some(run) = self.run_mut(id, at) {
+            finish(run, now, outcome);
         }
     }
 
@@ -683,7 +893,10 @@ impl Bots {
                             finish(run, now, &Outcome::new(RunResult::Failed, note));
                         }
                     }
-                    None if age > routines::START_LIMIT_MS => {
+                    None if age
+                        > routines::START_LIMIT_MS
+                            + bot.check.as_ref().map_or(0, |check| check.timeout_secs * 1_000) =>
+                    {
                         finish(run, now, &Outcome::new(RunResult::Failed, routines::NEVER_STARTED.to_string()));
                     }
                     None => {}
@@ -751,7 +964,11 @@ fn migrate_locked(home: &Home, now: u64) -> Result<bool, String> {
 }
 
 pub fn load(home: &Home) -> Bots {
-    fsutil::read_json_opt::<Bots>(&path(home)).ok().flatten().unwrap_or_default()
+    let mut bots = fsutil::read_json_opt::<Bots>(&path(home)).ok().flatten().unwrap_or_default();
+    for bot in bots.bots.iter_mut().filter(|bot| bot.avatar_seed.is_empty()) {
+        bot.avatar_seed = derived_seed(bot.id);
+    }
+    bots
 }
 
 pub fn save(home: &Home, bots: &Bots) -> io::Result<()> {
@@ -761,35 +978,63 @@ pub fn save(home: &Home, bots: &Bots) -> io::Result<()> {
     fsutil::write_json_atomic(&path(home), bots)
 }
 
-pub fn spent_today(home: &Home, ids: &[u64], now: u64, offset: Offset) -> HashMap<u64, u64> {
-    let wanted: HashSet<u64> = ids.iter().copied().collect();
-    let mut spent: HashMap<u64, u64> = HashMap::new();
-    if wanted.is_empty() {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DaySpend {
+    pub cost: u64,
+    pub unpriced: bool,
+}
+
+pub type SpentToday = HashMap<u64, DaySpend>;
+
+type LedgerStamp = (Option<SystemTime>, u64);
+type DayCounts = HashMap<u64, HashMap<String, Counts>>;
+
+type DayLedger = (LedgerStamp, String, DayCounts);
+
+static DAY_LEDGERS: OnceLock<Mutex<HashMap<PathBuf, DayLedger>>> = OnceLock::new();
+
+fn day_counts(home: &Home, today: &str) -> DayCounts {
+    let key = home.spend_dir();
+    let stamp = spend::month_stamp(home, today);
+    let cache = DAY_LEDGERS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((cached, day, counts)) = lock(cache).get(&key)
+        && *cached == stamp
+        && day == today
+    {
+        return counts.clone();
+    }
+    let mut counts: DayCounts = HashMap::new();
+    let _ = spend::read_day(home, today, |line| {
+        let Some(bot) = line.bot.as_deref().and_then(|bot| bot.parse::<u64>().ok()) else { return };
+        counts.entry(bot).or_default().entry(line.model.clone()).or_default().add(&line.counts);
+    });
+    lock(cache).insert(key, (stamp, today.to_string(), counts.clone()));
+    counts
+}
+
+pub fn spent_today(home: &Home, ids: &[u64], now: u64, offset: Offset) -> SpentToday {
+    let mut spent: SpentToday = HashMap::new();
+    if ids.is_empty() {
         return spent;
     }
     let (year, month, day) = civil_date_from_ms(now.saturating_add_signed(offset(now)));
     let today = format!("{year:04}-{month:02}-{day:02}");
     let prices = Prices::load(home);
-    let _ = spend::read(home, &today, &today, |line| {
-        let Some(bot) = line.bot.as_deref().and_then(|bot| bot.parse::<u64>().ok()).filter(|bot| wanted.contains(bot))
-        else {
-            return;
-        };
-        if let Some(cost) = prices.cost(&line.model, &line.counts) {
-            let total = spent.entry(bot).or_default();
-            *total = total.saturating_add(cost.total());
+    let counts = day_counts(home, &today);
+    for id in ids {
+        let Some(models) = counts.get(id) else { continue };
+        let total = spent.entry(*id).or_default();
+        for (model, tokens) in models {
+            match prices.cost(model, tokens) {
+                Some(cost) => total.cost = total.cost.saturating_add(cost.total()),
+                None => total.unpriced |= tokens != &Counts::default(),
+            }
         }
-    });
+    }
     spent
 }
 
-pub fn spent_by_capped(
-    home: &Home,
-    bots: &Bots,
-    now: u64,
-    offset: Offset,
-    only: impl Fn(&Bot) -> bool,
-) -> HashMap<u64, u64> {
+pub fn spent_by_capped(home: &Home, bots: &Bots, now: u64, offset: Offset, only: impl Fn(&Bot) -> bool) -> SpentToday {
     let ids: Vec<u64> = bots
         .bots
         .iter()
@@ -813,12 +1058,16 @@ pub fn claim_now(home: &Home, id: u64, now: u64) -> Result<Bot, String> {
     edit(home, |bots| bots.claim_now(id, now, &spent)).map(|(_, claimed)| claimed)
 }
 
-pub fn attach(home: &Home, id: u64, at: u64, agent: AgentId) -> Result<(), String> {
+pub fn attach(home: &Home, id: u64, at: u64, agent: AgentId, note: &str) -> Result<(), String> {
     edit(home, |bots| {
-        bots.attach(id, at, agent);
+        bots.attach(id, at, agent, note);
         Ok(())
     })
     .map(|_| ())
+}
+
+pub fn attach_chat(home: &Home, id: u64, agent: Option<AgentId>) -> Result<(), String> {
+    edit(home, |bots| bots.set_chat_agent(id, agent)).map(|_| ())
 }
 
 pub fn fail(home: &Home, id: u64, at: u64, note: &str) -> Result<(), String> {
@@ -833,11 +1082,45 @@ pub fn settle(home: &Home, now: u64, outcomes: &HashMap<AgentId, Outcome>) -> Re
     edit(home, |bots| Ok(bots.settle(now, outcomes))).map(|(_, settled)| settled)
 }
 
+pub fn conclude(home: &Home, id: u64, at: u64, outcome: &Outcome) -> Result<(), String> {
+    edit(home, |bots| {
+        bots.conclude(id, at, now_ms(), outcome);
+        Ok(())
+    })
+    .map(|_| ())
+}
+
 pub fn take_failures(home: &Home) -> Result<Vec<Failure>, String> {
     edit(home, |bots| Ok(bots.failures())).map(|(_, failures)| failures)
 }
 
+pub fn set_webhook(home: &Home, id: u64, enable: bool, rotate: bool) -> Result<Option<String>, String> {
+    let vault = Vault::open(home).map_err(|err| err.to_string())?;
+    let name = vault::webhook_name(id);
+    let now = now_ms();
+    let current = load(home).find(id).ok_or_else(|| UNKNOWN.to_string())?.webhook.clone();
+    if !enable {
+        edit(home, |bots| bots.set_webhook(id, None, now))?;
+        vault.delete(&name).map_err(|err| err.to_string())?;
+        return Ok(None);
+    }
+    if current.is_some() && !rotate {
+        return Err(HOOK_ON.to_string());
+    }
+    let generated = |err: io::Error| err.to_string();
+    let hook_id = to_hex(&random_bytes::<HOOK_ID_BYTES>().map_err(generated)?);
+    let token = to_hex(&random_bytes::<HOOK_TOKEN_BYTES>().map_err(generated)?);
+    vault.set(&name, &Secret::new(token.as_str())).map_err(generated)?;
+    edit(home, |bots| bots.set_webhook(id, Some(Webhook { hook_id }), now))?;
+    Ok(Some(token))
+}
+
+pub fn webhook_token(home: &Home, id: u64) -> Option<Secret> {
+    Vault::open(home).ok()?.get(&vault::webhook_name(id)).ok().flatten()
+}
+
 pub fn forget(home: &Home, id: u64) -> io::Result<()> {
+    let _ = Vault::open(home).and_then(|vault| vault.delete(&vault::webhook_name(id)));
     match home.bot_memory_dir(id).parent() {
         Some(folder) => fsutil::remove_dir_all_retry(folder),
         None => Ok(()),
@@ -879,9 +1162,17 @@ pub fn task(home: &Home, bot: &Bot) -> String {
     )
 }
 
+pub fn visible_task(task: &str) -> String {
+    let Some(start) = task.find(MEMORY_HEADER) else { return task.to_string() };
+    let after = &task[start..];
+    let rest = after.find(MEMORY_TAIL).map_or("", |end| &after[end + MEMORY_TAIL.len()..]);
+    format!("{}{rest}", &task[..start]).trim().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::botcheck;
 
     const HOUR: u64 = 3_600_000;
     const NOON: u64 = 20_000 * 86_400_000 + 12 * HOUR;
@@ -904,6 +1195,7 @@ mod tests {
             connectors: Vec::new(),
             daily_cap: None,
             missed: Missed::Skip,
+            check: None,
         }
     }
 
@@ -941,6 +1233,75 @@ mod tests {
         let home = temp_home(tag);
         std::fs::write(routines::path(&home), SAMPLE_ROUTINES).unwrap();
         home
+    }
+
+    #[test]
+    fn a_bot_keeps_a_cleaned_check_that_an_update_can_change_or_remove_and_a_bad_one_is_refused() {
+        let mut bots = Bots::default();
+        let watch = Check { command: "  ./watch.sh  ".into(), timeout_secs: 30 };
+        let id = bots.add(&with("Watcher", |d| d.check = Some(watch.clone())), NOON, &utc).unwrap();
+        assert_eq!(bots.find(id).unwrap().check, Some(Check { command: "./watch.sh".into(), timeout_secs: 30 }));
+        let blank = Check { command: " ".into(), timeout_secs: 30 };
+        assert!(bots.add(&with("Blank", |d| d.check = Some(blank.clone())), NOON, &utc).is_err());
+        let slow = Check { command: "x".into(), timeout_secs: 601 };
+        assert!(bots.update(id, &with("Watcher", |d| d.check = Some(slow.clone())), NOON, &utc).is_err());
+        assert!(bots.find(id).unwrap().check.is_some(), "a refused edit changes nothing");
+        bots.update(id, &with("Watcher", |d| d.check = Some(Check::new("other.sh", None))), NOON + 1, &utc).unwrap();
+        assert_eq!(bots.find(id).unwrap().check, Some(Check { command: "other.sh".into(), timeout_secs: 60 }));
+        bots.update(id, &draft("Watcher"), NOON + 2, &utc).unwrap();
+        assert_eq!(bots.find(id).unwrap().check, None);
+        let plain = serde_json::to_string(&bots).unwrap();
+        assert!(!plain.contains("check"), "{plain}");
+    }
+
+    #[test]
+    fn a_run_ended_by_its_check_is_skipped_at_no_cost_without_an_alert_and_a_second_ending_changes_nothing() {
+        let mut bots = Bots::default();
+        let id = bots.add(&draft("Watcher"), NOON, &utc).unwrap();
+        bots.claim_now(id, NOON, &HashMap::new()).unwrap();
+        assert!(bots.find(id).unwrap().running());
+        let mut skipped = Outcome::new(RunResult::SkippedCheck, botcheck::NOTHING_NEW.to_string());
+        skipped.cost = Some(0);
+        bots.conclude(id, NOON, NOON + 10, &skipped);
+        let run = &bots.find(id).unwrap().history[0];
+        assert_eq!(
+            (run.result, run.note.as_str(), run.cost, run.ended, run.agent, run.pending_alert),
+            (RunResult::SkippedCheck, "Check found nothing new", Some(0), Some(NOON + 10), None, false)
+        );
+        assert!(!bots.find(id).unwrap().running());
+        assert!(bots.failures().is_empty());
+        let failed = Outcome::new(RunResult::Failed, "later".to_string());
+        bots.conclude(id, NOON, NOON + 20, &failed);
+        assert_eq!(bots.find(id).unwrap().history[0].result, RunResult::SkippedCheck);
+        assert!(bots.claim_now(id, NOON + 30, &HashMap::new()).is_ok(), "the bot can run again");
+    }
+
+    #[test]
+    fn a_failed_check_is_a_failed_run_that_raises_an_alert() {
+        let mut bots = Bots::default();
+        let id = bots.add(&draft("Watcher"), NOON, &utc).unwrap();
+        bots.claim_now(id, NOON, &HashMap::new()).unwrap();
+        let mut broken = Outcome::new(RunResult::Failed, "Check failed with exit code 2".to_string());
+        broken.summary = "Check failed with exit code 2: boom".to_string();
+        bots.conclude(id, NOON, NOON + 10, &broken);
+        let found = bots.failures();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].run.summary, "Check failed with exit code 2: boom");
+    }
+
+    #[test]
+    fn a_run_still_waiting_for_its_check_is_not_called_never_started_until_the_check_could_have_ended() {
+        let mut bots = Bots::default();
+        let id = bots.add(&with("Watcher", |d| d.check = Some(Check::new("slow.sh", Some(600)))), NOON, &utc).unwrap();
+        bots.claim_now(id, NOON, &HashMap::new()).unwrap();
+        assert!(bots.settle(NOON + routines::START_LIMIT_MS + 1, &HashMap::new()).is_empty());
+        assert!(bots.find(id).unwrap().running());
+        let late = NOON + routines::START_LIMIT_MS + 600_000 + 1;
+        assert_eq!(bots.settle(late, &HashMap::new()), vec![id]);
+        assert_eq!(bots.find(id).unwrap().history[0].result, RunResult::Failed);
+        let plain = bots.add(&draft("Plain"), NOON, &utc).unwrap();
+        bots.claim_now(plain, NOON, &HashMap::new()).unwrap();
+        assert_eq!(bots.settle(NOON + routines::START_LIMIT_MS + 1, &HashMap::new()), vec![plain]);
     }
 
     #[test]
@@ -1115,6 +1476,109 @@ mod tests {
         assert_eq!(minimal.autonomy, Autonomy::FolderOnly);
         assert_eq!(minimal.triggers, Triggers::default());
         assert!(minimal.memory && minimal.connectors.is_empty() && minimal.daily_cap.is_none());
+    }
+
+    #[test]
+    fn every_new_bot_gets_its_own_random_avatar_seed_and_the_flat_style() {
+        let mut bots = Bots::default();
+        let first = bots.add(&draft("One"), NOON, &utc).unwrap();
+        let second = bots.add(&draft("Two"), NOON, &utc).unwrap();
+        let (one, two) = (bots.find(first).unwrap(), bots.find(second).unwrap());
+        assert!(valid_avatar_seed(&one.avatar_seed) && valid_avatar_seed(&two.avatar_seed));
+        assert_ne!(one.avatar_seed, two.avatar_seed);
+        assert_eq!((one.avatar_color.clone(), one.avatar_style), (None, AvatarStyle::Flat));
+    }
+
+    #[test]
+    fn bots_saved_before_avatars_and_migrated_routines_get_a_seed_derived_from_their_id() {
+        let old: Bot = serde_json::from_str(
+            r#"{"id":7,"name":"n","instructions":"i","agent":"codex","folder":"/w","enabled":true}"#,
+        )
+        .unwrap();
+        assert_eq!((old.avatar_seed.as_str(), old.avatar_style), ("", AvatarStyle::Flat));
+        let home = temp_home("avatar-seed");
+        fsutil::write_json_atomic(&path(&home), &Bots { bots: vec![old], next: 7 }).unwrap();
+        assert_eq!(load(&home).find(7).unwrap().avatar_seed, "bot-7");
+        let routine: Routine =
+            serde_json::from_str::<routines::Routines>(SAMPLE_ROUTINES).unwrap().routines()[0].clone();
+        assert_eq!(Bot::from_routine(&routine, NOON).avatar_seed, format!("bot-{}", routine.id));
+    }
+
+    #[test]
+    fn a_bot_can_be_talked_to_unless_it_is_paused_or_over_its_cap() {
+        let mut bots = Bots::default();
+        let id = bots.add(&Draft { daily_cap: Some(100), ..draft("Talker") }, NOON, &utc).unwrap();
+        let none = HashMap::new();
+        let spent = |amount: u64| HashMap::from([(id, DaySpend { cost: amount, unpriced: false })]);
+        let bot = |bots: &Bots| bots.find(id).unwrap().clone();
+        assert_eq!(bot(&bots).chat_allowed(NOON, &none), Ok(()));
+        assert_eq!(bot(&bots).chat_allowed(NOON, &spent(99)), Ok(()));
+        assert_eq!(bot(&bots).chat_allowed(NOON, &spent(100)).unwrap_err(), OVER_CAP_TODAY);
+        bots.set_enabled(id, false, NOON, &utc).unwrap();
+        assert_eq!(bot(&bots).chat_allowed(NOON, &none).unwrap_err(), botchat::PAUSED);
+        bots.set_enabled(id, true, NOON, &utc).unwrap();
+        bots.bots[0].paused_until = Some(NOON + 1);
+        assert_eq!(bot(&bots).chat_allowed(NOON, &none).unwrap_err(), OVER_CAP_TODAY);
+        assert_eq!(bot(&bots).chat_allowed(NOON + 1, &none), Ok(()), "the pause of the day ends");
+    }
+
+    #[test]
+    fn the_agent_of_a_chat_links_to_its_bot_like_the_agent_of_a_run_and_is_kept_on_disk() {
+        let home = temp_home("chat-agent");
+        let (_, id) = edit(&home, |bots| bots.add(&draft("Talker"), NOON, &utc)).unwrap();
+        assert!(load(&home).links().is_empty());
+        attach_chat(&home, id, Some(31)).unwrap();
+        assert_eq!(load(&home).find(id).unwrap().chat_agent, Some(31));
+        assert_eq!(load(&home).links().get(&31), Some(&(id, RunResult::Running)));
+        let sent = serde_json::to_value(load(&home).bots()).unwrap();
+        assert_eq!(sent[0]["chatAgent"], 31);
+        attach_chat(&home, id, None).unwrap();
+        assert!(load(&home).links().is_empty());
+        assert!(serde_json::to_value(load(&home).bots()).unwrap()[0].get("chatAgent").is_none());
+        assert_eq!(attach_chat(&home, 99, Some(1)).unwrap_err(), UNKNOWN);
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn the_avatar_is_changed_with_a_valid_color_and_seed_and_nothing_else_moves() {
+        let mut bots = Bots::default();
+        let id = bots.add(&draft("Face"), NOON, &utc).unwrap();
+        let before = bots.find(id).unwrap().clone();
+        bots.set_avatar(id, Some(" my-seed_1 "), Some(" #3B93F0 "), AvatarStyle::Plush, NOON + 1).unwrap();
+        let bot = bots.find(id).unwrap();
+        assert_eq!(bot.avatar_seed, "my-seed_1");
+        assert_eq!(bot.avatar_color.as_deref(), Some("#3b93f0"));
+        assert_eq!(bot.avatar_style, AvatarStyle::Plush);
+        assert_eq!((bot.updated_at, bot.name.as_str()), (NOON + 1, before.name.as_str()));
+        bots.set_avatar(id, None, Some(""), AvatarStyle::Flat, NOON + 2).unwrap();
+        let bot = bots.find(id).unwrap();
+        assert_eq!((bot.avatar_seed.as_str(), bot.avatar_color.clone()), ("my-seed_1", None));
+    }
+
+    #[test]
+    fn a_bad_avatar_seed_or_color_is_refused_and_leaves_the_bot_as_it_was() {
+        let mut bots = Bots::default();
+        let id = bots.add(&draft("Face"), NOON, &utc).unwrap();
+        let before = bots.find(id).unwrap().clone();
+        for color in ["blue", "#12345", "#1234567", "#12345g", "3b93f0"] {
+            let result = bots.set_avatar(id, None, Some(color), AvatarStyle::Flat, NOON);
+            assert_eq!(result, Err(BAD_AVATAR_COLOR.to_string()), "{color}");
+        }
+        for seed in ["", "  ", "a b", "x/../y", &"a".repeat(MAX_AVATAR_SEED_CHARS + 1)] {
+            let result = bots.set_avatar(id, Some(seed), None, AvatarStyle::Flat, NOON);
+            assert_eq!(result, Err(BAD_AVATAR_SEED.to_string()), "{seed}");
+        }
+        assert_eq!(bots.set_avatar(99, None, None, AvatarStyle::Flat, NOON), Err(UNKNOWN.to_string()));
+        assert_eq!(bots.find(id).unwrap(), &before);
+    }
+
+    #[test]
+    fn the_avatar_travels_as_camel_case_and_a_missing_color_is_left_out() {
+        let mut bots = Bots::default();
+        let id = bots.add(&draft("Wire"), NOON, &utc).unwrap();
+        let sent = serde_json::to_value(bots.find(id).unwrap()).unwrap();
+        assert!(sent.get("avatarSeed").is_some() && sent.get("avatarColor").is_none());
+        assert_eq!(sent["avatarStyle"], "flat");
     }
 
     #[test]
@@ -1332,13 +1796,28 @@ mod tests {
     }
 
     #[test]
+    fn a_warning_given_when_the_agent_starts_stays_as_the_note_of_a_run_that_ends_without_one() {
+        let home = temp_home("warned");
+        let (_, id) = edit(&home, |bots| bots.add(&draft("Warned"), NOON, &utc)).unwrap();
+        claim_now(&home, id, NOON).unwrap();
+        attach(&home, id, NOON, 7, "connectors: github: the login expired").unwrap();
+        assert_eq!(load(&home).find(id).unwrap().history[0].note, "connectors: github: the login expired");
+        let outcomes = HashMap::from([(7, Outcome::new(RunResult::Passed, String::new()))]);
+        settle(&home, NOON + 5_000, &outcomes).unwrap();
+        let bots = load(&home);
+        let run = &bots.find(id).unwrap().history[0];
+        assert_eq!((run.result, run.note.as_str()), (RunResult::Passed, "connectors: github: the login expired"));
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
     fn a_run_ends_with_its_duration_summary_and_cost_and_a_failure_is_alerted_once() {
         let home = temp_home("outcome");
         let (_, ok) = edit(&home, |bots| bots.add(&draft("Ok"), NOON, &utc)).unwrap();
         let (_, bad) = edit(&home, |bots| bots.add(&draft("Bad"), NOON, &utc)).unwrap();
         for (id, agent) in [(ok, 7), (bad, 8)] {
             claim_now(&home, id, NOON).unwrap();
-            attach(&home, id, NOON, agent).unwrap();
+            attach(&home, id, NOON, agent, "").unwrap();
         }
         let long = "r".repeat(MAX_SUMMARY_CHARS + 50);
         let outcomes = HashMap::from([
@@ -1381,7 +1860,7 @@ mod tests {
         let (_, broken) = edit(&home, |bots| bots.add(&draft("Broken"), NOON, &utc)).unwrap();
         claim_now(&home, never, NOON).unwrap();
         claim_now(&home, long, NOON).unwrap();
-        attach(&home, long, NOON, 5).unwrap();
+        attach(&home, long, NOON, 5, "").unwrap();
         claim_now(&home, broken, NOON).unwrap();
         edit(&home, |bots| {
             bots.fail(broken, NOON, &"x".repeat(routines::MAX_NOTE_CHARS + 20), NOON + 7);
@@ -1441,6 +1920,11 @@ mod tests {
         assert!(with_notes.len() < MAX_MEMORY_BYTES + bot.instructions.len() + 1_000);
         std::fs::write(&file, "é".repeat(MAX_MEMORY_BYTES + 3)).unwrap();
         assert!(!memory_notes(&home, &bot).contains('\u{FFFD}'));
+        assert_eq!(visible_task(&fresh), "summarize the open pull requests");
+        assert_eq!(visible_task(&with_notes), "summarize the open pull requests");
+        assert_eq!(visible_task("plain task"), "plain task");
+        let chat = format!("{fresh}\n\n## Chat\n\nhello");
+        assert_eq!(visible_task(&chat), "summarize the open pull requests\n\n## Chat\n\nhello");
         let forgetful = Bot { memory: false, ..bot.clone() };
         assert_eq!(task(&home, &forgetful), "summarize the open pull requests");
         forget(&home, id).unwrap();
@@ -1499,10 +1983,22 @@ mod tests {
         );
         let by_hand = Bot { triggers: Triggers { manual: true, schedules: Vec::new() }, ..bot };
         assert_eq!(by_hand.summary().schedule, Schedule::Every { hours: routines::MAX_EVERY_HOURS });
+        assert!(by_hand.summary().manual_only);
+        let same = routines::Draft { schedule: by_hand.legacy_schedule(), ..routine.clone() };
+        let untouched = Draft::over(&by_hand, &same);
+        assert!(untouched.triggers.schedules.is_empty(), "editing a manual bot does not schedule it");
+        let chosen = routines::Draft { schedule: Schedule::Daily { at: 30 }, ..same };
+        assert_eq!(Draft::over(&by_hand, &chosen).triggers.schedules, [Schedule::Daily { at: 30 }]);
         let _ = std::fs::remove_dir_all(home.root());
     }
 
     fn spend_for(home: &Home, bot: u64, at: u64, key: &str, input: u64) -> u64 {
+        spend_with(home, bot, at, key, "claude-opus-4-7", input);
+        let counts = crate::tokens::Counts { input, output: 0, cache_read: 0, cache_write: 0 };
+        Prices::builtin().cost("claude-opus-4-7", &counts).unwrap().total()
+    }
+
+    fn spend_with(home: &Home, bot: u64, at: u64, key: &str, model: &str, input: u64) {
         let counts = crate::tokens::Counts { input, output: 0, cache_read: 0, cache_write: 0 };
         let who = spend::Who {
             agent: 9,
@@ -1513,9 +2009,8 @@ mod tests {
             project: "app".into(),
             device: "pc".into(),
         };
-        let usage = crate::tokens::Spent { at, model: "claude-opus-4-7".into(), counts, key: key.into() };
+        let usage = crate::tokens::Spent { at, model: model.into(), counts, key: key.into() };
         spend::record(home, &who, &[usage]).unwrap();
-        Prices::builtin().cost("claude-opus-4-7", &counts).unwrap().total()
     }
 
     fn capped(cap: u64) -> Draft {
@@ -1574,11 +2069,50 @@ mod tests {
         })
         .unwrap();
         let spent = spent_today(&home, &[id, other], NOON, &utc);
-        assert_eq!(spent.get(&id), Some(&paid), "yesterday and other bots are not counted");
+        assert_eq!(
+            spent.get(&id),
+            Some(&DaySpend { cost: paid, unpriced: false }),
+            "yesterday and other bots are not counted"
+        );
         let claimed = claim_due(&home, NOON, &utc, 5).unwrap();
         assert_eq!(ids(&claimed), [id, other]);
         assert!(load(&home).find(id).unwrap().paused_until.is_none());
         assert!(spent_today(&home, &[], NOON, &utc).is_empty());
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn usage_without_a_known_price_counts_as_unknown_and_stops_a_capped_bot_for_the_day() {
+        let home = temp_home("unpriced");
+        let id = bot_due_at(&home, &capped(5_000_000), NOON);
+        let uncapped = bot_due_at(&home, &draft("Free"), NOON);
+        spend_with(&home, id, NOON - HOUR, "a", "model-nobody-prices", 1_000);
+        spend_with(&home, uncapped, NOON - HOUR, "b", "model-nobody-prices", 1_000);
+        let spent = spent_today(&home, &[id, uncapped], NOON, &utc);
+        assert_eq!(spent.get(&id), Some(&DaySpend { cost: 0, unpriced: true }));
+        let (_, refused) = edit(&home, |bots| Ok(bots.claim_now(id, NOON, &spent))).unwrap();
+        assert_eq!(refused.unwrap_err(), UNPRICED_TODAY);
+        let claimed = claim_due(&home, NOON, &utc, 5).unwrap();
+        assert_eq!(ids(&claimed), [uncapped], "a bot without a cap keeps running");
+        let skipped = load(&home).find(id).unwrap().history[0].clone();
+        assert_eq!((skipped.result, skipped.note.as_str()), (RunResult::SkippedCap, UNPRICED));
+        assert!(load(&home).find(id).unwrap().paused(NOON));
+        let _ = std::fs::remove_dir_all(home.root());
+    }
+
+    #[test]
+    fn the_spending_of_today_is_read_again_only_when_the_ledger_changes() {
+        let home = temp_home("stamp");
+        let id = bot_due_at(&home, &draft("Watched"), NOON);
+        let first = spend_for(&home, id, NOON - HOUR, "a", 1_000_000);
+        let cost = |home: &Home| spent_today(home, &[id], NOON, &utc).get(&id).map(|spent| spent.cost);
+        assert_eq!(cost(&home), Some(first));
+        assert_eq!(cost(&home), Some(first), "the same file gives the same answer");
+        let second = spend_for(&home, id, NOON - HOUR, "b", 2_000_000);
+        assert_eq!(cost(&home), Some(first + second), "an appended line is seen");
+        spend_for(&home, id, NOON - DAY_MS, "c", 3_000_000);
+        assert_eq!(cost(&home), Some(first + second), "other days are never counted");
+        assert_eq!(spent_today(&home, &[id], NOON + DAY_MS, &utc).get(&id), None, "a new day starts clean");
         let _ = std::fs::remove_dir_all(home.root());
     }
 
@@ -1590,7 +2124,7 @@ mod tests {
         let capped_at = |cap: u64| Draft { daily_cap: Some(cap), ..capped(1) };
         edit(&home, |bots| bots.update(id, &capped_at(paid), NOON, &utc)).unwrap();
         let mut spent = HashMap::new();
-        spent.insert(id, paid);
+        spent.insert(id, DaySpend { cost: paid, unpriced: false });
         let (_, refused) = edit(&home, |bots| Ok(bots.claim_now(id, NOON, &spent))).unwrap();
         assert_eq!(refused.unwrap_err(), OVER_CAP_TODAY);
         claim_due(&home, NOON, &utc, 2).unwrap();
@@ -1617,5 +2151,82 @@ mod tests {
                 assert_eq!(bot.effective_autonomy(), wanted, "{kind:?} {level:?}");
             }
         }
+    }
+
+    fn with_webhook(bots: &mut Bots, id: u64, hook: &str) {
+        bots.set_webhook(id, Some(Webhook { hook_id: hook.into() }), NOON).unwrap();
+    }
+
+    #[test]
+    fn a_webhook_run_is_recorded_with_its_trigger_next_to_manual_and_scheduled_ones() {
+        let mut bots = Bots::default();
+        let id = bots.add(&with("Hooked", |d| d.triggers.schedules.clear()), NOON, &utc).unwrap();
+        with_webhook(&mut bots, id, "aa");
+        let none = HashMap::new();
+        let claimed = bots.claim_hook("aa", NOON, &none).unwrap();
+        assert_eq!(claimed.history[0].trigger, Some(RunTrigger::Webhook));
+        assert_eq!(claimed.last_run, Some(NOON));
+        assert_eq!(bots.claim_hook("aa", NOON + 1, &none).unwrap_err(), BUSY, "a running bot is not started twice");
+        let mut other = Bots::default();
+        let manual = other.add(&draft("Manual"), NOON, &utc).unwrap();
+        assert_eq!(other.claim_now(manual, NOON, &none).unwrap().history[0].trigger, Some(RunTrigger::Manual));
+        let mut timed = Bots::default();
+        timed.add(&with("Timed", |d| d.triggers.schedules = vec![Schedule::Every { hours: 1 }]), NOON, &utc).unwrap();
+        let due = timed.bots()[0].next_due.unwrap();
+        let started = timed.claim_due(due, &utc, 2, &none);
+        assert_eq!(started[0].history[0].trigger, Some(RunTrigger::Schedule));
+    }
+
+    #[test]
+    fn a_run_asked_for_in_telegram_is_recorded_with_its_trigger_and_keeps_the_limits_of_a_manual_run() {
+        let mut bots = Bots::default();
+        let id = bots.add(&with("Chatty", |d| d.daily_cap = Some(100)), NOON, &utc).unwrap();
+        let none = HashMap::new();
+        let claimed = bots.claim_telegram(id, NOON, &none).unwrap();
+        assert_eq!(claimed.history[0].trigger, Some(RunTrigger::Telegram));
+        assert_eq!(bots.claim_telegram(id, NOON + 1, &none).unwrap_err(), BUSY);
+        assert_eq!(bots.claim_telegram(99, NOON, &none).unwrap_err(), UNKNOWN);
+        let over = HashMap::from([(id, DaySpend { cost: 100, unpriced: false })]);
+        let mut capped = Bots::default();
+        let id = capped.add(&with("Capped", |d| d.daily_cap = Some(100)), NOON, &utc).unwrap();
+        assert!(capped.claim_telegram(id, NOON, &over).is_err());
+        assert!(capped.find(id).unwrap().history.is_empty());
+        let wire = serde_json::to_string(&RunTrigger::Telegram).unwrap();
+        assert_eq!(wire, "\"telegram\"");
+    }
+
+    #[test]
+    fn a_webhook_finds_its_bot_by_the_hook_id_only_and_refuses_a_paused_or_capped_bot() {
+        let mut bots = Bots::default();
+        let id = bots.add(&draft("Hooked"), NOON, &utc).unwrap();
+        assert!(bots.find_hook("aa").is_none(), "a bot without a webhook has no address");
+        with_webhook(&mut bots, id, "aa");
+        assert_eq!(bots.find_hook("aa").unwrap().id, id);
+        assert!(bots.find_hook("ab").is_none());
+        assert_eq!(bots.claim_hook("ab", NOON, &HashMap::new()).unwrap_err(), UNKNOWN);
+        bots.set_enabled(id, false, NOON, &utc).unwrap();
+        assert_eq!(bots.claim_hook("aa", NOON, &HashMap::new()).unwrap_err(), HOOK_PAUSED);
+        assert!(bots.find(id).unwrap().history.is_empty(), "a refused call leaves no run");
+        bots.set_enabled(id, true, NOON, &utc).unwrap();
+        bots.update(id, &with("Hooked", |d| d.daily_cap = Some(1)), NOON, &utc).unwrap();
+        let mut spent = HashMap::new();
+        spent.insert(id, DaySpend { cost: 5, unpriced: false });
+        assert_eq!(bots.claim_hook("aa", NOON, &spent).unwrap_err(), OVER_CAP_TODAY);
+        bots.set_webhook(id, None, NOON).unwrap();
+        assert!(bots.find_hook("aa").is_none(), "turning it off closes the address");
+    }
+
+    #[test]
+    fn a_webhook_survives_an_edit_of_the_bot_and_never_writes_a_secret_to_the_file() {
+        let mut bots = Bots::default();
+        let id = bots.add(&draft("Hooked"), NOON, &utc).unwrap();
+        with_webhook(&mut bots, id, "aa");
+        bots.update(id, &with("Hooked", |d| d.instructions = "new".into()), NOON + 1, &utc).unwrap();
+        assert_eq!(bots.find(id).unwrap().webhook, Some(Webhook { hook_id: "aa".into() }));
+        let text = serde_json::to_string(&bots).unwrap();
+        assert!(text.contains(r#""webhook":{"hookId":"aa"}"#), "{text}");
+        let mut without = Bots::default();
+        without.add(&draft("Plain"), NOON, &utc).unwrap();
+        assert!(!serde_json::to_string(&without).unwrap().contains("webhook"));
     }
 }

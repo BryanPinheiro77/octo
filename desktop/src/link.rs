@@ -114,7 +114,7 @@ pub fn watch(hub: &Arc<Hub>, current: &Arc<AtomicU64>, channel: Channel) -> Resu
             if webview.send(&welcome(&hub)).is_err() {
                 return;
             }
-            let mut peer = Peer::join(&hub);
+            let mut peer = Peer::join_local(&hub);
             if ready.send(peer.inbox()).is_err() {
                 return;
             }
@@ -170,6 +170,7 @@ fn open_link(url: String) -> Result<(), String> {
 
 fn open_hub(home: &Home) -> io::Result<Arc<Hub>> {
     let hub = Hub::open_orchestrating(home)?;
+    orkai::connectors::deliver::sweep(home, std::time::SystemTime::now());
     launch::prune_holder_binaries(home, hub.launcher().holder_exe());
     Ok(hub)
 }
@@ -495,8 +496,12 @@ mod tests {
         assert!(hub.launcher().holder_exe().exists(), "the holder of this version stays");
         let octo = hub.orchestrator().expect("the hub of the desktop app is the one that orchestrates");
         assert!(!octo.is_enabled() && !octo.is_awake(), "Octo watches nothing until it is turned on");
-        let written: Vec<_> =
-            std::fs::read_dir(home.orchestrator_dir()).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        let written: Vec<_> = std::fs::read_dir(home.orchestrator_dir())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .filter(|name| name != "telegram.lock")
+            .collect();
         assert_eq!(written, ["desktop.lock"], "opening the app only says it is here, for the phone");
         assert!(orkai::orchestrator::relay::desktop_present(&home));
         Link::new(Arc::clone(&hub)).shut_down();

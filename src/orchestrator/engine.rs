@@ -800,7 +800,7 @@ mod tests {
     }
 
     fn said(output: &str, errors: &str) -> Reply {
-        Reply { output: output.to_string(), errors: errors.to_string() }
+        Reply { output: output.to_string(), errors: errors.to_string(), code: Some(0) }
     }
 
     fn call(kind: AgentKind, prompt: &str) -> Call<'_> {

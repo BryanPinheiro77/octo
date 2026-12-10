@@ -24,6 +24,7 @@ const VIEW_FILE: &str = "view.json";
 const INBOX_DIR: &str = "inbox";
 const PRESENCE_FILE: &str = "desktop.lock";
 const SERVING_FILE: &str = "serving.lock";
+const TELEGRAM_FILE: &str = "telegram.lock";
 const LOCK_RETRY: Duration = Duration::from_millis(5);
 const COMMAND_SUFFIX: &str = ".json";
 #[cfg(windows)]
@@ -45,6 +46,10 @@ pub fn presence_file(home: &Home) -> PathBuf {
 
 pub fn serving_file(home: &Home) -> PathBuf {
     home.orchestrator_dir().join(SERVING_FILE)
+}
+
+pub fn telegram_file(home: &Home) -> PathBuf {
+    home.orchestrator_dir().join(TELEGRAM_FILE)
 }
 
 pub struct Presence {
@@ -111,6 +116,11 @@ pub fn hold(home: &Home) -> io::Result<Presence> {
 pub fn hold_serving(home: &Home) -> io::Result<Presence> {
     create_private_dir(&home.orchestrator_dir())?;
     lock_file(&serving_file(home))
+}
+
+pub fn hold_telegram(home: &Home) -> io::Result<Presence> {
+    create_private_dir(&home.orchestrator_dir())?;
+    lock_file(&telegram_file(home))
 }
 
 pub fn lock_for(path: &Path, wait: Duration) -> io::Result<Presence> {
@@ -269,6 +279,17 @@ mod tests {
         let again = hold(&home).unwrap();
         assert!(desktop_present(&home));
         drop(again);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_one_process_polls_telegram_for_a_home_and_the_next_takes_over_when_it_is_gone() {
+        let (dir, home) = temp_home("telegram");
+        let held = hold_telegram(&home).unwrap();
+        assert!(hold_telegram(&home).is_err(), "only one poller per home");
+        assert!(hold_serving(&home).is_ok() && !desktop_present(&home), "it is a lock of its own");
+        drop(held);
+        assert!(hold_telegram(&home).is_ok(), "the next one takes over");
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -3,9 +3,17 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::botchat;
+use crate::botcheck::Check;
+use crate::bots::{self, Autonomy, AvatarStyle, Triggers};
+use crate::channels::TelegramView;
 use crate::chat::ChatItem;
 use crate::config::DEFAULT_PLAN_WARN_PERCENT;
+use crate::connectors::connections::ConnectionView;
+use crate::connectors::{ApiKey, Auth, CatalogEntry};
 use crate::folders::{MakeProblem, PlaceKind};
+use crate::groupchat;
+use crate::groups;
 use crate::model::{AgentId, AgentKind, AgentState, TestState};
 use crate::mute::{Focus, FocusOn, Rule, Target};
 use crate::notify::{Alert, Cause, Facts};
@@ -13,9 +21,10 @@ use crate::orchestrator::{ActivityEntry, OrchestratorView, SettingsChange, UserA
 use crate::profiles::{self, Profile};
 use crate::pullrequest::{CheckState, PendingFile, PrState};
 use crate::queue::Queued;
-use crate::routines::{Draft, Routine, RunResult, Summary};
+use crate::routines::{Draft, Missed, Routine, RunResult, RunTrigger, Summary};
 use crate::search::{Hit, Want};
 use crate::spendreport::SpendReport;
+use crate::templates::Template;
 use crate::tokens::{Breakdown, TokenView};
 use crate::trash;
 use crate::views::SavedView;
@@ -142,6 +151,104 @@ pub enum PhoneMsg {
         id: u64,
     },
     RunRoutine {
+        id: u64,
+    },
+    Bots,
+    Bot {
+        id: u64,
+    },
+    SaveBot {
+        bot: bots::Draft,
+        #[serde(default)]
+        off: bool,
+    },
+    UpdateBot {
+        id: u64,
+        bot: bots::Draft,
+    },
+    DeleteBot {
+        id: u64,
+    },
+    RunBot {
+        id: u64,
+        #[serde(default)]
+        skip_check: bool,
+    },
+    PauseBot {
+        id: u64,
+    },
+    ResumeBot {
+        id: u64,
+    },
+    ApproveBot {
+        id: u64,
+    },
+    DenyBot {
+        id: u64,
+    },
+    SetBotWebhook {
+        id: u64,
+        action: WebhookAction,
+    },
+    SetBotAvatar {
+        id: u64,
+        #[serde(default)]
+        seed: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        style: AvatarStyle,
+    },
+    BotChat {
+        id: u64,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    BotSay {
+        id: u64,
+        text: String,
+    },
+    BotChatClear {
+        id: u64,
+    },
+    BotTemplates,
+    DraftFromTemplate {
+        template: String,
+        folder: String,
+        agent: AgentKind,
+    },
+    DraftFromSentence {
+        sentence: String,
+        folder: String,
+        agent: AgentKind,
+    },
+    Groups,
+    Group {
+        id: u64,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    SaveGroup {
+        group: groups::Draft,
+    },
+    UpdateGroup {
+        id: u64,
+        group: groups::Change,
+    },
+    DeleteGroup {
+        id: u64,
+    },
+    ArchiveGroup {
+        id: u64,
+    },
+    RestoreGroup {
+        id: u64,
+    },
+    GroupSay {
+        id: u64,
+        text: String,
+    },
+    GroupChatClear {
         id: u64,
     },
     SaveProfile {
@@ -377,6 +484,48 @@ pub enum PhoneMsg {
     OrchestratorActivity {
         before: Option<u64>,
     },
+    Connectors,
+    ConnectConnector {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        auth: Option<Auth>,
+        #[serde(default)]
+        api_key: Option<ApiKey>,
+        #[serde(default)]
+        header: Option<String>,
+    },
+    DisconnectConnector {
+        id: String,
+    },
+    SetConnectorEnabled {
+        id: String,
+        enabled: bool,
+    },
+    TestConnector {
+        id: String,
+    },
+    Telegram,
+    SetTelegramToken {
+        token: ApiKey,
+    },
+    TelegramLink,
+    SetTelegram {
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        default_bot: Option<u64>,
+        #[serde(default)]
+        approvals: Option<bool>,
+    },
+    RemoveTelegramContact {
+        id: i64,
+    },
+    RemoveTelegram,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -542,6 +691,29 @@ pub enum BridgeMsg {
         problem: Option<String>,
     },
     Routine(Routine),
+    Bot(Box<BotView>),
+    Bots {
+        bots: Vec<BotView>,
+    },
+    BotTemplates {
+        templates: Vec<Template>,
+    },
+    BotDraft {
+        draft: bots::Draft,
+        notes: Vec<String>,
+    },
+    BotChat {
+        id: u64,
+        messages: Vec<botchat::Message>,
+    },
+    Groups {
+        groups: Vec<GroupView>,
+    },
+    Group(Box<GroupView>),
+    GroupChat {
+        id: u64,
+        messages: Vec<groupchat::Message>,
+    },
     Profile(Profile),
     Consumption(Breakdown),
     Spend(Box<SpendReport>),
@@ -570,6 +742,45 @@ pub enum BridgeMsg {
         items: Vec<ActivityEntry>,
         next: Option<u64>,
     },
+    Connectors {
+        catalog: Vec<CatalogEntry>,
+        connections: Vec<ConnectionView>,
+    },
+    ConnectorLogin {
+        id: String,
+        url: String,
+    },
+    ConnectorTest {
+        id: String,
+        tools: usize,
+    },
+    BotWebhook {
+        id: u64,
+        token: ApiKey,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
+    },
+    Telegram(TelegramView),
+    TelegramLink {
+        code: String,
+        expires_at: u64,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WebhookAction {
+    On,
+    Off,
+    Rotate,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookView {
+    pub path: String,
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -732,6 +943,8 @@ pub struct AgentView {
     pub pr: Option<PrView>,
     #[serde(default)]
     pub routine: Option<RoutineLink>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     #[serde(default)]
     pub tokens: Option<TokenView>,
     #[serde(default)]
@@ -750,6 +963,146 @@ pub struct ProfileLink {
 pub struct RoutineLink {
     pub id: u64,
     pub result: RunResult,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunView {
+    pub at: u64,
+    #[serde(default)]
+    pub trigger: Option<RunTrigger>,
+    #[serde(default)]
+    pub agent: Option<AgentId>,
+    pub result: RunResult,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub ended: Option<u64>,
+    #[serde(default)]
+    pub duration: Option<u64>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub cost: Option<u64>,
+    #[serde(default)]
+    pub unpriced: bool,
+}
+
+impl RunView {
+    pub fn of(run: &crate::routines::Run) -> Self {
+        RunView {
+            at: run.at,
+            trigger: run.trigger,
+            agent: run.agent,
+            result: run.result,
+            note: run.note.clone(),
+            ended: run.ended,
+            duration: run.ended.map(|ended| ended.saturating_sub(run.at)),
+            summary: run.summary.clone(),
+            cost: run.cost,
+            unpriced: run.unpriced,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupView {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub instructions: String,
+    pub members: Vec<u64>,
+    #[serde(default)]
+    pub lead: Option<u64>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub spent_today: u64,
+    #[serde(default)]
+    pub working: Vec<u64>,
+    #[serde(default)]
+    pub queued: usize,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BotView {
+    pub id: u64,
+    pub name: String,
+    pub instructions: String,
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    pub folder: String,
+    pub memory: bool,
+    pub autonomy: Autonomy,
+    pub effective_autonomy: Autonomy,
+    pub triggers: Triggers,
+    #[serde(default)]
+    pub connectors: Vec<String>,
+    #[serde(default)]
+    pub daily_cap: Option<u64>,
+    #[serde(default)]
+    pub check: Option<Check>,
+    #[serde(default)]
+    pub spent_today: u64,
+    #[serde(default)]
+    pub unpriced_today: bool,
+    #[serde(default)]
+    pub avatar_seed: String,
+    #[serde(default)]
+    pub avatar_color: Option<String>,
+    #[serde(default)]
+    pub avatar_style: AvatarStyle,
+    #[serde(default)]
+    pub paused_until: Option<u64>,
+    #[serde(default)]
+    pub webhook: Option<WebhookView>,
+    pub enabled: bool,
+    pub missed: Missed,
+    #[serde(default)]
+    pub next_due: Option<u64>,
+    #[serde(default)]
+    pub last_run: Option<u64>,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub waiting: Option<AgentId>,
+    #[serde(default)]
+    pub last: Option<RunView>,
+    #[serde(default)]
+    pub history: Vec<RunView>,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+impl BotView {
+    pub fn draft(&self) -> bots::Draft {
+        bots::Draft {
+            name: self.name.clone(),
+            instructions: self.instructions.clone(),
+            agent: self.agent,
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            folder: self.folder.clone(),
+            memory: self.memory,
+            autonomy: self.autonomy,
+            triggers: self.triggers.clone(),
+            connectors: self.connectors.clone(),
+            daily_cap: self.daily_cap,
+            missed: self.missed,
+            check: self.check.clone(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1037,6 +1390,132 @@ mod tests {
             (r#"{"type":"deleteRoutine","id":2}"#, PhoneMsg::DeleteRoutine { id: 2 }),
             (r#"{"type":"toggleRoutine","id":2,"enabled":false}"#, PhoneMsg::ToggleRoutine { id: 2, enabled: false }),
             (r#"{"type":"runRoutine","id":2}"#, PhoneMsg::RunRoutine { id: 2 }),
+            (r#"{"type":"bots"}"#, PhoneMsg::Bots),
+            (r#"{"type":"connectors"}"#, PhoneMsg::Connectors),
+            (
+                r#"{"type":"connectConnector","id":"github"}"#,
+                PhoneMsg::ConnectConnector {
+                    id: Some("github".into()),
+                    url: None,
+                    name: None,
+                    auth: None,
+                    api_key: None,
+                    header: None,
+                },
+            ),
+            (
+                r#"{"type":"connectConnector","url":"https://x.example.com/mcp","name":"Mine","auth":"api_key","apiKey":"k","header":"X-Key"}"#,
+                PhoneMsg::ConnectConnector {
+                    id: None,
+                    url: Some("https://x.example.com/mcp".into()),
+                    name: Some("Mine".into()),
+                    auth: Some(Auth::ApiKey),
+                    api_key: Some(ApiKey::new("k")),
+                    header: Some("X-Key".into()),
+                },
+            ),
+            (r#"{"type":"disconnectConnector","id":"github"}"#, PhoneMsg::DisconnectConnector { id: "github".into() }),
+            (
+                r#"{"type":"setConnectorEnabled","id":"github","enabled":false}"#,
+                PhoneMsg::SetConnectorEnabled { id: "github".into(), enabled: false },
+            ),
+            (r#"{"type":"testConnector","id":"github"}"#, PhoneMsg::TestConnector { id: "github".into() }),
+            (r#"{"type":"telegram"}"#, PhoneMsg::Telegram),
+            (
+                r#"{"type":"setTelegramToken","token":"1:abc"}"#,
+                PhoneMsg::SetTelegramToken { token: ApiKey::new("1:abc") },
+            ),
+            (r#"{"type":"telegramLink"}"#, PhoneMsg::TelegramLink),
+            (
+                r#"{"type":"setTelegram","enabled":true,"defaultBot":3}"#,
+                PhoneMsg::SetTelegram { enabled: Some(true), default_bot: Some(3), approvals: None },
+            ),
+            (r#"{"type":"setTelegram"}"#, PhoneMsg::SetTelegram { enabled: None, default_bot: None, approvals: None }),
+            (r#"{"type":"removeTelegramContact","id":-4}"#, PhoneMsg::RemoveTelegramContact { id: -4 }),
+            (r#"{"type":"removeTelegram"}"#, PhoneMsg::RemoveTelegram),
+            (r#"{"type":"bot","id":2}"#, PhoneMsg::Bot { id: 2 }),
+            (
+                r#"{"type":"saveBot","bot":{"name":"Nightly","instructions":"update deps","agent":"claude","folder":"/w"}}"#,
+                PhoneMsg::SaveBot { bot: bot_draft(), off: false },
+            ),
+            (
+                r#"{"type":"updateBot","id":2,"bot":{"name":"Nightly","instructions":"update deps","agent":"claude","folder":"/w"}}"#,
+                PhoneMsg::UpdateBot { id: 2, bot: bot_draft() },
+            ),
+            (r#"{"type":"deleteBot","id":2}"#, PhoneMsg::DeleteBot { id: 2 }),
+            (r#"{"type":"runBot","id":2}"#, PhoneMsg::RunBot { id: 2, skip_check: false }),
+            (r#"{"type":"runBot","id":2,"skipCheck":true}"#, PhoneMsg::RunBot { id: 2, skip_check: true }),
+            (r#"{"type":"pauseBot","id":2}"#, PhoneMsg::PauseBot { id: 2 }),
+            (r#"{"type":"resumeBot","id":2}"#, PhoneMsg::ResumeBot { id: 2 }),
+            (r#"{"type":"approveBot","id":2}"#, PhoneMsg::ApproveBot { id: 2 }),
+            (r#"{"type":"denyBot","id":2}"#, PhoneMsg::DenyBot { id: 2 }),
+            (
+                r#"{"type":"setBotWebhook","id":2,"action":"rotate"}"#,
+                PhoneMsg::SetBotWebhook { id: 2, action: WebhookAction::Rotate },
+            ),
+            (
+                r##"{"type":"setBotAvatar","id":2,"seed":"fox","color":"#3b93f0","style":"plush"}"##,
+                PhoneMsg::SetBotAvatar {
+                    id: 2,
+                    seed: Some("fox".into()),
+                    color: Some("#3b93f0".into()),
+                    style: AvatarStyle::Plush,
+                },
+            ),
+            (
+                r#"{"type":"setBotAvatar","id":2}"#,
+                PhoneMsg::SetBotAvatar { id: 2, seed: None, color: None, style: AvatarStyle::Flat },
+            ),
+            (r#"{"type":"botChat","id":2}"#, PhoneMsg::BotChat { id: 2, limit: None }),
+            (r#"{"type":"botChat","id":2,"limit":20}"#, PhoneMsg::BotChat { id: 2, limit: Some(20) }),
+            (r#"{"type":"botSay","id":2,"text":"hello"}"#, PhoneMsg::BotSay { id: 2, text: "hello".into() }),
+            (r#"{"type":"botChatClear","id":2}"#, PhoneMsg::BotChatClear { id: 2 }),
+            (r#"{"type":"botTemplates"}"#, PhoneMsg::BotTemplates),
+            (
+                r#"{"type":"draftFromTemplate","template":"standup-summary","folder":"/w","agent":"codex"}"#,
+                PhoneMsg::DraftFromTemplate {
+                    template: "standup-summary".into(),
+                    folder: "/w".into(),
+                    agent: AgentKind::Codex,
+                },
+            ),
+            (
+                r#"{"type":"draftFromSentence","sentence":"watch my PRs","folder":"/w","agent":"claude"}"#,
+                PhoneMsg::DraftFromSentence {
+                    sentence: "watch my PRs".into(),
+                    folder: "/w".into(),
+                    agent: AgentKind::Claude,
+                },
+            ),
+            (r#"{"type":"groups"}"#, PhoneMsg::Groups),
+            (r#"{"type":"group","id":3}"#, PhoneMsg::Group { id: 3, limit: None }),
+            (r#"{"type":"group","id":3,"limit":10}"#, PhoneMsg::Group { id: 3, limit: Some(10) }),
+            (
+                r#"{"type":"saveGroup","group":{"name":"Crew","members":[1,2],"lead":1}}"#,
+                PhoneMsg::SaveGroup {
+                    group: groups::Draft {
+                        name: "Crew".into(),
+                        instructions: String::new(),
+                        members: vec![1, 2],
+                        lead: Some(1),
+                    },
+                },
+            ),
+            (
+                r#"{"type":"updateGroup","id":3,"group":{"name":"Team","clearLead":true}}"#,
+                PhoneMsg::UpdateGroup {
+                    id: 3,
+                    group: groups::Change { name: Some("Team".into()), clear_lead: true, ..groups::Change::default() },
+                },
+            ),
+            (r#"{"type":"deleteGroup","id":3}"#, PhoneMsg::DeleteGroup { id: 3 }),
+            (r#"{"type":"archiveGroup","id":3}"#, PhoneMsg::ArchiveGroup { id: 3 }),
+            (r#"{"type":"restoreGroup","id":3}"#, PhoneMsg::RestoreGroup { id: 3 }),
+            (
+                r#"{"type":"groupSay","id":3,"text":"@everyone hi"}"#,
+                PhoneMsg::GroupSay { id: 3, text: "@everyone hi".into() },
+            ),
+            (r#"{"type":"groupChatClear","id":3}"#, PhoneMsg::GroupChatClear { id: 3 }),
             (
                 r#"{"type":"saveProfile","profile":{"name":"Reviewer","agent":"claude","model":"claude-opus-5-5","effort":"high","instructions":"review"}}"#,
                 PhoneMsg::SaveProfile { profile: profile_draft() },
@@ -1425,6 +1904,336 @@ mod tests {
     }
 
     #[test]
+    fn an_api_key_in_a_request_is_masked_when_the_request_is_printed() {
+        let message = PhoneMsg::ConnectConnector {
+            id: Some("github".into()),
+            url: None,
+            name: None,
+            auth: Some(Auth::ApiKey),
+            api_key: Some(ApiKey::new("sk-very-secret")),
+            header: None,
+        };
+        assert!(!format!("{message:?}").contains("sk-very-secret"));
+    }
+
+    #[test]
+    fn the_telegram_state_and_a_link_code_are_camel_case_and_the_token_never_shows_in_a_debug_line() {
+        let view = crate::channels::TelegramView {
+            configured: true,
+            enabled: true,
+            username: "octo_bot".into(),
+            default_bot: Some(2),
+            approvals: false,
+            contacts: vec![crate::channels::Contact { id: 5, name: "Ana".into() }],
+            linking_until: None,
+            problem: String::new(),
+        };
+        let value = serde_json::to_value(BridgeMsg::Telegram(view)).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "type": "telegram", "configured": true, "enabled": true, "username": "octo_bot", "defaultBot": 2,
+                "approvals": false, "contacts": [{"id": 5, "name": "Ana"}], "linkingUntil": null
+            })
+        );
+        let link = serde_json::to_value(BridgeMsg::TelegramLink { code: "012345".into(), expires_at: 9 }).unwrap();
+        assert_eq!(link, serde_json::json!({ "type": "telegramLink", "code": "012345", "expiresAt": 9 }));
+        let shown = format!("{:?}", PhoneMsg::SetTelegramToken { token: ApiKey::new("123:secret") });
+        assert!(!shown.contains("secret"), "{shown}");
+    }
+
+    #[test]
+    fn the_connector_list_carries_the_catalog_and_the_connections_without_any_secret() {
+        let catalog = crate::connectors::load().unwrap();
+        let connection = ConnectionView {
+            id: "github".into(),
+            name: "GitHub".into(),
+            url: "https://api.githubcopilot.com/mcp/".into(),
+            transport: crate::connectors::Transport::StreamableHttp,
+            auth: Auth::Oauth,
+            status: crate::connectors::connections::Status::NeedsLogin,
+            header: None,
+            scopes: vec!["repo".into()],
+            expires_at: Some(9),
+            created_at: 1,
+            updated_at: 2,
+        };
+        let listed = BridgeMsg::Connectors { catalog: catalog.clone(), connections: vec![connection] };
+        let value = serde_json::to_value(&listed).unwrap();
+        assert_eq!(value["type"], "connectors");
+        assert_eq!(value["connections"][0]["status"], "needs_login");
+        assert_eq!(value["connections"][0]["expiresAt"], 9);
+        assert_eq!(value["catalog"].as_array().unwrap().len(), catalog.len());
+        let text = value.to_string();
+        assert!(!text.contains("token") && !text.contains("secret") && !text.contains("apiKey"));
+        assert_eq!(serde_json::from_value::<BridgeMsg>(value).unwrap(), listed);
+        let login = serde_json::to_value(BridgeMsg::ConnectorLogin {
+            id: "github".into(),
+            url: "https://a.example.com/x".into(),
+        });
+        assert_eq!(
+            login.unwrap(),
+            serde_json::json!({ "type": "connectorLogin", "id": "github", "url": "https://a.example.com/x" })
+        );
+        let tested = serde_json::to_value(BridgeMsg::ConnectorTest { id: "github".into(), tools: 12 });
+        assert_eq!(tested.unwrap(), serde_json::json!({ "type": "connectorTest", "id": "github", "tools": 12 }));
+    }
+
+    #[test]
+    fn a_webhook_token_travels_in_one_reply_and_never_shows_in_a_debug_line_or_in_the_bot() {
+        let reply = BridgeMsg::BotWebhook { id: 2, token: ApiKey::new("tok-secret"), warnings: Vec::new() };
+        assert_eq!(
+            serde_json::to_value(&reply).unwrap(),
+            serde_json::json!({ "type": "botWebhook", "id": 2, "token": "tok-secret" })
+        );
+        assert!(!format!("{reply:?}").contains("tok-secret"));
+        let warned =
+            BridgeMsg::BotWebhook { id: 2, token: ApiKey::new("tok-secret"), warnings: vec!["careful".into()] };
+        assert_eq!(serde_json::to_value(&warned).unwrap()["warnings"], serde_json::json!(["careful"]));
+        let bot = serde_json::to_string(&bot_view()).unwrap();
+        assert!(bot.contains(r#""webhook":{"path":"/hook/abc","url":"https://x.octo.marujo.dev/hook/abc"}"#), "{bot}");
+        assert!(bot.contains(r#""trigger":"webhook""#), "{bot}");
+    }
+
+    fn bot_draft() -> bots::Draft {
+        bots::Draft {
+            name: "Nightly".into(),
+            instructions: "update deps".into(),
+            agent: AgentKind::Claude,
+            model: None,
+            effort: None,
+            folder: "/w".into(),
+            memory: true,
+            autonomy: Autonomy::FolderOnly,
+            triggers: Triggers::default(),
+            connectors: Vec::new(),
+            daily_cap: None,
+            missed: Missed::Skip,
+            check: None,
+        }
+    }
+
+    fn bot_view() -> BotView {
+        let run = RunView {
+            at: 1_000,
+            trigger: Some(RunTrigger::Webhook),
+            agent: Some(7),
+            result: RunResult::Done,
+            note: String::new(),
+            ended: Some(4_500),
+            duration: Some(3_500),
+            summary: "bumped two crates".into(),
+            cost: Some(120_000),
+            unpriced: false,
+        };
+        BotView {
+            id: 2,
+            name: "Nightly".into(),
+            instructions: "update deps".into(),
+            agent: AgentKind::Claude,
+            model: None,
+            effort: None,
+            folder: "/w".into(),
+            memory: true,
+            autonomy: Autonomy::FolderOnly,
+            effective_autonomy: Autonomy::AskBefore,
+            triggers: Triggers { manual: true, schedules: vec![Schedule::Daily { at: 60 }] },
+            connectors: Vec::new(),
+            daily_cap: Some(2_500_000),
+            check: Some(Check { command: "./watch.sh".into(), timeout_secs: 60 }),
+            spent_today: 120_000,
+            unpriced_today: false,
+            avatar_seed: "fox".into(),
+            avatar_color: Some("#3b93f0".into()),
+            avatar_style: AvatarStyle::Plush,
+            paused_until: Some(9_000),
+            webhook: Some(WebhookView {
+                path: "/hook/abc".into(),
+                url: Some("https://x.octo.marujo.dev/hook/abc".into()),
+            }),
+            enabled: true,
+            missed: Missed::Skip,
+            next_due: Some(8_000),
+            last_run: Some(1_000),
+            running: false,
+            waiting: Some(7),
+            last: Some(run.clone()),
+            history: vec![run],
+            created_at: 1,
+            updated_at: 2,
+        }
+    }
+
+    #[test]
+    fn the_template_gallery_and_a_draft_are_sent_and_read_back() {
+        let templates = crate::templates::load().unwrap();
+        let listed = BridgeMsg::BotTemplates { templates: templates.clone() };
+        let value = serde_json::to_value(&listed).unwrap();
+        assert_eq!(value["type"], "botTemplates");
+        assert_eq!(value["templates"].as_array().unwrap().len(), templates.len());
+        assert_eq!(value["templates"][0]["avatarSeed"], templates[0].avatar_seed);
+        assert_eq!(serde_json::from_value::<BridgeMsg>(value).unwrap(), listed);
+        let drafted = BridgeMsg::BotDraft { draft: bot_draft(), notes: vec!["off".into()] };
+        let value = serde_json::to_value(&drafted).unwrap();
+        assert_eq!((value["type"].clone(), value["notes"][0].clone()), ("botDraft".into(), "off".into()));
+        assert_eq!(value["draft"]["folder"], "/w");
+        assert_eq!(serde_json::from_value::<BridgeMsg>(value).unwrap(), drafted);
+    }
+
+    #[test]
+    fn a_bot_draft_without_options_reads_with_the_defaults_of_the_core() {
+        let PhoneMsg::SaveBot { bot, off } = serde_json::from_str::<PhoneMsg>(
+            r#"{"type":"saveBot","bot":{"name":"a","instructions":"x","agent":"claude","folder":"/w"}}"#,
+        )
+        .unwrap() else {
+            panic!("not a save")
+        };
+        assert!(bot.memory && bot.triggers.manual && bot.triggers.schedules.is_empty());
+        assert_eq!((bot.autonomy, bot.daily_cap, bot.missed), (Autonomy::FolderOnly, None, Missed::Skip));
+        assert!(!off, "a message from an older app saves the bot on");
+        let off_message =
+            r#"{"type":"saveBot","off":true,"bot":{"name":"a","instructions":"x","agent":"claude","folder":"/w"}}"#;
+        assert!(matches!(serde_json::from_str::<PhoneMsg>(off_message).unwrap(), PhoneMsg::SaveBot { off: true, .. }));
+    }
+
+    #[test]
+    fn a_bot_is_sent_whole_with_its_history_effective_autonomy_spend_and_waiting_agent_and_reads_back() {
+        let view = bot_view();
+        let sent = serde_json::to_value(BridgeMsg::Bot(Box::new(view.clone()))).unwrap();
+        assert_eq!(sent["type"], "bot");
+        assert_eq!(
+            (sent["autonomy"].clone(), sent["effectiveAutonomy"].clone()),
+            ("folderOnly".into(), "askBefore".into())
+        );
+        assert_eq!(
+            (sent["dailyCap"].clone(), sent["spentToday"].clone(), sent["pausedUntil"].clone()),
+            (2_500_000.into(), 120_000.into(), 9_000.into())
+        );
+        assert_eq!(
+            (sent["avatarSeed"].clone(), sent["avatarColor"].clone(), sent["avatarStyle"].clone()),
+            ("fox".into(), "#3b93f0".into(), "plush".into())
+        );
+        assert_eq!(
+            (sent["waiting"].clone(), sent["nextDue"].clone(), sent["lastRun"].clone()),
+            (7.into(), 8_000.into(), 1_000.into())
+        );
+        let run = &sent["history"][0];
+        assert_eq!(
+            (
+                run["result"].clone(),
+                run["duration"].clone(),
+                run["cost"].clone(),
+                run["agent"].clone(),
+                run["summary"].clone()
+            ),
+            ("done".into(), 3_500.into(), 120_000.into(), 7.into(), "bumped two crates".into())
+        );
+        assert!(
+            sent.get("seenDue").is_none() && sent.get("pendingAlert").is_none() && run.get("pendingAlert").is_none()
+        );
+        assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), BridgeMsg::Bot(Box::new(view.clone())));
+        let listed = serde_json::to_value(BridgeMsg::Bots { bots: vec![view.clone()] }).unwrap();
+        assert_eq!(listed["type"], "bots");
+        assert_eq!(serde_json::from_value::<BridgeMsg>(listed).unwrap(), BridgeMsg::Bots { bots: vec![view] });
+    }
+
+    #[test]
+    fn a_bot_chat_is_sent_with_its_messages_and_reads_back() {
+        let mut chat = botchat::Chat::default();
+        chat.say("hello", 5).unwrap();
+        chat.answer("hi", botchat::Status::Done, Some(90), 6);
+        let reply = BridgeMsg::BotChat { id: 2, messages: chat.tail(None) };
+        let sent = serde_json::to_value(&reply).unwrap();
+        assert_eq!((sent["type"].clone(), sent["id"].clone()), ("botChat".into(), 2.into()));
+        assert_eq!(
+            (sent["messages"][1]["author"].clone(), sent["messages"][1]["cost"].clone()),
+            ("bot".into(), 90.into())
+        );
+        assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), reply);
+    }
+
+    fn group_view() -> GroupView {
+        GroupView {
+            id: 3,
+            name: "Crew".into(),
+            instructions: "ship it".into(),
+            members: vec![1, 2],
+            lead: Some(1),
+            archived: false,
+            spent_today: 700,
+            working: vec![2],
+            queued: 1,
+            created_at: 5,
+            updated_at: 6,
+        }
+    }
+
+    #[test]
+    fn a_group_is_sent_with_its_members_and_what_is_working_and_reads_back() {
+        let view = group_view();
+        let sent = serde_json::to_value(BridgeMsg::Group(Box::new(view.clone()))).unwrap();
+        assert_eq!(
+            (sent["type"].clone(), sent["id"].clone(), sent["lead"].clone()),
+            ("group".into(), 3.into(), 1.into())
+        );
+        assert_eq!(
+            (sent["spentToday"].clone(), sent["working"].clone(), sent["queued"].clone()),
+            (700.into(), serde_json::json!([2]), 1.into())
+        );
+        assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), BridgeMsg::Group(Box::new(view.clone())));
+        let listed = serde_json::to_value(BridgeMsg::Groups { groups: vec![view.clone()] }).unwrap();
+        assert_eq!(listed["type"], "groups");
+        assert_eq!(serde_json::from_value::<BridgeMsg>(listed).unwrap(), BridgeMsg::Groups { groups: vec![view] });
+        let minimal: GroupView = serde_json::from_str(r#"{"id":1,"name":"a","members":[]}"#).unwrap();
+        assert_eq!((minimal.lead, minimal.archived, minimal.working.len(), minimal.queued), (None, false, 0, 0));
+    }
+
+    #[test]
+    fn a_group_chat_is_sent_with_who_said_what_and_reads_back() {
+        let mut chat = groupchat::Chat::default();
+        let root = chat.say("@everyone hi", 5).unwrap();
+        chat.note("Ann chose: Bob.", Some(root), 6);
+        chat.queue(groupchat::BotRef { id: 2, name: "Bob".into() }, root, root, false, 7);
+        let reply = BridgeMsg::GroupChat { id: 3, messages: chat.tail(None) };
+        let sent = serde_json::to_value(&reply).unwrap();
+        assert_eq!((sent["type"].clone(), sent["id"].clone()), ("groupChat".into(), 3.into()));
+        let authors: Vec<&str> =
+            sent["messages"].as_array().unwrap().iter().map(|m| m["author"].as_str().unwrap()).collect();
+        assert_eq!(authors, ["user", "coordinator", "bot"]);
+        assert_eq!(
+            (sent["messages"][2]["bot"]["name"].clone(), sent["messages"][2]["status"].clone()),
+            ("Bob".into(), "queued".into())
+        );
+        assert_eq!(serde_json::from_value::<BridgeMsg>(sent).unwrap(), reply);
+    }
+
+    #[test]
+    fn a_bot_view_without_avatar_fields_still_reads() {
+        let mut sent = serde_json::to_value(bot_view()).unwrap();
+        for key in ["avatarSeed", "avatarColor", "avatarStyle"] {
+            sent.as_object_mut().unwrap().remove(key);
+        }
+        let old: BotView = serde_json::from_value(sent).unwrap();
+        assert_eq!((old.avatar_seed.as_str(), old.avatar_color, old.avatar_style), ("", None, AvatarStyle::Flat));
+    }
+
+    #[test]
+    fn a_run_view_counts_the_duration_only_for_a_run_that_ended_and_a_view_gives_back_the_draft_it_came_from() {
+        let mut run = crate::routines::Run::started(10);
+        assert_eq!(RunView::of(&run).duration, None);
+        run.ended = Some(25);
+        assert_eq!(RunView::of(&run).duration, Some(15));
+        run.ended = Some(5);
+        assert_eq!(RunView::of(&run).duration, Some(0));
+        let mut view = bot_view();
+        view.daily_cap = None;
+        assert_eq!(
+            view.draft(),
+            bots::Draft { triggers: view.triggers.clone(), check: view.check.clone(), ..bot_draft() }
+        );
+    }
+
+    #[test]
     fn an_overview_without_routines_still_reads_and_an_agent_of_a_routine_carries_its_result() {
         let old = r#"{"host":"pc","now":1,"session":"s","sessions":[],"agents":[],"whereDir":"/","dirs":{},"worktree":false,"kinds":[]}"#;
         let overview: Overview = serde_json::from_str(old).unwrap();
@@ -1437,6 +2246,7 @@ mod tests {
             agent: AgentKind::Claude,
             enabled: true,
             schedule: Schedule::Daily { at: 60 },
+            manual_only: false,
             next_due: Some(9),
             last: Some(LastRun { at: 5, agent: Some(2), result: RunResult::Running }),
             running: true,

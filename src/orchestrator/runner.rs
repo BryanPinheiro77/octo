@@ -978,6 +978,10 @@ impl Orchestrator {
         self.publish(hub, state);
     }
 
+    pub fn ask(&self, config: &Config, call: &Call) -> Result<String, String> {
+        self.engine.ask(config, call)
+    }
+
     fn wanted(&self, ticket: u64) -> bool {
         ticket == CHAT_TICKET || {
             let mut state = lock(&self.state);
@@ -1603,6 +1607,7 @@ mod tests {
             pr: None,
             tokens: None,
             routine: None,
+            notes: Vec::new(),
             profile: None,
         }
     }

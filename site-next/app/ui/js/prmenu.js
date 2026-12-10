@@ -2,7 +2,7 @@ import { activeDevice } from './device.js';
 import { closeDialog, menuItem, openDialog } from './dialogs.js';
 import { $, h } from './dom.js';
 import { t } from './i18n.js';
-import { canOpenPr, defaultFiles, fixMessage, hasPr, openPrMessage, prChip, reviewedPrMessage } from './pr.js';
+import { canOpenPr, commentsMessage, defaultFiles, fixMessage, hasPr, openPrMessage, prChip, reviewedPrMessage } from './pr.js';
 import { agents, findAgent } from './state.js';
 import { toast } from './toast.js';
 import { invoke, send } from './transport.js';
@@ -20,7 +20,13 @@ export function openPullRequest(agent) {
 
 export function prItems(agent) {
   if (!canPr()) return [];
-  if (hasPr(agent)) return [menuItem(t('View pull request #{number}', { number: agent.pr.number }), () => openPrPage(agent.pr.url))];
+  if (hasPr(agent)) {
+    const comments = commentsMessage(agent);
+    return [
+      menuItem(t('View pull request #{number}', { number: agent.pr.number }), () => openPrPage(agent.pr.url)),
+      ...(comments ? [menuItem(t('Send review comments to the agent'), () => send(comments))] : []),
+    ];
+  }
   return canOpenPr(agent, agents()) ? [menuItem(t('Open pull request'), () => send(openPrMessage(agent)))] : [];
 }
 

@@ -1,0 +1,250 @@
+[
+  {
+    "id": "pr-review-digest",
+    "name": "PR review digest",
+    "category": "engineering",
+    "description": "Each morning, lists the open pull requests that wait on you and what changed since yesterday.",
+    "instructions": "Prepare a short digest of the pull requests that need attention in the repository of this folder.\n\n1. Use the GitHub connector to list the open pull requests, newest activity first. Include the ones that ask for your review and the ones you opened that have new comments or a failing check.\n2. For each pull request write one line: number, title, author, how long it has waited, and the one thing that blocks it (review needed, failing check, merge conflict, unanswered comment).\n3. Put the pull requests that have waited the longest at the top.\n4. Do not comment on, approve, merge or close anything. Only read and report.\n\nCheck your memory notes first and mark what is new since the last run. End with a short list of the three pull requests to look at first today.",
+    "schedule": {
+      "kind": "daily",
+      "at": 540
+    },
+    "autonomy": "askBefore",
+    "connectors": [
+      "github"
+    ],
+    "avatarSeed": "pr-digest",
+    "avatarColor": "#3b93f0"
+  },
+  {
+    "id": "dependency-watch",
+    "name": "Dependency update watcher",
+    "category": "engineering",
+    "description": "Once a week, finds outdated dependencies and says which updates are safe to take first.",
+    "instructions": "Find the outdated dependencies of the project in this folder and report them. Do not change any file.\n\n1. Detect the package managers in use from the manifest and lock files (for example Cargo.toml, package.json, pyproject.toml, go.mod).\n2. Use the read-only command of each manager that lists outdated packages. If that needs the network and it is not available, say so and stop.\n3. Group the result: patch updates, minor updates, major updates. For each major update, read the changelog or release notes you can find in the folder or in the installed package and name the breaking changes that touch this code.\n4. Suggest an order: what to update first and which updates to take together.\n\nCompare with your memory notes and say what is new since the last run. Never run an install or an update command.",
+    "schedule": {
+      "kind": "weekdays",
+      "days": [
+        1
+      ],
+      "at": 540
+    },
+    "autonomy": "folderOnly",
+    "connectors": [],
+    "avatarSeed": "dependency-watch",
+    "avatarColor": "#2fbf71"
+  },
+  {
+    "id": "flaky-test-triage",
+    "name": "Flaky test triage",
+    "category": "engineering",
+    "description": "Runs the test suite a few times and reports the tests that fail only sometimes.",
+    "instructions": "Look for flaky tests in the project of this folder.\n\n1. Find out how the tests are run (README, Makefile, package scripts, Cargo.toml) and run the whole suite three times in a row, with the same command each time.\n2. List every test that passed in one run and failed in another. For each one give its name, how many of the three runs failed, and the first error line.\n3. For each flaky test read its code and say the most likely cause: shared state, ordering, a fixed sleep, the clock, the network, a port or a temporary file that is reused.\n4. Propose the smallest fix for each one, as text. Do not edit any file.\n\nIf the suite fails the same way in all three runs, say that it is broken and not flaky, and stop. Use your memory notes to skip tests you already reported and to say when a known flaky test stops failing.",
+    "autonomy": "askBefore",
+    "connectors": [],
+    "avatarSeed": "flaky-triage",
+    "avatarColor": "#f0a83b"
+  },
+  {
+    "id": "release-notes-drafter",
+    "name": "Release notes drafter",
+    "category": "engineering",
+    "description": "Drafts release notes from the commits since the last tag.",
+    "instructions": "Draft the release notes for the next release of the project in this folder.\n\n1. Find the most recent tag with git and read the commits since it, with their messages and the files they touch.\n2. Group the changes under: New, Improved, Fixed, and Internal. Write each item as one sentence for a user of the product, not for a developer. Leave out merge commits, formatting changes and dependency bumps, except security fixes.\n3. Mention breaking changes first, in their own section, with what a user must do about them.\n4. Write the result to RELEASE_NOTES_DRAFT.md in this folder. Replace the file when it already exists.\n\nDo not create tags, commit, or push. If there is no tag yet, use the last 50 commits and say so at the top of the file.",
+    "autonomy": "folderOnly",
+    "connectors": [],
+    "avatarSeed": "release-notes",
+    "avatarColor": "#8f6cf0"
+  },
+  {
+    "id": "linear-issue-triage",
+    "name": "Linear issue triage",
+    "category": "engineering",
+    "description": "Reads new Linear issues and proposes a priority, a label and a first question for each.",
+    "instructions": "Triage the new issues of my Linear workspace.\n\n1. Use the Linear connector to list the issues created since your last run that have no priority and are not assigned. Your memory notes say when the last run was; on the first run take the last two days.\n2. For each issue write: a proposed priority with the reason in one sentence, the labels that fit, whether it looks like a duplicate of an older issue (give its identifier), and the first question to ask the reporter if the issue is unclear.\n3. Present the result as a list ordered by proposed priority.\n4. Do not change, assign, comment on or close any issue. Only propose.\n\nKeep what you proposed in your memory notes so the next run does not repeat it.",
+    "schedule": {
+      "kind": "every",
+      "hours": 4
+    },
+    "autonomy": "askBefore",
+    "connectors": [
+      "linear"
+    ],
+    "avatarSeed": "linear-triage",
+    "avatarColor": "#5e6ad2"
+  },
+  {
+    "id": "github-issue-triage",
+    "name": "GitHub issue triage",
+    "category": "engineering",
+    "description": "Reads new GitHub issues of the repository and proposes labels, duplicates and next steps.",
+    "instructions": "Triage the new issues of the GitHub repository that belongs to this folder.\n\n1. Use the GitHub connector to list the issues opened since your last run, newest first. Your memory notes say when the last run was; on the first run take the last two days.\n2. For each issue write: the kind (bug, feature, question), the labels that fit, whether it duplicates an older issue (give its number), and the next step: ask for details, reproduce, or schedule. For a bug, look in the code of this folder for the place the report points to and name the file.\n3. List the issues that look urgent first, with the reason.\n4. Do not comment on, label, assign or close any issue. Only propose.\n\nWrite down in your memory notes the issues you already handled.",
+    "schedule": {
+      "kind": "daily",
+      "at": 540
+    },
+    "autonomy": "askBefore",
+    "connectors": [
+      "github"
+    ],
+    "avatarSeed": "github-triage",
+    "avatarColor": "#1f2937"
+  },
+  {
+    "id": "docs-link-checker",
+    "name": "Docs link checker",
+    "category": "engineering",
+    "description": "Checks the links and file references in the documentation and lists the broken ones.",
+    "instructions": "Check the documentation in this folder for broken references.\n\n1. Find the Markdown files (README, docs folders, changelogs).\n2. For every relative link or image, check that the target file exists, and that a heading anchor exists when the link names one.\n3. For every http or https link, check it with one request per distinct address, at most 100 in total, and report the ones that answer 404 or 410, or that do not answer at all. Do not treat a slow answer as broken.\n4. List the findings as file, line, link, and the problem. If a moved file is easy to find, name where it is now.\n\nDo not edit any file. Use your memory notes to say which links were already broken in the last run.",
+    "schedule": {
+      "kind": "weekdays",
+      "days": [
+        5
+      ],
+      "at": 600
+    },
+    "autonomy": "folderOnly",
+    "connectors": [],
+    "avatarSeed": "link-checker",
+    "avatarColor": "#3bb8c9"
+  },
+  {
+    "id": "sentry-error-summary",
+    "name": "Error summary from Sentry",
+    "category": "ops",
+    "description": "Every morning, summarizes the new and growing errors of the last 24 hours.",
+    "instructions": "Summarize what went wrong in production in the last 24 hours, using the Sentry connector.\n\n1. List the unresolved issues that appeared in the last 24 hours, and the older issues whose event count grew a lot.\n2. For each one give: the title, the number of events and of users affected, the release it started in, and the likely cause in one sentence, read from the stack trace.\n3. When the stack trace points to a file in this folder, name the file and the function.\n4. Order the list by the number of users affected. Put at the top the issues that look like a regression of the latest release.\n5. Do not resolve, ignore or assign anything in Sentry.\n\nEnd with the single issue that deserves attention first, and say why. Use your memory notes to mark issues you already reported.",
+    "schedule": {
+      "kind": "daily",
+      "at": 480
+    },
+    "autonomy": "askBefore",
+    "connectors": [
+      "sentry"
+    ],
+    "avatarSeed": "error-summary",
+    "avatarColor": "#e5484d"
+  },
+  {
+    "id": "weekly-changelog",
+    "name": "Weekly changelog",
+    "category": "engineering",
+    "description": "Every Friday, writes what the team changed this week from the commit history.",
+    "instructions": "Write the changelog of the week for the repository in this folder.\n\n1. Read the commits of the last seven days on the main branch, with author, message and the files touched.\n2. Group them by area of the code, using the folders they touch. Under each area write two or three sentences on what changed and why it matters, then list the commits.\n3. Add a short section called Risks with the changes that touch many files or that have no test.\n4. Write the result to CHANGELOG_WEEK.md in this folder, replacing the file if it exists.\n\nDo not commit or push. If the week has no commits, write a one-line file that says so.",
+    "schedule": {
+      "kind": "weekdays",
+      "days": [
+        5
+      ],
+      "at": 960
+    },
+    "autonomy": "folderOnly",
+    "connectors": [],
+    "avatarSeed": "weekly-changelog",
+    "avatarColor": "#f06eaa"
+  },
+  {
+    "id": "todo-sweeper",
+    "name": "TODO and FIXME sweeper",
+    "category": "engineering",
+    "description": "Collects the TODO and FIXME comments of the code and tells which ones are old or urgent.",
+    "instructions": "Sweep the code in this folder for TODO, FIXME and HACK comments.\n\n1. Find every such comment in the source files. Skip generated files, vendored code, build folders and dependency folders.\n2. For each one use git blame to find how old it is and who wrote it.\n3. Write a report with: the total, the ten oldest, the ones that mention a bug, a security problem or a deadline, and the files with the most comments.\n4. For the ten oldest, say if the comment looks done already, still true, or in need of a decision.\n5. Write the report to TODO_REPORT.md in this folder, replacing the file if it exists.\n\nDo not edit source files. Use your memory notes to say what changed since the last report.",
+    "schedule": {
+      "kind": "weekdays",
+      "days": [
+        1
+      ],
+      "at": 570
+    },
+    "autonomy": "folderOnly",
+    "connectors": [],
+    "avatarSeed": "todo-sweeper",
+    "avatarColor": "#a3a3a3"
+  },
+  {
+    "id": "coverage-gaps",
+    "name": "Test coverage gaps",
+    "category": "engineering",
+    "description": "Finds the code with no tests that changes often, and proposes the tests to write first.",
+    "instructions": "Find where the tests of the project in this folder are weakest.\n\n1. Use git history to list the twenty source files changed most often in the last three months.\n2. For each, look for the tests that exercise it. If the project has a coverage tool you can run with a read-only command, use it. Otherwise judge from the test files.\n3. Report the files that change often and have little or no test coverage.\n4. For the five worst, propose the tests to write: the behavior to check, the inputs and the expected result. Write them as a list, not as code.\n\nDo not edit any file and do not install anything. Use your memory notes to avoid proposing the same tests twice.",
+    "schedule": {
+      "kind": "weekdays",
+      "days": [
+        3
+      ],
+      "at": 600
+    },
+    "autonomy": "askBefore",
+    "connectors": [],
+    "avatarSeed": "coverage-gaps",
+    "avatarColor": "#6cc24a"
+  },
+  {
+    "id": "security-advisories",
+    "name": "Security advisory check",
+    "category": "ops",
+    "description": "Checks the dependencies against known advisories and reports what needs action.",
+    "instructions": "Check the project in this folder for dependencies with known security advisories.\n\n1. Detect the package managers in use (Cargo.toml, package.json, requirements files, go.mod).\n2. Use the audit command of each manager when it is installed (for example cargo audit, npm audit, pip-audit, govulncheck). If an audit tool is missing, say so and name it; do not install it.\n3. For each advisory give: the package, the installed version, the severity, the fixed version, and whether the vulnerable code is reachable from this project when you can tell.\n4. Order by severity. Put first what can be fixed with a small version bump.\n5. Do not change any file and do not run an update or an install.\n\nUse your memory notes to say which advisories are new since the last run and which are still open.",
+    "schedule": {
+      "kind": "daily",
+      "at": 420
+    },
+    "autonomy": "askBefore",
+    "connectors": [],
+    "avatarSeed": "security-check",
+    "avatarColor": "#d9534f"
+  },
+  {
+    "id": "standup-summary",
+    "name": "Standup summary",
+    "category": "personal",
+    "description": "Every weekday morning, writes what you did yesterday from your commits, ready to read at the standup.",
+    "instructions": "Write my standup note from the git history of the repository in this folder.\n\n1. Read the commits of the last working day, the open branches I worked on, and the files changed but not yet committed.\n2. Write three short sections: Yesterday (what I finished), Today (what is in progress or the next obvious step), Blocked (anything that looks stuck, such as a branch with no commits for days or a failing build).\n3. Use plain words. Each item is one line, with no commit hashes.\n4. Show the note in your answer. Do not write files and do not change the repository.\n\nIf there were no commits, say so and use your memory notes to remind me what I was doing last.",
+    "schedule": {
+      "kind": "weekdays",
+      "days": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "at": 540
+    },
+    "autonomy": "folderOnly",
+    "connectors": [],
+    "avatarSeed": "standup",
+    "avatarColor": "#f5c542"
+  },
+  {
+    "id": "meeting-notes-to-tasks",
+    "name": "Meeting notes to tasks",
+    "category": "personal",
+    "description": "Reads the meeting notes you drop in a folder and lists the tasks, owners and dates.",
+    "instructions": "Turn my meeting notes into a list of tasks.\n\n1. Read the notes files in this folder that you did not read before. Your memory notes list the files already handled.\n2. For each file find the decisions, the tasks, who owns each task and the date when one was given. Write what is missing as a question, never invent an owner or a date.\n3. Write the tasks to TASKS.md in this folder, one section per meeting, newest first, as a checklist. Keep the earlier sections of the file as they are.\n4. If the Linear connector is available, list in your answer the tasks that could become issues, but do not create any issue.\n\nDo not change or delete the notes files.",
+    "autonomy": "folderOnly",
+    "connectors": [
+      "linear"
+    ],
+    "avatarSeed": "meeting-tasks",
+    "avatarColor": "#7c5cff"
+  },
+  {
+    "id": "research-notes-digest",
+    "name": "Research notes digest",
+    "category": "research",
+    "description": "Once a week, summarizes the notes you added to a research folder and links the ideas together.",
+    "instructions": "Summarize what is new in the research notes of this folder.\n\n1. Find the notes (Markdown and text files) added or changed in the last seven days, using the file dates and your memory notes.\n2. For each note write one sentence on its main idea. Then group the notes by theme and, under each theme, write what the notes say together and where they disagree.\n3. List the open questions that the notes raise and the ideas that appear in several notes.\n4. Write the digest to DIGEST.md in this folder, adding a section with today's date at the top and keeping the older sections.\n\nDo not edit or delete the notes. Never state a fact that is not in a note; mark your own guesses as guesses.",
+    "schedule": {
+      "kind": "weekdays",
+      "days": [
+        0
+      ],
+      "at": 1080
+    },
+    "autonomy": "folderOnly",
+    "connectors": [],
+    "avatarSeed": "research-digest",
+    "avatarColor": "#3b82f6"
+  }
+]

@@ -2,14 +2,14 @@ import { rename } from './agent.js';
 import { $, h, svg } from './dom.js';
 import { closeMenu, menuShown, openMenu } from './dialogs.js';
 import { muteFlag, muteSignature, rulesOf } from './mute.js';
-import { handoffItems, planFlag, planSignature } from './handoffmenu.js';
+import { handoffItems } from './handoffmenu.js';
 import { prSignature } from './pr.js';
 import { prFlag, prItems } from './prmenu.js';
 import { agentMuteItems } from './mutemenu.js';
 import { initTabDrag } from './drag.js';
 import { OVERVIEW_TAB, glyph, moveTab, tabRange } from './format.js';
 import { t } from './i18n.js';
-import { ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_OVERVIEW, ICON_PIN } from './icons.js';
+import { ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_OVERVIEW, ICON_PIN, providerIcon } from './icons.js';
 import { agents, findAgent, now, pinTab, saveTabs, state } from './state.js';
 
 let actions = null;
@@ -32,12 +32,21 @@ function tabInfo(id) {
   if (id === OVERVIEW_TAB) return { name: t('Overview'), mark: svg(ICON_OVERVIEW), labelClass: 'tab-label' };
   if (Object.hasOwn(actions.pages, id)) {
     const page = actions.pages[id];
+    const own = page.tab ? page.tab() : null;
+    if (own) return { name: own.name, sub: own.sub, mark: h('span', { class: 'tab-mascot', html: own.html }), labelClass: 'tab-label', badge: pageBadge(id) };
     return { name: page.label, mark: svg(page.icon), labelClass: 'tab-label', badge: pageBadge(id) };
   }
   const agent = findAgent(id);
   if (!agent) return null;
+  return { name: agent.name, sub: agent.project ? agent.project.split('/').pop() : null, mark: agentMark(agent), labelClass: 'tab-label' };
+}
+
+function agentMark(agent) {
   const mark = glyph(agent, state.frame);
-  return { name: agent.name, mark: h('span', { class: `tab-glyph ${mark.tone}`, dataset: mark.spin ? { spin: '1' } : {} }, mark.text), labelClass: 'label-mono' };
+  const icon = providerIcon(agent.kind);
+  if (!icon) return h('span', { class: `tab-glyph ${mark.tone}`, dataset: mark.spin ? { spin: '1' } : {} }, mark.text);
+  const quiet = agent.state === 'idle' && !agent.starting;
+  return h('span', { class: 'tab-icon' }, svg(icon), quiet ? null : h('span', { class: `tab-state ${mark.tone}`, dataset: mark.spin ? { spin: '1' } : {} }));
 }
 
 function setTabOpen(id, open) {
@@ -150,8 +159,8 @@ function tabButton(id) {
     },
     info.mark,
     h('span', { class: info.labelClass }, info.name),
+    info.sub ? h('span', { class: 'tab-sub' }, info.sub) : null,
     findAgent(id) ? muteFlag(rulesOf(state.overview), findAgent(id), now()) : null,
-    findAgent(id) ? planFlag(findAgent(id), true) : null,
     findAgent(id) ? prFlag(findAgent(id), true) : null,
     info.badge ? h('span', { class: 'tab-badge' }, String(info.badge)) : null,
     pinned ? unpinner(id, info.name) : closable(id) ? closer(id, info.name) : null,
@@ -204,9 +213,9 @@ export function renderTabs() {
   const host = $('tabs');
   const signature = JSON.stringify([state.active, state.movingTab, [...state.pinned], state.tabs.map((id) => {
     if (id === OVERVIEW_TAB) return id;
-    if (Object.hasOwn(actions.pages, id)) return [id, pageBadge(id)];
+    if (Object.hasOwn(actions.pages, id)) return [id, pageBadge(id), (actions.pages[id].tab && (actions.pages[id].tab() || {}).key) || null];
     const agent = findAgent(id);
-    return agent ? [id, agent.name, agent.state, agent.kind, planSignature(agent), prSignature(agent), agent.starting, muteSignature(rulesOf(state.overview), agent, now())] : null;
+    return agent ? [id, agent.name, agent.project, agent.state, agent.kind, prSignature(agent), agent.starting, muteSignature(rulesOf(state.overview), agent, now())] : null;
   })]);
   if (host.dataset.signature === signature) return;
   host.dataset.signature = signature;

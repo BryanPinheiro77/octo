@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
@@ -12,7 +13,9 @@ use serde::Deserialize;
 
 use crate::bots::Autonomy;
 use crate::config::Config;
+use crate::connectors::deliver::{self, Delivery};
 use crate::fsutil;
+use crate::holder;
 use crate::hooks;
 use crate::model::{
     AgentId, AgentKind, AgentRecord, BotAccess, LaunchSpec, ModelChoice, NewAgent, RuntimeInfo, SavedNested, TestTarget,
@@ -46,6 +49,7 @@ const KILO_CONFIG_CONTENT: &str = "KILO_CONFIG_CONTENT";
 const OPENCODE_PURE: &str = "OPENCODE_PURE";
 const KILO_PURE: &str = "KILO_PURE";
 const PURE_ON: &str = "1";
+const MCP_CONFIG_KEY: &str = "mcp";
 const KILO_NO_DAEMON: &str = "KILO_NO_DAEMON";
 const NO_DAEMON_ON: &str = "1";
 const PROMPT_OPTION: &str = "--prompt";
@@ -145,6 +149,7 @@ const CMD_UNSAFE: &[char] = &['&', '|', '<', '>', '^', '%', '"', '(', ')', '!', 
 const SHIM_DIR_MARKERS: [&str; 2] = ["%dp0%\\", "%~dp0"];
 const SHIM_ARGS: &str = "%*";
 const MAX_SHIM_BYTES: u64 = 4 * 1024;
+const CMD_DROPPED_EXTRAS: &str = "hooks and connectors were not passed to the agent: its command is a .cmd script that cannot take their special characters";
 
 pub fn npm_shim_target(shim: &Path) -> Option<PathBuf> {
     if fs::metadata(shim).ok()?.len() > MAX_SHIM_BYTES {
@@ -321,6 +326,7 @@ pub fn command_output(command: &mut Command, timeout: Duration) -> Option<String
 pub struct Reply {
     pub output: String,
     pub errors: String,
+    pub code: Option<i32>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -389,9 +395,9 @@ fn capped_output(
         let _ = sender.send(read.ok().map(|_| text));
     });
     let deadline = Instant::now() + timeout;
-    loop {
+    let status = loop {
         let failure = match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {
                 thread::sleep(OUTPUT_POLL);
                 continue;
@@ -406,10 +412,10 @@ fn capped_output(
         }
         let _ = child.wait();
         return Err(failure);
-    }
+    };
     let output = received.recv_timeout(OUTPUT_DRAIN).ok().flatten().ok_or(NoReply::Unreadable)?;
     let errors = errors.and_then(|received| received.recv_timeout(OUTPUT_DRAIN).ok()).unwrap_or_default();
-    Ok(Reply { output, errors })
+    Ok(Reply { output, errors, code: status.code() })
 }
 
 fn sorted_dir_names(path: &Path) -> Vec<String> {
@@ -595,6 +601,8 @@ pub struct HookSetup {
     pub qwen_settings: PathBuf,
     pub plugin: PathBuf,
     pub codex_home: Option<PathBuf>,
+    pub connectors: Delivery,
+    pub dropped: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -780,6 +788,34 @@ fn hook_launch(config: &Config, record: &AgentRecord, program: &Path, setup: &Ho
         | AgentKind::Kiro
         | AgentKind::Terminal => HookLaunch::default(),
     }
+}
+
+fn with_mcp_servers(
+    kind: AgentKind,
+    mut env: Vec<(String, String)>,
+    servers: Option<&serde_json::Value>,
+) -> Vec<(String, String)> {
+    let Some(servers) = servers else { return env };
+    let variable = match kind {
+        AgentKind::Kilo => KILO_CONFIG_CONTENT,
+        AgentKind::Opencode => OPENCODE_CONFIG_CONTENT,
+        _ => return env,
+    };
+    match env.iter_mut().find(|(name, _)| name == variable) {
+        Some((_, value)) => {
+            if let Ok(mut config) = serde_json::from_str::<serde_json::Value>(value)
+                && let Some(object) = config.as_object_mut()
+            {
+                object.insert(MCP_CONFIG_KEY.to_string(), servers.clone());
+                *value = config.to_string();
+            }
+        }
+        None if !env_is_set(variable) => {
+            env.push((variable.to_string(), serde_json::json!({ MCP_CONFIG_KEY: servers }).to_string()));
+        }
+        None => {}
+    }
+    env
 }
 
 fn chosen_session_id(record: &mut AgentRecord) -> io::Result<String> {
@@ -993,8 +1029,11 @@ pub fn build_spec(
         ));
     }
     let resolved = resolve_program(&program_name)?;
-    let HookLaunch { args: extra, env: hook_env } =
+    let HookLaunch { args: hook_args, env: hook_env } =
         hooks.map(|setup| hook_launch(config, record, &resolved, setup)).unwrap_or_default();
+    let delivered = hooks.map(|setup| setup.connectors.clone()).unwrap_or_default();
+    let extra: Vec<String> = delivered.args.iter().chain(&hook_args).cloned().collect();
+    let hook_env = with_mcp_servers(record.kind, hook_env, delivered.mcp.as_ref());
     let with_hooks: Vec<String> = match record.kind {
         AgentKind::Codex => extra.iter().chain(&args).cloned().collect(),
         _ => args.iter().chain(&extra).cloned().collect(),
@@ -1008,7 +1047,12 @@ pub fn build_spec(
         Ok(wrapped) if !prompt.is_empty() => (wrapped, None),
         Ok(wrapped) => (wrapped, initial_input),
         Err(_) if !prompt.is_empty() => (wrap_for_platform(resolved, with_hooks)?, initial_input),
-        Err(_) if !extra.is_empty() => (wrap_for_platform(resolved, args)?, initial_input),
+        Err(_) if !extra.is_empty() => {
+            if let Some(setup) = hooks {
+                setup.dropped.set(true);
+            }
+            (wrap_for_platform(resolved, args)?, initial_input)
+        }
         Err(err) => return Err(err),
     };
     let mut env = vec![
@@ -1485,14 +1529,28 @@ impl Launcher {
         };
         let exe = holder_executable(self.store.home(), &self.source).unwrap_or_else(|_| self.exe.clone());
         let home = self.store.home();
+        let wanted = record.access.as_ref().map(|access| access.connectors.as_slice()).unwrap_or_default();
+        let connectors = deliver::prepare(home, record.kind, record.id, wanted);
+        let mut notes: Vec<String> = connectors.notes.iter().map(|note| format!("connectors: {note}")).collect();
         let setup = HookSetup {
             exe: exe.clone(),
             claude_settings: home.claude_settings_file(record.id),
             qwen_settings: home.qwen_settings_file(record.id),
             plugin: home.plugin_file(record.id),
             codex_home: codex_home(),
+            connectors,
+            dropped: Cell::new(false),
         };
         let mut spec = build_spec(&self.config, record, mode, size, &homes, Some(&setup))?;
+        if setup.dropped.get() {
+            notes.push(CMD_DROPPED_EXTRAS.to_string());
+        }
+        for note in &notes {
+            holder::diag(home, record.id, note);
+        }
+        if let Some(access) = record.access.as_mut() {
+            access.notes = notes;
+        }
         if let Some((input, cwd)) = nested {
             spec.initial_input = Some(input);
             spec.cwd = cwd;
@@ -2006,6 +2064,8 @@ mod tests {
             qwen_settings: dir.join("qwen-settings.json"),
             plugin: dir.join("orkai-plugin.js"),
             codex_home: Some(dir.join("codex-home")),
+            connectors: Delivery::default(),
+            dropped: Cell::new(false),
         }
     }
 
@@ -2157,6 +2217,7 @@ mod tests {
         .unwrap();
         assert!(spec.program.to_string_lossy().to_ascii_lowercase().ends_with("cmd.exe"));
         assert!(!spec.args.iter().any(|a| a.starts_with("notify=")));
+        assert!(hooks.dropped.get(), "what was left out is reported, not silent");
         let safe = setup(&dir);
         let spec = build_spec(
             &config_with(&program),
@@ -2168,6 +2229,7 @@ mod tests {
         )
         .unwrap();
         assert!(spec.args.iter().any(|a| a.starts_with("notify=")));
+        assert!(!safe.dropped.get());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2511,6 +2573,47 @@ mod tests {
     }
 
     #[test]
+    fn connectors_reach_each_agent_in_its_own_format() {
+        let dir = temp_dir("connectors");
+        let config = every_agent(&fake_program(&dir));
+        let file = dir.join("mcp.json").to_string_lossy().into_owned();
+        let args: Vec<String> = vec!["--mcp-config".into(), file];
+        let servers = serde_json::json!({ "octo-github": { "type": "remote", "url": "https://x.example.com/mcp" } });
+        let with_args =
+            HookSetup { connectors: Delivery { args: args.clone(), mcp: None, notes: Vec::new() }, ..setup(&dir) };
+        let with_servers = HookSetup {
+            connectors: Delivery { args: Vec::new(), mcp: Some(servers.clone()), notes: Vec::new() },
+            ..setup(&dir)
+        };
+        let build = |kind: AgentKind, hooks: &HookSetup| {
+            let mut r = record(kind, dir.clone(), "task");
+            build_spec(&config, &mut r, LaunchMode::Fresh, TermSize::new(24, 80), &Homes::default(), Some(hooks))
+                .unwrap()
+        };
+        let claude = build(AgentKind::Claude, &with_args);
+        assert_eq!(&claude.args[claude.args.len() - 2..], args.as_slice());
+        let codex = build(AgentKind::Codex, &with_args);
+        assert_eq!(&codex.args[..2], args.as_slice());
+        for (kind, variable) in [(AgentKind::Opencode, OPENCODE_CONFIG_CONTENT), (AgentKind::Kilo, KILO_CONFIG_CONTENT)]
+        {
+            if env_is_set(variable) {
+                continue;
+            }
+            let spec = build(kind, &with_servers);
+            let content: serde_json::Value = serde_json::from_str(env_of(&spec, variable).unwrap()).unwrap();
+            assert_eq!(content["mcp"], servers, "{kind:?}");
+            assert_eq!(content["plugin"], serde_json::json!([hooks::file_url(&with_servers.plugin)]), "{kind:?}");
+        }
+        let pi = build(AgentKind::Pi, &with_servers);
+        assert!(pi.env.iter().all(|(name, _)| name != OPENCODE_CONFIG_CONTENT && name != KILO_CONFIG_CONTENT));
+        let mut plain = record(AgentKind::Claude, dir.clone(), "task");
+        let bare =
+            build_spec(&config, &mut plain, LaunchMode::Fresh, TermSize::new(24, 80), &Homes::default(), None).unwrap();
+        assert!(!bare.args.contains(&"--mcp-config".to_string()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn antigravity_is_asked_to_report_its_status_over_osc_7501() {
         let dir = temp_dir("agy-status");
         let config = every_agent(&fake_program(&dir));
@@ -2615,7 +2718,12 @@ mod tests {
     #[test]
     fn each_autonomy_level_gives_each_agent_its_own_arguments_and_the_memory_folder_stays_writable() {
         let memory = PathBuf::from("/data/bots/7/memory");
-        let access = |level: Autonomy, memory: Option<&PathBuf>| BotAccess { level, memory: memory.cloned() };
+        let access = |level: Autonomy, memory: Option<&PathBuf>| BotAccess {
+            level,
+            memory: memory.cloned(),
+            connectors: Vec::new(),
+            notes: Vec::new(),
+        };
         let words =
             |kind: AgentKind, level: Autonomy, memory: Option<&PathBuf>| access_args(kind, &access(level, memory));
         let dir = "/data/bots/7/memory".to_string();
@@ -2669,7 +2777,8 @@ mod tests {
         ];
         for (kind, level, flag) in cases {
             let mut r = record(kind, dir.clone(), "task");
-            r.access = Some(BotAccess { level, memory: Some(memory.clone()) });
+            r.access =
+                Some(BotAccess { level, memory: Some(memory.clone()), connectors: Vec::new(), notes: Vec::new() });
             r.conversation_id = Some("abc-123".into());
             let fresh = spec_for(&config, &mut r, LaunchMode::Fresh, &Homes::default());
             let resumed = spec_for(&config, &mut r, LaunchMode::Resume, &Homes::default());
@@ -2680,7 +2789,12 @@ mod tests {
         }
         let mut full = record(AgentKind::Claude, dir.clone(), "task");
         full.bypass = true;
-        full.access = Some(BotAccess { level: Autonomy::FullAccess, memory: Some(memory.clone()) });
+        full.access = Some(BotAccess {
+            level: Autonomy::FullAccess,
+            memory: Some(memory.clone()),
+            connectors: Vec::new(),
+            notes: Vec::new(),
+        });
         let spec = spec_for(&config, &mut full, LaunchMode::Fresh, &Homes::default());
         assert!(spec.args.contains(&"--dangerously-skip-permissions".to_string()));
         assert!(!spec.args.contains(&"--permission-mode".to_string()), "{:?}", spec.args);

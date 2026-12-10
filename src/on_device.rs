@@ -15,7 +15,7 @@ use crate::devices::{DeviceInfo, Devices};
 use crate::model::AgentId;
 use crate::paths::Home;
 use crate::profiles::Profile;
-use crate::pwa::protocol::{AgentView, BridgeMsg, Overview, PhoneMsg, Screen, Tone, UsageEntry};
+use crate::pwa::protocol::{AgentView, BotView, BridgeMsg, Overview, PhoneMsg, Screen, Tone, UsageEntry};
 use crate::pwa::screen::{BOLD, DEFAULT_COLOR, DIM, INVERSE, ITALIC, TRUECOLOR, UNDERLINE};
 use crate::pwa::server::{Outbox, UNKNOWN_ACTION};
 use crate::remote::Phase;
@@ -184,6 +184,14 @@ impl Device {
         let replies = self.call(PhoneMsg::Routine { id }, CALL_TIMEOUT).ok()?;
         replies.into_iter().find_map(|reply| match reply {
             BridgeMsg::Routine(routine) => Some(routine),
+            _ => None,
+        })
+    }
+
+    pub fn bot(&self, id: u64) -> Option<BotView> {
+        let replies = self.call(PhoneMsg::Bot { id }, CALL_TIMEOUT).ok()?;
+        replies.into_iter().find_map(|reply| match reply {
+            BridgeMsg::Bot(bot) => Some(*bot),
             _ => None,
         })
     }

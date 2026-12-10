@@ -16,8 +16,9 @@ use crate::holder::oplog;
 use crate::holder::term::encode_typed_text;
 use crate::model::AgentId;
 use crate::protocol::{ClientMsg, HolderMsg, TermSize};
-use crate::pwa::actions;
+use crate::pwa::actions::{self, Origin};
 use crate::pwa::crypto::{self, Channel, Ephemeral, Secret, Side};
+use crate::pwa::hook;
 use crate::pwa::http;
 use crate::pwa::hub::{Device, Event, Hub, device_text, encode};
 use crate::pwa::protocol::{BridgeMsg, Greeting, PhoneMsg, Tone, VERSION};
@@ -95,6 +96,10 @@ fn handle(hub: &Arc<Hub>, secret: &Secret, stream: TcpStream) -> io::Result<()> 
     let request = http::read_request(&mut &stream)?;
     if request.wants_socket() {
         return upgrade(hub, secret, stream, &request);
+    }
+    if hook::is_hook(&request) {
+        let answer = hook::respond(hub, &request, &mut &stream);
+        return http::write_response(&mut &stream, &answer, false);
     }
     http::write_response(&mut &stream, &http::respond(&request), request.method == "HEAD")
 }
@@ -251,14 +256,31 @@ pub struct Peer {
     generation: u64,
     uploads: Uploads,
     calls: Arc<AtomicUsize>,
+    origin: Origin,
 }
 
 impl Peer {
+    pub fn join_local(hub: &Arc<Hub>) -> Self {
+        let mut peer = Self::join(hub);
+        peer.origin = Origin::Local;
+        peer
+    }
+
     pub fn join(hub: &Arc<Hub>) -> Self {
         let (tx, rx) = mpsc::channel();
         let id = hub.join(tx.clone());
         let uploads = Uploads::new(hub.store().home());
-        Self { id, hub: Arc::clone(hub), tx, rx, view: None, generation: 0, uploads, calls: Arc::default() }
+        Self {
+            id,
+            hub: Arc::clone(hub),
+            tx,
+            rx,
+            view: None,
+            generation: 0,
+            uploads,
+            calls: Arc::default(),
+            origin: Origin::Remote,
+        }
     }
 
     pub fn inbox(&self) -> Sender<Event> {
@@ -327,8 +349,10 @@ impl Peer {
                 }
             }
             PhoneMsg::Search { id, query, want } => actions::search(&self.hub, self.id, id, query, want, &self.tx),
-            PhoneMsg::Call { id, message } => actions::call(&self.hub, id, *message, &self.tx, &self.calls),
-            other => actions::handle(&self.hub, other, &self.tx),
+            PhoneMsg::Call { id, message } => {
+                actions::call(&self.hub, id, *message, &self.tx, &self.calls, self.origin)
+            }
+            other => actions::handle_from(&self.hub, other, &self.tx, self.origin),
         }
         Ok(())
     }
@@ -590,6 +614,7 @@ mod tests {
                 ("x-forwarded-for".into(), "198.51.100.2, 127.0.0.1".into()),
                 ("user-agent".into(), "Safari\u{7}".into()),
             ],
+            ..http::Request::default()
         };
         let device = seen(&request);
         assert_eq!(device.agent, "Safari");

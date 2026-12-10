@@ -90,6 +90,15 @@ fn octos(tag: &str) -> Octos {
     std::fs::create_dir_all(dir.join("claude")).unwrap();
     std::fs::create_dir_all(dir.join("codex")).unwrap();
     std::fs::create_dir_all(dir.join("work")).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.join("work"))
+            .args(["init", "-q", "-b", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
     Store::open(Home::at(dir.join("here"))).unwrap();
     let there = Store::open(Home::at(dir.join("there"))).unwrap();
     there.create_session("only-there").unwrap();
@@ -175,6 +184,30 @@ fn lists_and_patches_read_the_other_octo() {
     assert_eq!(shown[0]["type"], "routine");
     assert_eq!((shown[0]["name"].as_str(), shown[0]["folder"].as_str()), (Some("weekly"), Some(work.as_str())));
     assert_eq!(shown[0]["instruction"], "update deps", "an edit keeps what it was not asked to change");
+}
+
+#[test]
+fn a_bot_is_made_listed_and_edited_on_the_other_octo_and_not_on_this_one() {
+    let octos = octos("bot");
+    let work = octos.dir.join("work").to_string_lossy().into_owned();
+    let added = octos.remote(&["--json", "bot", "add", "nightly", "-C", &work, "-i", "update deps", "--cap", "2.50"]);
+    assert!(added.status.success(), "{}{}", text(&added.stdout), text(&added.stderr));
+    let made = octos.json(added);
+    assert_eq!((made[0]["type"].as_str(), made[0]["dailyCap"].as_u64()), (Some("bot"), Some(2_500_000)));
+    let id = made[0]["id"].to_string();
+
+    let there = octos.json(octos.remote(&["--json", "bot", "list"]));
+    assert_eq!(there[0]["bots"][0]["name"], "nightly");
+    assert_eq!(octos.json(octos.local(&["--json", "bot", "list"]))[0]["bots"], serde_json::json!([]));
+
+    let edited = octos.remote(&["bot", "edit", &id, "--name", "weekly", "--no-cap"]);
+    assert!(edited.status.success(), "{}{}", text(&edited.stdout), text(&edited.stderr));
+    let shown = octos.json(octos.remote(&["--json", "bot", "show", &id]));
+    assert_eq!((shown[0]["name"].as_str(), shown[0]["instructions"].as_str()), (Some("weekly"), Some("update deps")));
+    assert!(shown[0]["dailyCap"].is_null());
+    let removed = octos.remote(&["bot", "rm", &id]);
+    assert!(removed.status.success());
+    assert!(!octos.remote(&["bot", "show", &id]).status.success());
 }
 
 #[test]
